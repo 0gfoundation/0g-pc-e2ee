@@ -93,7 +93,8 @@ func TestFilePartSealAllDoesNotOfferAuto(t *testing.T) {
 // that its endpoints do not declare "file". If one does, this list is not the
 // thing to change: refuseFilePart is (see THE PRECONDITION there).
 var noFileSealedModels = map[string]bool{
-	"0gm-1.0-35b-a3b":      true,
+	"0gm-1.0":              true, // the router's canonical id since 0g-router#1759
+	"0gm-1.0-35b-a3b":      true, // its alias, the canonical id before
 	"glm-5.3":              true,
 	"qwen3-embedding-8b":   true, // embeddings: no messages
 	"qwen3-embedding-0.6b": true, // embeddings: no messages
