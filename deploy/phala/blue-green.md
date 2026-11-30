@@ -616,11 +616,14 @@ It moves no traffic. A release is then:
 2. **Phala deploy** with side `inactive` (or the side by name), and `switch` ticked
    to have it do step 3 too. It calls **DNS switch** for `acme <side>` (approve
    under `dns-<target>`), then creates the side under `deploy-<target>` (approve
-   again) and waits until it is ready. If that deploy fails or is cancelled, it
-   calls **DNS switch** once more for `acme live` (approve under `dns-<target>`
-   again), so issuance goes back to the side serving traffic; decline that
-   approval only if you mean to retry straight away, and run `acme` → `live`
-   yourself otherwise;
+   again) and waits until it is ready. Unless the run ends with its own switch
+   succeeding (step 3), it then calls **DNS switch** once more for `acme live`
+   (approve under `dns-<target>` again), so issuance goes back to the side serving
+   traffic: after a failed or cancelled deploy, after a successful one without
+   `switch` (always for side c), and after a switch that was refused or failed. A
+   later `switch <side>` moves issuance with traffic, so this costs nothing. Decline
+   that approval only if you mean to retry or switch straight away, and run `acme`
+   → `live` yourself otherwise;
 3. **DNS switch** → `switch <side>` — or, with `switch` ticked in step 2, the
    deploy's own **switch** job, which runs only after the deploy and its smoke test
    succeed and waits for its own approval under `dns-<target>`. Read the deploy's

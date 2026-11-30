@@ -30,18 +30,25 @@ name: Phala deploy
 #           /readyz, a trusted certificate) and rolls itself back, issuance
 #           included, if the cutover does not verify.
 #   acme-restore
-#           only when deploy fails or is cancelled after acme moved: dns-switch.yml
-#           with `acme live`, handing issuance back to the side serving traffic.
-#           Another approval under dns-<target>.
+#           whenever acme moved issuance and the run does not end with a switch
+#           that succeeded — deploy failed or was cancelled, switch was not
+#           ticked (always so for side c), or the switch was refused, declined or
+#           failed: dns-switch.yml with `acme live`, handing issuance back to the
+#           side serving traffic. Another approval under dns-<target>.
 #
 # The side's previous CVM has to go first: the script refuses to create a side
 # that still has one, so it never upgrades in place. Tick `replace` to have it
 # deleted here, or delete it by hand (phala cvms delete).
 # `acme` runs before that refusal can be seen, so a refused or failed deploy leaves
 # the issuance switch on a side that is not serving, and the live side cannot renew
-# until it moves back. acme-restore moves it back; if its approval is declined or
-# it fails, run DNS switch `acme` with side `live` yourself (weeks of margin, but
-# do not forget). A deploy that succeeds keeps it: `switch` moves it with traffic.
+# until it moves back. A deploy that succeeds leaves it there too, on a side that
+# is not live until a switch: forever for side c, which never takes traffic in a
+# release, and for as long as the operator waits before switching a or b. So only
+# a run whose own switch succeeded keeps it (the side is live then); every other
+# run ends with acme-restore. A later DNS switch `switch <side>` moves issuance
+# along with traffic, so handing it back first costs nothing. If acme-restore's
+# approval is declined or it fails, run DNS switch `acme` with side `live`
+# yourself (weeks of margin, but do not forget).
 #
 # Config is the checked-in deploy/phala/env/<target>.env; the Environments hold
 # only secrets.
@@ -188,7 +195,7 @@ jobs:
             else
               echo "| switch | no — cut over yourself with **DNS switch** afterwards |"
             fi
-            echo "| environments | \`dns-${TARGET}\` (acme$([ "$SWITCH" = true ] && echo ', switch')), \`deploy-${TARGET}\` (create) |"
+            echo "| environments | \`dns-${TARGET}\` (acme$([ "$SWITCH" = true ] && echo ', switch'), then acme-restore unless the switch succeeds), \`deploy-${TARGET}\` (create) |"
             echo "| triggered by | @$ACTOR |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -379,9 +386,10 @@ jobs:
   # smoke test, and under its own approval, so whoever approves can read the
   # deploy's summary first. Its failures need no handling here: switch.sh refuses
   # a side that fails its gates before writing anything, and a cutover that does
-  # not verify is rolled back by switch.sh itself, issuance included. Not part of
-  # acme-restore's condition: a failed switch leaves issuance where switch.sh put
-  # it, with the live side.
+  # not verify is rolled back by switch.sh itself, issuance included. A refusal,
+  # though, writes nothing, so issuance stays where the acme job put it, on the
+  # side that is not live; acme-restore covers that, and any other outcome but
+  # success.
   switch:
     needs: [plan, deploy]
     if: ${{ inputs.switch && !inputs.dry_run }}
@@ -395,14 +403,20 @@ jobs:
       side: ${{ needs.plan.outputs.side }}
       dry_run: false
 
-  # Without this, a deploy refused at its preflight (the side still has a CVM, say)
-  # or failing later leaves issuance on a side that serves nothing, and the live
-  # side's next renewal fails. `live` is read from the traffic switch when this
-  # runs, not remembered from before the deploy. always(): a cancelled run needs it
-  # as much as a failed one. Not after a dry run, which moved nothing.
+  # Without this, issuance stays on a side that is not serving, and the live
+  # side's next renewal fails: after a deploy refused at its preflight (the side
+  # still has a CVM, say) or failing later, after a successful deploy with no
+  # switch (side c always; a or b until someone switches), and after a switch that
+  # was refused, declined or failed. Only a successful switch makes the deployed
+  # side live, so that is the one outcome that keeps issuance there; switch's
+  # result is `skipped` when it was not ticked or the deploy failed. `live` is
+  # read from the traffic switch when this runs, not remembered from before the
+  # deploy, so after a switch that rolled itself back this is a no-op. always(): a
+  # cancelled run needs it as much as a failed one. Not after a dry run, which
+  # moved nothing.
   acme-restore:
-    needs: [acme, deploy]
-    if: ${{ always() && !inputs.dry_run && needs.acme.result == 'success' && needs.deploy.result != 'success' }}
+    needs: [acme, deploy, switch]
+    if: ${{ always() && !inputs.dry_run && needs.acme.result == 'success' && needs.switch.result != 'success' }}
     permissions:
       contents: read
     uses: ./.github/workflows/dns-switch.yml
