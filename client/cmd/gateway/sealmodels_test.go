@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -612,6 +613,55 @@ func TestComposeSealModelsSealsTheIntendedModel(t *testing.T) {
 	if deployed.seals("0gm-1.0-35b-a3b-sia") {
 		t.Errorf("the deployed list %q seals 0gm-1.0-35b-a3b-sia, a separate canonical model. "+
 			"Matching must stay exact — if that model is meant to be sealed, name it", m[1])
+	}
+}
+
+// deployEnvSealModels reads a seal list out of a deploy target's env file: the
+// Phala form (CVM_ENV_ prefix, quoted) and the tapp form (bare) alike.
+var deployEnvSealModels = regexp.MustCompile(
+	`(?m)^(?:CVM_ENV_)?ZG_GATEWAY_SEAL_MODELS='?([^'\n]*)'?$`)
+
+// Every deployed seal list seals the 0G in-house model under both ids the
+// router accepts for it: 0gm-1.0, canonical since 0g-router#1759, and
+// 0gm-1.0-35b-a3b, canonical before and kept there as an alias. Matching here
+// is exact (sealModels.seals), not alias-aware, so a list naming only one id
+// forwards every request using the other to the router in the clear — and
+// under 0g/auto, which sends this list as sealable_models and gets back the
+// router's canonical id, the model is either chosen and not sealed or, with
+// encrypted transit required, never chosen at all.
+//
+// The compose default is not checked here: it still names the old id alone,
+// and every deploy target overrides it from the env files below.
+func TestDeployedSealListsSealBothZeroGMIds(t *testing.T) {
+	var envs []string
+	for _, target := range []string{"phala", "tapp"} {
+		m, _ := filepath.Glob(filepath.Join("../../../deploy", target, "env", "*.env"))
+		envs = append(envs, m...)
+	}
+	found := 0
+	for _, p := range envs {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		m := deployEnvSealModels.FindSubmatch(b)
+		if m == nil {
+			continue
+		}
+		found++
+		s, err := parseSealModels(string(m[1]))
+		if err != nil {
+			t.Errorf("%s: seal list %q does not parse: %v", p, m[1], err)
+			continue
+		}
+		for _, id := range []string{"0gm-1.0", "0gm-1.0-35b-a3b", "0GM-1.0-35B-A3B"} {
+			if !s.seals(id) {
+				t.Errorf("%s: seal list %q does not seal %q; its requests go to the router in the clear", p, m[1], id)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no deploy env file sets ZG_GATEWAY_SEAL_MODELS; if the lists moved, update this test")
 	}
 }
 
