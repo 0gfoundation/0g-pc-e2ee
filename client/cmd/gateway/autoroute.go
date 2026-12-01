@@ -54,7 +54,8 @@ import (
 // when the classifier is in -seal-models.
 //
 // The opening crosses the router in the clear only when the caller's own
-// X-0G-Encrypted-Transit allows it with "off" or "preferred": a sealed
+// X-0G-Encrypted-Transit allows it with "off" or "preferred", or by sending no
+// such header (preferred is the default): a sealed
 // classification falls back to the clear on those, and a classifier outside
 // -seal-models is used only for such callers. For anyone else that
 // classifier is not called; the task is "general" and nothing is sent. Whenever the
@@ -347,10 +348,11 @@ func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte
 }
 
 // callerAllowsClear reports whether the caller's own X-0G-Encrypted-Transit
-// allows a cleartext request: off or preferred.
+// allows a cleartext request: off, preferred, or no header at all (preferred is
+// the default).
 func callerAllowsClear(r *http.Request) bool {
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get(openaiproxy.HeaderEncryptedTransit))) {
-	case "off", "preferred":
+	case "", "off", "preferred":
 		return true
 	}
 	return false
@@ -675,7 +677,7 @@ func (a *autoRouter) classify(r *http.Request, cred string, req wire.Request, in
 	if err != nil {
 		a.logger.Info("auto classification failed", "err", err)
 		t := strings.ToLower(strings.TrimSpace(h.Get(openaiproxy.HeaderEncryptedTransit)))
-		return autoGeneral, !a.classifierSealed || t == "off" || t == "preferred", nil, autoFailureTTL
+		return autoGeneral, !a.classifierSealed || t == "" || t == "off" || t == "preferred", nil, autoFailureTTL
 	}
 	inClear = !a.classifierSealed || header.Get(openaiproxy.HeaderE2EE) == openaiproxy.E2EEValueNone
 	if status != http.StatusOK {

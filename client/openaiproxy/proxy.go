@@ -215,15 +215,12 @@ const maxEchoBodyBytes = 8 << 10 // 8 KiB
 // echoed only under verbose errors (the single-user sidecar): a well-formed
 // upstream error is already client-facing, but an unparseable/non-JSON body may
 // be transport noise or internal detail a multi-tenant gateway must not leak.
-//
-// r is the request being answered, read only to word the no-encrypted-provider
-// error (noSealableMessage); nil reads as a request that can be offered nothing.
-func (o options) errorEnvelope(r *http.Request, err error) map[string]any {
+func (o options) errorEnvelope(err error) map[string]any {
 	// No candidate to seal to and plaintext not permitted: this gateway's own
 	// verdict, with a message that says what the caller can do.
 	if errors.Is(err, core.ErrNoSealableProvider) {
 		return map[string]any{
-			"error": map[string]any{"message": o.noSealableMessage(r, err), "type": "gateway_error", "code": codeNoEncryptedProvider},
+			"error": map[string]any{"message": noSealableMessage, "type": "gateway_error", "code": codeNoEncryptedProvider},
 			"_0g":   map[string]any{"source": "gateway"},
 		}
 	}
@@ -259,19 +256,11 @@ func (o options) errorEnvelope(r *http.Request, err error) map[string]any {
 const codeNoEncryptedProvider = "no_encrypted_provider"
 
 // noSealableMessage is the client-facing message for core.ErrNoSealableProvider.
-// It offers X-0G-Encrypted-Transit: preferred only where sending it would let the
-// request through: this surface has a cleartext path (the sidecar has none), the
-// caller sent no such header of its own (preferred would not be here unless
-// something vetoed it; required asked for exactly this), and the router did not
-// say required, which vetoes the downgrade (core.RouterRequiresEncryption).
-func (o options) noSealableMessage(r *http.Request, err error) string {
-	const base = "No provider of this model can be end-to-end encrypted right now, and nothing was sent. Retry later"
-	if o.cleartext == nil || r == nil || strings.TrimSpace(r.Header.Get(HeaderEncryptedTransit)) != "" || core.RouterRequiresEncryption(err) {
-		return base + "."
-	}
-	return base + ", or send " + HeaderEncryptedTransit + ": preferred to let the request fall back to a provider without encryption " +
-		"(refused when your account or API key requires encryption)."
-}
+// It offers no header to send instead: the error reaches a caller only where a
+// downgrade is not possible — a surface with no cleartext path (the sidecar), a
+// caller that sent required, or a router that says required — since a caller
+// that sends no header, or preferred, goes out in the clear instead.
+const noSealableMessage = "No provider of this model can be end-to-end encrypted right now, and nothing was sent. Retry later."
 
 // parseUpstreamErrorObject returns the upstream reply's `error` object when the
 // body is a well-formed OpenAI-shaped error ({"error": {"message": ...}}), so it
@@ -420,7 +409,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			ctx = core.WithPlaintextPermitted(ctx)
 		}
 		if stream {
-			serveStream(ctx, w, r, ep, c, req, o, meta, fallback)
+			serveStream(ctx, w, ep, c, req, o, meta, fallback)
 			return
 		}
 		resp, err := c.Complete(ctx, req)
@@ -432,7 +421,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		}
 		recordCompletion(err)
 		if err != nil {
-			o.writeError(w, r, err)
+			o.writeError(w, err)
 			return
 		}
 		out, err := json.Marshal(resp)
@@ -603,7 +592,7 @@ func statusFor(err error) int {
 // protocol — an Anthropic SDK dispatches on the event name, so unnamed frames
 // arrive unusable, and the trailing `[DONE]` is an event its taxonomy has no
 // rule for.
-func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep endpoint.Endpoint, c *core.Client, req wire.Request, o options, meta *core.ResponseMeta, fallback func(error) bool) {
+func serveStream(ctx context.Context, w http.ResponseWriter, ep endpoint.Endpoint, c *core.Client, req wire.Request, o options, meta *core.ResponseMeta, fallback func(error) bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeGatewayError(w, http.StatusInternalServerError, "streaming not supported by server")
@@ -660,12 +649,12 @@ func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep
 	if err != nil {
 		if !wroteHeader {
 			// Nothing sent yet — a normal error response with a real status.
-			o.writeError(w, r, err)
+			o.writeError(w, err)
 			return
 		}
 		// Mid-stream: surface as a final SSE error event, then stop. Build the
 		// payload with json.Marshal — %q is not JSON-safe for arbitrary bytes.
-		envelope := o.errorEnvelope(r, err)
+		envelope := o.errorEnvelope(err)
 		errName := ""
 		if wire.ResponseFramesAreTyped(ep.Profile) {
 			// Announce it as the surface's own error event, and carry the top-level
@@ -730,33 +719,64 @@ func callerTransit(r *http.Request) string {
 	}
 }
 
+// callerPermitsPlaintext reports whether the caller's own header lets a request
+// this gateway would seal go out in the clear when it cannot be served sealed:
+// preferred, or no header at all — preferred is the default. required, off
+// (handled before any of this, by forwardOff) and a value that is none of them
+// (the router refuses it with a 400 anyway) permit no downgrade.
+func callerPermitsPlaintext(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get(HeaderEncryptedTransit))) {
+	case "", core.TransitPreferred:
+		return true
+	}
+	return false
+}
+
+// transitPolicyLabel is the metric's policy for a downgrade: preferred when the
+// caller sent it, default when the caller sent no header.
+func transitPolicyLabel(r *http.Request) string {
+	if callerTransit(r) == core.TransitPreferred {
+		return core.TransitPreferred
+	}
+	return "default"
+}
+
 // transitFallback returns what to do with core.ErrNoEncryptedProvider — no
-// provider could be sealed to and nothing was sent — or nil when a downgrade is
-// not permitted: this surface has no cleartext path, or the caller's own
-// header does not say preferred (absent, required, or unreadable: never a
-// downgrade). The router cannot grant it; its required vetoes it inside the
-// core (core.WithPlaintextPermitted). The returned func reports whether it
-// handled err; the downgrade is marked HeaderEncryptedTransitReason:
-// no_encrypted_provider.
+// provider ran the request: none could be sealed to, or every sealed attempt was
+// declined with a 429 or 503 (core.ErrEncryptedProvidersBusy) — or nil when a
+// downgrade is not permitted: this surface has no cleartext path, or the caller's
+// own header does not permit plaintext (callerPermitsPlaintext). The router
+// cannot grant it; its required vetoes it inside the core
+// (core.WithPlaintextPermitted). The returned func reports whether it handled
+// err; the downgrade is marked HeaderEncryptedTransitReason: no_encrypted_provider
+// or encrypted_provider_busy.
 func (o options) transitFallback(w http.ResponseWriter, r *http.Request, body []byte) func(error) bool {
-	if o.cleartext == nil || callerTransit(r) != core.TransitPreferred {
+	if o.cleartext == nil || !callerPermitsPlaintext(r) {
 		return nil
 	}
 	return func(err error) bool {
 		if !errors.Is(err, core.ErrNoEncryptedProvider) {
 			return false
 		}
-		metrics.EncryptedTransitDecision("plaintext", core.TransitPreferred, reasonNoEncryptedProvider)
-		w.Header().Set(HeaderEncryptedTransitReason, reasonNoEncryptedProvider)
+		reason := reasonNoEncryptedProvider
+		if errors.Is(err, core.ErrEncryptedProvidersBusy) {
+			reason = reasonEncryptedProviderBusy
+		}
+		metrics.EncryptedTransitDecision("plaintext", transitPolicyLabel(r), reason)
+		w.Header().Set(HeaderEncryptedTransitReason, reason)
 		forwardCleartext(w, r, body, o.cleartext)
 		return true
 	}
 }
 
 // reasonNoEncryptedProvider is HeaderEncryptedTransitReason (and the metric's
-// reason) for a preferred request that went out in the clear because no
-// provider of its model could be sealed to.
-const reasonNoEncryptedProvider = "no_encrypted_provider"
+// reason) for a request that went out in the clear because no provider of its
+// model could be sealed to; reasonEncryptedProviderBusy for one that went out in
+// the clear because every provider it was sealed to declined it (429 / 503).
+const (
+	reasonNoEncryptedProvider   = "no_encrypted_provider"
+	reasonEncryptedProviderBusy = "encrypted_provider_busy"
+)
 
 // forwardOff sends a request whose caller asked for encrypted_transit=off in its
 // own header to the cleartext path at once, without a preview, with the body
@@ -814,7 +834,7 @@ func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 // curated upstream response headers (Retry-After / rate-limit on a 429, the
 // broker's fault attribution), which must be set before writeErrorObject writes
 // the status line.
-func (o options) writeError(w http.ResponseWriter, r *http.Request, err error) {
+func (o options) writeError(w http.ResponseWriter, err error) {
 	setPassthrough(w, upstreamHeader(err))
-	writeErrorObject(w, statusFor(err), o.errorEnvelope(r, err))
+	writeErrorObject(w, statusFor(err), o.errorEnvelope(err))
 }

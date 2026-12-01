@@ -115,11 +115,12 @@ func TestNoEncryptedProvider_NotAfterTheBudget(t *testing.T) {
 	}
 }
 
-// A walk that SENT a sealed request is never downgraded: a provider may already
-// be serving it, and sending it again in the clear would run it twice.
+// A walk that SENT a sealed request a provider may have run is never downgraded:
+// sending it again in the clear would run it twice. A 500 is such an answer (a
+// 429 or 503 is not: TestEncryptedProvidersBusy_*).
 func TestNoEncryptedProvider_NotAfterASend(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "busy", http.StatusServiceUnavailable)
+		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 	_, encPub, err := crypto.GenerateRecipientKey()
@@ -131,8 +132,82 @@ func TestNoEncryptedProvider_NotAfterASend(t *testing.T) {
 	c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
 	_, err = c.Complete(WithPlaintextPermitted(context.Background()), transitChatReq())
 	var e *Error
-	if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable {
-		t.Errorf("err = %v, want the provider's 503", err)
+	if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != http.StatusInternalServerError {
+		t.Errorf("err = %v, want the provider's 500", err)
+	}
+}
+
+// statusProvider returns a provider whose sealed endpoint answers each attempt
+// with the next of statuses (the last one repeating), counting the attempts.
+func statusProvider(t *testing.T, statuses ...int) (*Provider, *int) {
+	t.Helper()
+	var n int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := min(n, len(statuses)-1)
+		n++
+		http.Error(w, "upstream says no", statuses[i])
+	}))
+	t.Cleanup(srv.Close)
+	_, encPub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Provider{URL: srv.URL, EncPubKey: encPub, Address: "0xC0FFEE0000000000000000000000000000000001",
+		SignerAddr: "0xd45b4301940B297F76d6e622c1CeA2AE660617d4"}, &n
+}
+
+// Every sealed attempt declined with a 429 or 503 — no provider ran the
+// request — and the caller permits plaintext: hand it back to go out in the
+// clear, as ErrEncryptedProvidersBusy (which is also ErrNoEncryptedProvider), on
+// all three walks, after trying every candidate.
+func TestEncryptedProvidersBusy_Overflow(t *testing.T) {
+	for _, statuses := range [][]int{{429}, {503}, {429, 503}} {
+		p, n := statusProvider(t, statuses...)
+		cands := transitCands{transit: TransitPreferred, n: 2, p: p}
+		ctx := WithPlaintextPermitted(context.Background())
+		c := NewWithResolver(fixedResolver{cands})
+		_, err := c.Complete(ctx, transitChatReq())
+		if !errors.Is(err, ErrEncryptedProvidersBusy) || !errors.Is(err, ErrNoEncryptedProvider) {
+			t.Errorf("%v: Complete err = %v, want ErrEncryptedProvidersBusy", statuses, err)
+		}
+		if *n != 2 {
+			t.Errorf("%v: %d sealed attempts, want both candidates tried first", statuses, *n)
+		}
+		stream := transitChatReq()
+		stream["stream"] = json.RawMessage(`true`)
+		if err := c.CompleteStream(ctx, stream, func(wire.Response) error { return nil }); !errors.Is(err, ErrEncryptedProvidersBusy) {
+			t.Errorf("%v: CompleteStream err = %v, want ErrEncryptedProvidersBusy", statuses, err)
+		}
+		async := NewWithResolver(fixedResolver{cands}, WithEndpoint(endpoint.AsyncImage))
+		if _, _, err := async.SubmitAsync(ctx, wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`),
+			"response_format": json.RawMessage(`"b64_json"`)}); !errors.Is(err, ErrEncryptedProvidersBusy) {
+			t.Errorf("%v: SubmitAsync err = %v, want ErrEncryptedProvidersBusy", statuses, err)
+		}
+	}
+}
+
+// The overflow is only for a walk in which no provider can have run the request,
+// with the same permission and veto as any downgrade: one attempt answered
+// otherwise (a 429 then a 500), no caller permission, or the router's required
+// keep the walk's own error.
+func TestEncryptedProvidersBusy_NotOtherwise(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	for name, tc := range map[string]struct {
+		ctx      context.Context
+		transit  string
+		statuses []int
+	}{
+		"429 then 500":                {permitted, TransitPreferred, []int{429, 500}},
+		"no permission":               {context.Background(), TransitPreferred, []int{429}},
+		"permission, router required": {permitted, TransitRequired, []int{503}},
+	} {
+		p, _ := statusProvider(t, tc.statuses...)
+		c := NewWithResolver(fixedResolver{transitCands{transit: tc.transit, n: 2, p: p}})
+		_, err := c.Complete(tc.ctx, transitChatReq())
+		var e *Error
+		if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status == 0 {
+			t.Errorf("%s: err = %v, want the provider's own status", name, err)
+		}
 	}
 }
 
@@ -158,19 +233,17 @@ func TestNoEncryptedProvider_NotAfterARefusal(t *testing.T) {
 	}
 }
 
-// No candidate to try and plaintext not permitted: a 503 ErrNoSealableProvider
-// on all three walks, with a message of its own. RouterRequiresEncryption tells
-// the router's required apart, which a front end must not answer by suggesting
-// preferred.
+// No candidate to try and plaintext not permitted (no caller permission, or the
+// router's required vetoing it): a 503 ErrNoSealableProvider on all three walks,
+// with a message of its own.
 func TestNoSealableProvider_EmptyListAndNoPermission(t *testing.T) {
 	for name, tc := range map[string]struct {
-		ctx            context.Context
-		transit        string
-		routerRequired bool
+		ctx     context.Context
+		transit string
 	}{
-		"no permission":                {context.Background(), TransitPreferred, false},
-		"no permission, router silent": {context.Background(), "", false},
-		"permission, router required":  {WithPlaintextPermitted(context.Background()), TransitRequired, true},
+		"no permission":                {context.Background(), TransitPreferred},
+		"no permission, router silent": {context.Background(), ""},
+		"permission, router required":  {WithPlaintextPermitted(context.Background()), TransitRequired},
 	} {
 		cands := transitCands{transit: tc.transit, n: 0}
 		check := func(walk string, err error) {
@@ -182,9 +255,6 @@ func TestNoSealableProvider_EmptyListAndNoPermission(t *testing.T) {
 			}
 			if err.Error() != ErrNoSealableProvider.Error() {
 				t.Errorf("%s / %s: message = %q, want %q", name, walk, err.Error(), ErrNoSealableProvider.Error())
-			}
-			if got := RouterRequiresEncryption(err); got != tc.routerRequired {
-				t.Errorf("%s / %s: RouterRequiresEncryption = %v, want %v", name, walk, got, tc.routerRequired)
 			}
 		}
 		c := NewWithResolver(fixedResolver{cands})

@@ -20,17 +20,17 @@ import (
 // Two parties speak about it, and they are not trusted alike:
 //
 //   - The CALLER, through its own X-0G-Encrypted-Transit request header, which
-//     the front end reads directly. Only this can permit plaintext for a request
-//     this client would otherwise seal: the front end marks such a request with
-//     WithPlaintextPermitted.
+//     the front end reads directly — no header reads as preferred, the default.
+//     Only this can permit plaintext for a request this client would otherwise
+//     seal: the front end marks such a request with WithPlaintextPermitted.
 //   - The ROUTER, which merges the account's, the API key's and the header's
 //     values and reports the result in route-preview. The router is untrusted
 //     (it must never be able to make a sealed model's prompt go out in the
 //     clear), so its value can only make the requirement STRICTER: under its
 //     required nothing is downgraded, and its off or preferred permit nothing.
 //
-// Plaintext therefore needs the caller's header AND a router that does not say
-// required. A permission set only in the Console (account or key rules) is not
+// Plaintext therefore needs the caller's permission (preferred, or no header)
+// AND a router that does not say required. A permission set only in the Console (account or key rules) is not
 // honoured here; it would have to reach the gateway by a path the router cannot
 // forge.
 //
@@ -57,12 +57,36 @@ const (
 // the router does not say required. The request has reached no provider; the
 // front end forwards it in the clear and says why.
 //
-// Never for a walk that sent a request (a provider may already be serving it,
-// and sending it again in the clear would run it twice), one cut short by the
-// walk budget (the caller has already waited all of it), one in which this
-// client's own verification refused a candidate (ErrProviderRefused), or a
-// caller that went away.
+// Never for a walk that sent a request a provider may have run (sending it again
+// in the clear would run it twice) — only one whose every sealed attempt was
+// DECLINED, answered 429 or 503 (ErrEncryptedProvidersBusy, which is also this
+// error) — one cut short by the walk budget (the caller has already waited all
+// of it), one in which this client's own verification refused a candidate
+// (ErrProviderRefused), or a caller that went away.
 var ErrNoEncryptedProvider = errors.New("no provider could be sealed to: forward the request in the clear")
+
+// ErrEncryptedProvidersBusy is ErrNoEncryptedProvider for a walk that did send:
+// every sealed attempt was declined with a 429 or 503, so no provider ran the
+// request, and it may go out in the clear on the same terms (the caller permits
+// plaintext, the router does not say required). The encrypted providers are full
+// or out of service; a front end marks such a downgrade apart from one where
+// nothing could be sealed to at all. errors.Is matches both errors.
+var ErrEncryptedProvidersBusy error = encryptedProvidersBusy{}
+
+type encryptedProvidersBusy struct{}
+
+func (encryptedProvidersBusy) Error() string {
+	return "every encrypted provider declined the request (429 / 503): forward it in the clear"
+}
+func (encryptedProvidersBusy) Is(target error) bool { return target == ErrNoEncryptedProvider }
+
+// declined reports whether a sealed attempt's failure is one in which the
+// provider declined the request rather than ran it: an upstream 429 (over a
+// limit) or 503 (out of service), answered before any of the response.
+func declined(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable)
+}
 
 // ErrProviderRefused marks a candidate this client's own verification looked at
 // and refused: an attestation quote that did not verify, a quote-bound signer
@@ -95,22 +119,11 @@ var ErrProviderRefused = errors.New("provider refused by verification")
 // one now.)
 var ErrNoSealableProvider = errors.New("no provider of this model can be end-to-end encrypted right now, and nothing was sent")
 
-// noSealableError is ErrNoSealableProvider, recording whether the router said
-// required, which is what kept the request from going out in the clear when the
-// caller permitted it (see RouterRequiresEncryption).
-type noSealableError struct{ routerRequired bool }
+// noSealableError is ErrNoSealableProvider.
+type noSealableError struct{}
 
-func (e *noSealableError) Error() string        { return ErrNoSealableProvider.Error() }
-func (e *noSealableError) Is(target error) bool { return target == ErrNoSealableProvider }
-
-// RouterRequiresEncryption reports whether err is ErrNoSealableProvider for a
-// request the router's encrypted_transit=required kept sealed. A front end uses
-// it to avoid suggesting X-0G-Encrypted-Transit: preferred, which that rule
-// vetoes.
-func RouterRequiresEncryption(err error) bool {
-	var e *noSealableError
-	return errors.As(err, &e) && e.routerRequired
-}
+func (noSealableError) Error() string        { return ErrNoSealableProvider.Error() }
+func (noSealableError) Is(target error) bool { return target == ErrNoSealableProvider }
 
 // walkEnd is what a walk that ended without a success returns: the request back
 // to go out in the clear when that is permitted (downgradeUnsent); 503
@@ -118,12 +131,13 @@ func RouterRequiresEncryption(err error) bool {
 // permitted; otherwise the walk's most useful failure.
 func walkEnd(ctx context.Context, cands Candidates, walk *candidateWalk, attempted bool, fail walkErr) error {
 	if downgradeUnsent(ctx, cands, walk, attempted) {
+		if attempted {
+			return ErrEncryptedProvidersBusy
+		}
 		return ErrNoEncryptedProvider
 	}
 	if cands.Len() == 0 && !canceledBy(ctx) {
-		t, _ := cands.(TransitCandidates)
-		return &Error{Stage: StageUpstream, Status: http.StatusServiceUnavailable,
-			Err: &noSealableError{routerRequired: t != nil && t.EncryptedTransit() == TransitRequired}}
+		return &Error{Stage: StageUpstream, Status: http.StatusServiceUnavailable, Err: noSealableError{}}
 	}
 	// fail is set whenever Len() > 0 (a candidate was tried); guard the impossible
 	// empty-chain case anyway.
@@ -157,13 +171,14 @@ type TransitCandidates interface {
 }
 
 // downgradeUnsent reports whether a walk that ended without a success may be
-// handed back as ErrNoEncryptedProvider: nothing was sent (attempted false), the
-// walk was not cut short by its budget, no candidate was refused by
-// verification (ErrProviderRefused), the caller is still there, the caller
-// permitted plaintext (WithPlaintextPermitted), and the router does not veto it
-// by saying required. The router's value can only veto; it never grants.
+// handed back to go out in the clear: no provider ran the request (nothing was
+// sent, or every sealed attempt was declined with a 429 or 503), the walk was not
+// cut short by its budget, no candidate was refused by verification
+// (ErrProviderRefused), the caller is still there, the caller permitted
+// plaintext (WithPlaintextPermitted), and the router does not veto it by saying
+// required. The router's value can only veto; it never grants.
 func downgradeUnsent(ctx context.Context, cands Candidates, walk *candidateWalk, attempted bool) bool {
-	if attempted || walk.exhausted() || walk.refused || canceledBy(ctx) || !PlaintextPermittedFrom(ctx) {
+	if (attempted && walk.notDeclined) || walk.exhausted() || walk.refused || canceledBy(ctx) || !PlaintextPermittedFrom(ctx) {
 		return false
 	}
 	if t, ok := cands.(TransitCandidates); ok && t.EncryptedTransit() == TransitRequired {

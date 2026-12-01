@@ -15,8 +15,17 @@ This is the short version. The procedure is
 ordinary TLS, the same as any HTTPS site; what is *not* ordinary is where that TLS **ends**
 — inside the enclave, on a key generated in there, rather than at a load balancer the
 operator controls. From that point on, 0G's router — the layer that carries and bills every
-request — holds nothing but ciphertext, end to end. That part is unconditional: the request
-body is sealed to the provider enclave's key, and the router does not have that key.
+request — holds nothing but ciphertext, end to end, for every request the gateway seals: the
+request body is sealed to the provider enclave's key, and the router does not have that key.
+
+**Unless you ask for it, a request is not guaranteed to be sealed.** The gateway seals the
+models it encrypts. By default (no `X-0G-Encrypted-Transit` header, or `preferred`), when no
+provider of the model can take the request sealed — none can be reached, or every one
+declines it as full — the gateway sends it to the router in the clear instead, and the
+response says so (`X-0G-Encrypted-Transit-Status: plaintext`, with the reason). Which
+providers count as reachable is the router's to report, so under the default you are
+trusting 0G with that decision. Send `X-0G-Encrypted-Transit: required` and the request is
+sealed or refused, never sent in the clear.
 
 **TEE memory is not readable from outside the TEE.** Not by the cloud machine the
 enclave runs on, not by 0G's operators. The encryption keys are generated inside the
