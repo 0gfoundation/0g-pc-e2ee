@@ -371,7 +371,10 @@ func TestEvidenceRouteUnmountedWhenUnset(t *testing.T) {
 	gw := httptest.NewServer(newHandler(sealedClients(routeClient(), nil), mustURL(t, router.URL), testOrigins(), "", "", noInFlightCap, nil, nil, nil, discardLogger()))
 	defer gw.Close()
 
-	resp, err := http.Get(gw.URL + "/evidences/quote.json")
+	// Any /evidences path, not only a file name: a name that looks like a file is
+	// answered by the catch-all's source-file guard without the Router seeing it,
+	// and this test is about the route not being mounted.
+	resp, err := http.Get(gw.URL + "/evidences/quote")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
@@ -125,8 +126,8 @@ func rejectSourceFileProbes(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// URL.Path is already decoded by net/http. Match whole segments so an
 		// ordinary API identifier ending in ".git" can still pass through.
-		for part := range strings.SplitSeq(r.URL.Path, "/") {
-			segment := strings.ToLower(part)
+		segments := strings.Split(strings.ToLower(r.URL.Path), "/")
+		for _, segment := range segments {
 			switch segment {
 			case ".git", ".git-credentials", ".github", ".gitlab-ci.yml", ".svn", ".hg", ".env":
 			default:
@@ -134,12 +135,89 @@ func rejectSourceFileProbes(next http.Handler) http.Handler {
 					continue
 				}
 			}
-			w.Header().Set("Cache-Control", "no-store")
-			http.NotFound(w, r)
+			probeNotFound(w, r)
+			return
+		}
+		if isFileProbe(r.URL.Path) {
+			probeNotFound(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isFileProbe reports a request for a file rather than for one of the Router's
+// API paths. The Router serves JSON by path (/v1/..., /status, /healthz) and has
+// no static file surface, so when a scanner asks the Router's host for a file —
+// gcp-credentials.json, .aws/credentials, bedrock/credentials.json, config/gcp.json
+// — the answer can only be the Router's plain 404. Answering it here keeps the
+// untrusted Router, and its rate limits, out of the path. On 2026-12-01 the
+// gateway forwarded about 80 such credential-file probes per window (Router
+// #4732, #4736).
+//
+// A file name is recognised by its extension or by living in a dot-directory
+// (".aws/credentials", ".s3cfg"). The Router's own prefixes are exempt because an
+// API path may end in a dotted name that is not a file (a model id, a version);
+// that also exempts "/v1/<file>", which the Router answers with the same 404.
+func isFileProbe(requestPath string) bool {
+	lower := strings.ToLower(requestPath)
+	// A path published as a file is one: the catalog allowlist names those the
+	// gateway serves or caches by name.
+	if cacheableCatalogPaths[lower] {
+		return false
+	}
+	segments := strings.Split(lower, "/")
+	if apiPath(segments) {
+		return false
+	}
+	for i := len(segments) - 1; i >= 0; i-- {
+		segment := segments[i]
+		if segment == "" {
+			continue
+		}
+		// Trailing junk a scanner appends to the same name ("%00", a space, ";",
+		// a dot) is not part of it: strip it before reading the extension.
+		name := strings.TrimRightFunc(segment, func(r rune) bool {
+			return r <= ' ' || r == '\x7f' || r == '.' || r == ';'
+		})
+		return fileExtensions[path.Ext(name)] || strings.HasPrefix(segment, ".") || inDotDirectory(segments[:i])
+	}
+	return false
+}
+
+// inDotDirectory reports whether one of the segments above a file name is a
+// dot-directory (".config/gcloud/credentials").
+func inDotDirectory(parent []string) bool {
+	for _, segment := range parent {
+		if len(segment) > 1 && segment[0] == '.' {
+			return true
+		}
+	}
+	return false
+}
+
+var fileExtensions = map[string]bool{
+	".json": true, ".yaml": true, ".yml": true, ".toml": true, ".ini": true, ".cfg": true, ".env": true,
+	".pem": true, ".key": true, ".php": true, ".asp": true, ".aspx": true, ".jsp": true, ".txt": true,
+	".xml": true, ".bak": true, ".old": true, ".save": true, ".tfvars": true, ".tfrc": true, ".js": true,
+}
+
+// apiPath is a path the Router serves from its own routes, plus its swagger docs
+// (mounted when the Router does not run in release mode).
+func apiPath(segments []string) bool {
+	if len(segments) < 2 {
+		return false
+	}
+	switch segments[1] {
+	case "v1", "status", "healthz", "swagger":
+		return true
+	}
+	return false
+}
+
+func probeNotFound(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.NotFound(w, r)
 }
 
 // maxKeylessPollBytes bounds how much of a keyless poll answer is read to check
