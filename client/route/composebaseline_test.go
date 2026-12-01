@@ -117,7 +117,7 @@ func blSettled(t *testing.T, r *Router, address string) ProviderIdentity {
 // policy refuses; and either manifest under an address nobody recorded is not compared.
 func TestComposeBaseline_RecordedDeployments(t *testing.T) {
 	testnet, cn20 := blManifest(t, "testnet-app-compose.json"), blManifest(t, "cn20-app-compose.json")
-	const unrecorded = "0x00000000000000000000000000000000000000aa"
+	const unrecorded = "0x000000aa000000000000000000000000000000aa"
 	for _, tc := range []struct {
 		name, address, contract string
 		manifest                []byte

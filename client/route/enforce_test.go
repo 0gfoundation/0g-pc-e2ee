@@ -46,9 +46,9 @@ func TestProviderEnforce_Gate(t *testing.T) {
 		{"testnet on its record", blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", nil},
 		{"cn-20", blCN20Provider, blMainnetContract, "cn20-2026-10-16", []string{"runtime_release no_match",
 			"compose_baseline no_match"}},
-		{"testnet build, nobody's record", "0x00000000000000000000000000000000000000aa", blTestnetContract,
+		{"testnet build, nobody's record", "0x000000aa000000000000000000000000000000aa", blTestnetContract,
 			"testnet-rehearsal-v0.5.4", []string{"compose_baseline no_baseline"}},
-		{"cn-1, never swapped", "0x00000000000000000000000000000000000000bb", blMainnetContract, "cn1-2026-10-16",
+		{"cn-1, never swapped", "0x000000bb000000000000000000000000000000bb", blMainnetContract, "cn1-2026-10-16",
 			[]string{"compose_baseline no_baseline"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
