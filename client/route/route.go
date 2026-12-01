@@ -783,7 +783,7 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 	if err != nil {
 		return nil, err
 	}
-	providers = dropUnsealable(providers)
+	providers = dropSupplyLines(providers)
 	// The router's encrypted_transit rides on the candidates so core can honour
 	// its required (no downgrade). It never permits plaintext on its own: the
 	// router is untrusted, and only the caller's own header can (see
@@ -1752,33 +1752,34 @@ type previewProvider struct {
 	CanonicalID      string  `json:"canonical_id"`
 	Endpoint         string  `json:"endpoint"`
 	ModelID          string  `json:"model_id"`
-	// Sealable is the router's word on whether the candidate has an enclave to
-	// seal to: false for a standard provider (a supply line, whose endpoint is the
-	// router's own internal address), true for a verified or private one. Nil
-	// from a router that predates the field. See dropUnsealable for why the
-	// untrusted router may decide this.
-	Sealable *bool `json:"sealable"`
 }
 
-// dropUnsealable removes the candidates the router marks sealable:false, keeping
-// the order of the rest. A candidate without the field (an older router) is kept,
-// and tried as before.
+// supplyLineAddressPrefix starts the address the router gives a supply line — a
+// new-api upstream it calls with a static token, not a broker: no enclave, no
+// quote, and an endpoint that is the router's own internal address. The rest of
+// the address is a hash of the line's name (0g-router pkg/supplyline).
+const supplyLineAddressPrefix = "0x00000000"
+
+// dropSupplyLines removes the supply-line candidates, keeping the order of the
+// rest.
 //
-// Without it a sealed request walked the list in the router's price order and
-// tried each standard provider first: a quote fetch from an endpoint with no
-// enclave — the router's internal address for a supply line — that could only
-// fail, and when every TEE candidate was down too, that failure, internal URL
-// and all, was what the caller got.
+// Without it a sealed request walked the list in the router's price order, and
+// for glm-5.3 / glm-5.3-flash the cheaper candidates are supply lines: every
+// sealed request first fetched a quote from the router's internal address, which
+// could only fail, and when the 0G broker was down too, that failure, internal
+// URL and all, was what the caller got.
 //
-// Trusting the router here costs nothing. A false only makes this gateway skip a
-// candidate, which the router could do anyway by leaving it out of the list; a
-// true grants nothing, as every candidate sealed to is still verified on its own
-// quote. And the walk's own rules are unchanged: a list left with nothing to seal
-// to goes out in the clear only on the caller's own X-0G-Encrypted-Transit.
-func dropUnsealable(providers []previewProvider) []previewProvider {
+// A prefix, not a list: the router itself does not test it to decide what IS a
+// supply line, because an on-chain provider can grind an address with eight
+// leading zeros and must not get a supply line's treatment. Here it only ever
+// SKIPS a candidate — such a provider would lose its sealed traffic, nothing more
+// — so the test is safe in the one direction it is used. Every candidate sealed
+// to is still verified on its own quote, and a list left with nothing to seal to
+// goes out in the clear only on the caller's own X-0G-Encrypted-Transit.
+func dropSupplyLines(providers []previewProvider) []previewProvider {
 	out := providers[:0:0]
 	for _, p := range providers {
-		if p.Sealable != nil && !*p.Sealable {
+		if strings.HasPrefix(strings.ToLower(p.Address), supplyLineAddressPrefix) {
 			continue
 		}
 		out = append(out, p)

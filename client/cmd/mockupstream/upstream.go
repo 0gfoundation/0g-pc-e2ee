@@ -137,10 +137,12 @@ func newServer(cfg config) (*server, error) {
 
 	// Candidate addresses are synthetic but well-formed (0x + 40 hex): the gateway
 	// validates the shape and pins the head candidate with X-0G-Provider-Address.
+	// They start with 1, not with the eight zeros of a router supply line, which
+	// the gateway skips (route.dropSupplyLines).
 	s.providerAddrs = make([]string, cfg.Providers)
 	catalog := make([]map[string]string, cfg.Providers)
 	for i := range s.providerAddrs {
-		s.providerAddrs[i] = fmt.Sprintf("0x%040x", i+1)
+		s.providerAddrs[i] = fmt.Sprintf("0x1%039x", i+1)
 		catalog[i] = map[string]string{"address": s.providerAddrs[i]}
 	}
 	s.providersBody, err = json.Marshal(map[string]any{"object": "list", "data": catalog})
