@@ -157,3 +157,86 @@ func TestNoEncryptedProvider_NotAfterARefusal(t *testing.T) {
 		t.Errorf("SubmitAsync err = %v, want the walk's own error", err)
 	}
 }
+
+// Nothing could be prepared for sealing, nothing was sent, and plaintext is not
+// permitted: a 503 ErrNoSealableProvider on all three walks, whose message is its
+// own and never the last candidate's failure (which names an endpoint the router
+// chose). The candidate's failure is still reachable for a front end that logs it.
+// An empty list is the same answer.
+func TestNoSealableProvider_NothingSentAndNoPermission(t *testing.T) {
+	for name, cands := range map[string]transitCands{
+		"every candidate keyless": {transit: TransitPreferred, n: 3},
+		"router required":         {transit: TransitRequired, n: 2},
+		"empty list":              {transit: TransitPreferred, n: 0},
+	} {
+		check := func(walk string, err error) {
+			t.Helper()
+			var e *Error
+			if !errors.Is(err, ErrNoSealableProvider) || !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable {
+				t.Errorf("%s / %s: err = %v, want a 503 ErrNoSealableProvider", name, walk, err)
+				return
+			}
+			if err.Error() != ErrNoSealableProvider.Error() {
+				t.Errorf("%s / %s: message = %q, want only %q", name, walk, err.Error(), ErrNoSealableProvider.Error())
+			}
+			if errors.Is(err, ErrNoEncryptedProvider) {
+				t.Errorf("%s / %s: must not be handed back to go out in the clear", name, walk)
+			}
+		}
+		c := NewWithResolver(fixedResolver{cands})
+		_, err := c.Complete(context.Background(), transitChatReq())
+		check("Complete", err)
+		if cands.n > 0 {
+			var cause *Error
+			// The outer *Error is found first; the candidate's own failure sits behind it.
+			if u, ok := err.(*Error); !ok || !errors.As(u.Err, &cause) {
+				t.Errorf("%s: the candidate's failure is not reachable behind the 503: %v", name, err)
+			}
+		}
+		stream := transitChatReq()
+		stream["stream"] = json.RawMessage(`true`)
+		check("CompleteStream", c.CompleteStream(context.Background(), stream, func(wire.Response) error { return nil }))
+		async := NewWithResolver(fixedResolver{cands}, WithEndpoint(endpoint.AsyncImage))
+		_, _, err = async.SubmitAsync(context.Background(), wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`)})
+		check("SubmitAsync", err)
+	}
+}
+
+// ErrNoSealableProvider is only for a walk that sent nothing and had nothing
+// else to say: a refusal by this client's own verification, a walk the budget
+// cut short, a caller that went away and a provider that answered all keep the
+// walk's own error.
+func TestNoSealableProvider_NotForOtherEnds(t *testing.T) {
+	c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 3, refuse: true}})
+	if _, err := c.Complete(context.Background(), transitChatReq()); err == nil || errors.Is(err, ErrNoSealableProvider) {
+		t.Errorf("refusal: err = %v, want the walk's own error", err)
+	}
+
+	c = NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 3, block: true}})
+	c.resolveBudgetTO = 50 * time.Millisecond
+	if _, err := c.Complete(context.Background(), transitChatReq()); err == nil || errors.Is(err, ErrNoSealableProvider) {
+		t.Errorf("budget: err = %v, want the budget error", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c = NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2}})
+	if _, err := c.Complete(ctx, transitChatReq()); errors.Is(err, ErrNoSealableProvider) {
+		t.Errorf("caller gone: err = %v, want the walk's own error", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	_, encPub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Provider{URL: srv.URL, EncPubKey: encPub, Address: "0xC0FFEE0000000000000000000000000000000001",
+		SignerAddr: "0xd45b4301940B297F76d6e622c1CeA2AE660617d4"}
+	c = NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
+	if _, err := c.Complete(context.Background(), transitChatReq()); errors.Is(err, ErrNoSealableProvider) {
+		t.Errorf("after a send: err = %v, want the provider's 503", err)
+	}
+}

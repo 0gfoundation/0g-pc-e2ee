@@ -91,13 +91,7 @@ func (c *Client) SubmitAsync(ctx context.Context, req wire.Request) (wire.Respon
 		}
 		return nil, 0, err
 	}
-	if downgradeUnsent(ctx, cands, &walk, attempted) {
-		return nil, 0, ErrNoEncryptedProvider
-	}
-	if fail.err == nil {
-		return nil, 0, stageErr(StageUpstream, fmt.Errorf("no provider candidates to try"))
-	}
-	return nil, 0, fail.err
+	return nil, 0, walkEnd(ctx, cands, &walk, attempted, fail)
 }
 
 // submitOnce seals and submits to one candidate. A fresh response key per

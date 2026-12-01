@@ -117,13 +117,7 @@ func (c *Client) CompleteStream(ctx context.Context, req wire.Request, onFrame f
 		return err
 	}
 
-	if downgradeUnsent(ctx, cands, &walk, attempted) {
-		return ErrNoEncryptedProvider
-	}
-	if fail.err == nil {
-		return stageErr(StageUpstream, fmt.Errorf("no provider candidates to try"))
-	}
-	return fail.err
+	return walkEnd(ctx, cands, &walk, attempted, fail)
 }
 
 // streamOnce posts one sealed envelope to a single provider and pumps its SSE
