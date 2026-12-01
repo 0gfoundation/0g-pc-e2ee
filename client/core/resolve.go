@@ -53,7 +53,11 @@ type Resolver interface {
 // broker, so it is deferred to Provider(i): the happy path (the head succeeds)
 // never fetches keys for the tail.
 type Candidates interface {
-	// Len is the number of candidates; >= 1 whenever Resolve returns no error.
+	// Len is the number of candidates. It may be 0 even when Resolve returns no
+	// error: the route resolver drops the candidates the router marks unsealable,
+	// and a model with none left ends its walk as one where nothing could be
+	// sealed (ErrNoEncryptedProvider when the caller permits plaintext, else
+	// ErrNoSealableProvider).
 	Len() int
 	// Provider materializes the i-th candidate (0 <= i < Len), fetching its enc
 	// key if it is not already cached. Returning an error for one candidate lets

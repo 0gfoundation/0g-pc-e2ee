@@ -1,6 +1,7 @@
 package openaiproxy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
+	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
 func meta(env map[string]any, t *testing.T) map[string]any {
@@ -142,5 +145,62 @@ func TestTruncate(t *testing.T) {
 	got := truncate(strings.Repeat("a", 20), 8)
 	if !strings.HasPrefix(got, strings.Repeat("a", 8)) || !strings.Contains(got, "truncated") {
 		t.Errorf("truncate long = %q", got)
+	}
+}
+
+// failingCands is a candidate list in which every candidate fails to
+// materialize the way the route resolver's quote fetch does, naming the
+// router-chosen endpoint.
+type failingCands struct{ n int }
+
+func (f failingCands) Len() int { return f.n }
+func (f failingCands) Provider(context.Context, int) (core.Provider, error) {
+	return core.Provider{}, &core.Error{Stage: core.StageUpstream, Err: errors.New(
+		`fetch provider quote: Get "http://10.0.0.3:3000/v1/quote?legacy=false": dial tcp 10.0.0.3:3000: connect: connection refused`)}
+}
+
+type failingResolver struct{ n int }
+
+func (f failingResolver) Resolve(context.Context, endpoint.Endpoint, wire.Request) (core.Candidates, error) {
+	return failingCands{f.n}, nil
+}
+
+// No candidate could be sealed to and the caller did not permit plaintext: a
+// 503 with code no_encrypted_provider, attributed to the gateway, that tells the
+// caller what to do — and never the candidates' failure, which names an
+// endpoint the router chose (here a supply line's internal address), verbose or
+// not.
+func TestErrorEnvelope_NoSealableProvider(t *testing.T) {
+	for _, n := range []int{2, 0} {
+		c := core.NewWithResolver(failingResolver{n})
+		_, err := c.Complete(context.Background(), wire.Request{
+			"model":    json.RawMessage(`"glm-5.3-flash"`),
+			"messages": json.RawMessage(`[{"role":"user","content":"hi"}]`),
+		})
+		if !errors.Is(err, core.ErrNoSealableProvider) {
+			t.Fatalf("%d candidates: Complete err = %v, want ErrNoSealableProvider", n, err)
+		}
+		for _, o := range []options{{}, {verboseUpstreamErrors: true}} {
+			rec := httptest.NewRecorder()
+			o.writeError(rec, err)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("%d candidates, verbose=%v: status = %d, want 503", n, o.verboseUpstreamErrors, rec.Code)
+			}
+			body := rec.Body.String()
+			if strings.Contains(body, "10.0.0.3") || strings.Contains(body, "fetch provider quote") {
+				t.Errorf("%d candidates, verbose=%v: body leaks the candidate's failure: %s", n, o.verboseUpstreamErrors, body)
+			}
+			var env map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			e := errObj(env, t)
+			if e["code"] != "no_encrypted_provider" || e["type"] != "gateway_error" || !strings.Contains(e["message"].(string), "X-0G-Encrypted-Transit: preferred") {
+				t.Errorf("%d candidates, verbose=%v: error = %#v", n, o.verboseUpstreamErrors, e)
+			}
+			if meta(env, t)["source"] != "gateway" {
+				t.Errorf("source = %v, want gateway", meta(env, t)["source"])
+			}
+		}
 	}
 }

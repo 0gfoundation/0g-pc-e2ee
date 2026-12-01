@@ -802,15 +802,7 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 
 	// The chain was exhausted without a success. A chain that never got as far as
 	// sending may go out in the clear instead, when the caller permitted it.
-	if downgradeUnsent(ctx, cands, &walk, attempted) {
-		return nil, ErrNoEncryptedProvider
-	}
-	// fail is set whenever Len() > 0 (a candidate was tried); guard the impossible
-	// empty-chain case anyway.
-	if fail.err == nil {
-		return nil, stageErr(StageUpstream, fmt.Errorf("no provider candidates to try"))
-	}
-	return nil, fail.err
+	return nil, walkEnd(ctx, cands, &walk, attempted, fail)
 }
 
 // completeOnce runs one non-streaming attempt against a single provider under

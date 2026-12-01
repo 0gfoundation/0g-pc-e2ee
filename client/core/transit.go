@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
@@ -76,6 +78,55 @@ var ErrNoEncryptedProvider = errors.New("no provider could be sealed to: forward
 // fetched, a chain read that failed, a malformed candidate) are not marked:
 // they may be how a model without an encrypted provider shows up.
 var ErrProviderRefused = errors.New("provider refused by verification")
+
+// ErrNoSealableProvider is the failure of a walk that could prepare no candidate
+// for sealing and sent nothing, when plaintext is not permitted (the caller sent
+// no X-0G-Encrypted-Transit: preferred, or the router says required): every
+// candidate was one with no enclave to seal to, or one whose key could not be
+// fetched, and the list may have been empty. It is the counterpart of
+// ErrNoEncryptedProvider for a request that may not go out in the clear.
+//
+// Returned as an *Error with Status 503 — the model's encrypted supply is
+// unavailable, which may change — whose message is this one, never the last
+// candidate's failure: that one names a provider endpoint the router chose,
+// which may be an internal address, and says nothing the caller can act on.
+// The candidate's failure stays reachable through errors.As / errors.Unwrap for
+// a front end that logs it.
+//
+// Not for a walk cut short by its budget, one in which this client's own
+// verification refused a candidate (ErrProviderRefused — that is the signal of
+// an attack, and its own error says so), or a caller that went away.
+var ErrNoSealableProvider = errors.New("no provider of this model can be end-to-end encrypted right now, and nothing was sent")
+
+// noSealableError is ErrNoSealableProvider carrying the walk's own failure.
+type noSealableError struct{ cause error }
+
+func (e *noSealableError) Error() string { return ErrNoSealableProvider.Error() }
+func (e *noSealableError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{ErrNoSealableProvider}
+	}
+	return []error{ErrNoSealableProvider, e.cause}
+}
+
+// walkEnd is what a walk that ended without a success returns: the request back
+// to go out in the clear when that is permitted (downgradeUnsent); 503
+// ErrNoSealableProvider when nothing could be prepared and nothing was sent, but
+// plaintext is not permitted; otherwise the walk's most useful failure.
+func walkEnd(ctx context.Context, cands Candidates, walk *candidateWalk, attempted bool, fail walkErr) error {
+	if downgradeUnsent(ctx, cands, walk, attempted) {
+		return ErrNoEncryptedProvider
+	}
+	if !attempted && !walk.exhausted() && !walk.refused && !canceledBy(ctx) {
+		return &Error{Stage: StageUpstream, Status: http.StatusServiceUnavailable, Err: &noSealableError{cause: fail.err}}
+	}
+	// fail is set whenever Len() > 0 (a candidate was tried); guard the impossible
+	// empty-chain case anyway.
+	if fail.err == nil {
+		return stageErr(StageUpstream, fmt.Errorf("no provider candidates to try"))
+	}
+	return fail.err
+}
 
 type plaintextPermittedKey struct{}
 

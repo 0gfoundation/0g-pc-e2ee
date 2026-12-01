@@ -216,6 +216,16 @@ const maxEchoBodyBytes = 8 << 10 // 8 KiB
 // upstream error is already client-facing, but an unparseable/non-JSON body may
 // be transport noise or internal detail a multi-tenant gateway must not leak.
 func (o options) errorEnvelope(err error) map[string]any {
+	// Nothing could be sealed and plaintext is not permitted: this gateway's own
+	// verdict, with a message that says what the caller can do. The candidates'
+	// failures behind it name endpoints the router chose (a supply line's is the
+	// router's internal address) and are not echoed, verbose or not.
+	if errors.Is(err, core.ErrNoSealableProvider) {
+		return map[string]any{
+			"error": map[string]any{"message": noSealableMessage, "type": "gateway_error", "code": codeNoEncryptedProvider},
+			"_0g":   map[string]any{"source": "gateway"},
+		}
+	}
 	var e *core.Error
 	if !errors.As(err, &e) {
 		return map[string]any{
@@ -240,6 +250,17 @@ func (o options) errorEnvelope(err error) map[string]any {
 		"_0g":   attribution,
 	}
 }
+
+// codeNoEncryptedProvider is the error code of a request refused because no
+// provider of its model could be sealed to (core.ErrNoSealableProvider). The
+// same words as the downgrade reason (reasonNoEncryptedProvider): one condition,
+// answered with plaintext when the caller allows it and with this error when not.
+const codeNoEncryptedProvider = "no_encrypted_provider"
+
+// noSealableMessage is the client-facing message for core.ErrNoSealableProvider.
+const noSealableMessage = "No provider of this model can be end-to-end encrypted right now, and nothing was sent. " +
+	"Retry later, or send X-0G-Encrypted-Transit: preferred to let the request fall back to a provider without encryption " +
+	"(refused when your account or API key requires encryption)."
 
 // parseUpstreamErrorObject returns the upstream reply's `error` object when the
 // body is a well-formed OpenAI-shaped error ({"error": {"message": ...}}), so it
