@@ -201,12 +201,14 @@ The request is the original OpenAI JSON with the **sealed fields removed** and a
   required here: the AEAD binds the exact ciphertext bytes and the §8 signature
   binds the ciphertext, so the pre-encryption byte layout is irrelevant.
   Example: `{"messages": <original>, "tools": <original>}`.
-- v1 default sealed set: **`messages`, `tools` and `tool_choice`** — which for
-  this profile is exactly its payload fields, `messages` always and the other
-  two whenever the request carries them. The default and the requirement are the
-  same list by construction, and that is the point: a default that omitted a
-  payload field would produce, on a conforming client, an envelope the rules
-  refuse.
+- v1 default sealed set: **`messages`, `tools` and `tool_choice`** — this
+  profile's payload fields, `messages` always and the other two whenever the
+  request carries them — **followed by `response_format`, `metadata`, `user`,
+  `prompt_cache_key`, `stop` and `logit_bias`**, which are sealed by default but
+  not yet required (see "Sealed by default, not yet required" below). The
+  payload part of the default and the requirement are the same list by
+  construction, and that is the point: a default that omitted a payload field
+  would produce, on a conforming client, an envelope the rules refuse.
 - The payload field is **REQUIRED, not recommended**. A sealed envelope whose
   `sealed_fields` omits it MUST be refused, by the sender at seal time and by
   the enclave at open time — before any decryption, since the check reads only
@@ -235,11 +237,12 @@ The request is the original OpenAI JSON with the **sealed fields removed** and a
   upstream rather than at the router, the same trade `tools` already makes. The
   enclave is unaffected: it holds the key, and `OpenRequestFor` hands it the
   reconstructed request.
-- A client MAY seal additional fields (e.g. `metadata`, `user`); it declares them
-  in `sealed_fields`.
+- A client MAY seal additional fields beyond the default; it declares them in
+  `sealed_fields`.
 - **Applying the default to a request.** A profile's default contains every
-  payload field it has, optional ones included, so an ordinary request will not
-  carry all of them — a chat request with no `tool_choice`, an Anthropic one with
+  payload field it has, optional ones included, plus the fields it seals by
+  default without requiring them, so an ordinary request will not carry all of
+  them — a chat request with no `tool_choice`, an Anthropic one with
   no `system`. A sender applying the default MUST therefore narrow it to the
   fields the request actually carries, and `sealed_fields` names the narrowed
   set. This cannot widen what leaks: narrowing only ever drops a field the
@@ -265,11 +268,11 @@ signed-text format.)
 
 | Profile | Endpoint | Payload field (required) | Pinned cleartext field | Default request sealed set | Default response sealed set |
 |---|---|---|---|---|---|
-| `chat`  | `/v1/chat/completions` | `messages`, **and `tools` / `tool_choice` whenever present** | — | `messages`, `tools`, `tool_choice` | `choices` |
-| `image` | `/v1/images/generations` | `prompt` | `response_format` = `b64_json` (§7.1) | `prompt` | `data` |
-| `anthropic` | `/v1/messages` | `messages`, **and `system` / `tools` / `tool_choice` whenever present** | — | `messages`, `system`, `tools`, `tool_choice` | per frame shape (§7.2) |
+| `chat`  | `/v1/chat/completions` | `messages`, **and `tools` / `tool_choice` whenever present** | — | `messages`, `tools`, `tool_choice`; *not yet required:* `response_format`, `metadata`, `user`, `prompt_cache_key`, `stop`, `logit_bias` | `choices` |
+| `image` | `/v1/images/generations` | `prompt` | `response_format` = `b64_json` (§7.1) | `prompt`; *not yet required:* `user` | `data` |
+| `anthropic` | `/v1/messages` | `messages`, **and `system` / `tools` / `tool_choice` whenever present** | — | `messages`, `system`, `tools`, `tool_choice`; *not yet required:* `metadata`, `stop_sequences` | per frame shape (§7.2) |
 | `speech` | `/v1/audio/transcriptions` (JSON-ified, §5.3) | `file_base64`, **and `filename` / `language` / `prompt` whenever present** | `response_format` ∈ {`json`, `verbose_json`} (§5.3.2); `stream` = `false` **when present** (§5.3.3) | `file_base64`, `filename`, `language`, `prompt` | `text`, **and `segments` / `words` / `language` whenever present** (§7.3) |
-| `embedding` | `/v1/embeddings` | `input` | — | `input` | `data` (§7.4) |
+| `embedding` | `/v1/embeddings` | `input` | — | `input`; *not yet required:* `user` | `data` (§7.4) |
 | `decisions` | `/v1/decisions` | `state`, `questions` | — | `state`, `questions` | `answers` (§7.7) |
 | `async-image` | `/v1/async/images/generations` (result returned by `GET /v1/async/jobs/{id}`) | `prompt` **and `_bind`** | `response_format` = `b64_json` (§7.1) | `prompt`, `_bind` | `data`, `_bind` (§7.5) |
 
@@ -315,10 +318,10 @@ which requests `base64` explicitly for wire efficiency, would be rejected too,
 on the value rather than the absence.
 
 A profile whose cleartext fields are merely *metadata about* the request pins
-nothing, and `embedding` is the table's example of one. `user`, where a caller
-sends it, is likewise cleartext — the default above for a field no profile names —
-and a caller putting a real end-user identifier in it SHOULD add it to its own
-`sealed_fields`, which §5.1 permits.
+nothing, and `embedding` is the table's example of one. `user` is sealed by
+default on `chat`, `image` and `embedding` (not yet required, below); on a
+profile that does not name it a caller sending a real end-user identifier
+SHOULD add it to its own `sealed_fields`, which §5.1 permits.
 
 A **conditionally pinned cleartext field** is the optional-presence sibling: the
 field may be absent — the endpoint's default is what the profile wants — but when
@@ -366,8 +369,10 @@ is worth recording because the next such field will need the same: an
 intermediary that matches provider capabilities reads the PRESENCE of these
 fields, and sealing one removes it from everything that intermediary can see. A
 sender that seals such a field must therefore signal its presence by another
-route — in the 0G gateway, a value-free placeholder on the routing preview — or
-a capability guarantee the caller asked for is silently weakened.
+route — in the 0G gateway, a placeholder on the routing preview that keeps the
+value's form (which `tool_choice` mode, which `response_format` type, whether a
+schema is strict) and none of its content — or a capability guarantee the
+caller asked for is silently weakened.
 
 `system` is the clearest case: Anthropic puts the system prompt at the **top
 level** rather than as a
@@ -483,6 +488,43 @@ The guard has two independent halves, and both SHOULD be implemented:
   client is under no obligation to use the reference library. This is the same
   deployment policy as the `messages` one above, and it is what makes the
   requirement enforceable rather than merely advisory.
+
+**Sealed by default, not yet required.** Some fields leak something about the
+request without being the prompt: `response_format` carries the caller's JSON
+schema, `stop` / `stop_sequences` and `logit_bias` the caller's strings and
+token choices, `metadata`, `user` and `prompt_cache_key` an end user or a
+conversation. The table lists them per profile. A sender applying the default
+seals them, exactly like the payload fields (narrowed to what the request
+carries); a receiver does **not** require them, so a request carrying one in
+cleartext is accepted.
+
+This is the "mere default" this section warns against, chosen deliberately and
+for now. Making these fields payload would refuse every request from a sender
+that predates them — third-party clients and self-run gateways nobody can
+force to upgrade — on fields that never carried the prompt. So the trade is: a
+conforming sender may still leave them in the clear, and the path out is the
+one `tools` took — once receivers see these fields in cleartext close to never,
+they become conditionally required payload, and §12 gains the row then, not
+before. This needs no version change (§9): a receiver that predates the default
+already accepts additional sealed fields and merges them back.
+
+One consequence for a sender built on the reference library: a field cannot be
+both sealed and unbound (§5.2), so a sender that keeps the default sealed set
+and also lists one of these fields in its unbound set (`user` or
+`response_format`, say) is refused locally,
+before anything is sent, on every request carrying that field. Such a sender
+either drops the field from its unbound set or passes its own sealed set
+without it.
+
+The routing consequence is handled the way `tool_choice`'s was: of these fields
+only `response_format` is one an intermediary routes on (its type, and whether a
+schema is strict), so the 0G gateway's preview carries those and nothing else.
+The others are not signalled: the router does not route on them today, so a
+provider that cannot serve one (an unsupported `stop`, say) is either ignored
+or refused by the upstream now, and is meant to be refused by the enclave after
+opening, with a marker the client acts on, once that exists. `image` and
+`async-image` keep `response_format` as a pinned cleartext field (§7.1); it is
+not in their default.
 
 ### 5.2 AAD (integrity of the cleartext)
 
@@ -986,7 +1028,7 @@ share, holds in exactly the case nobody was attacking.
    a top-level field of its own and so has to name it, or the same value would go
    one way in one mode and the other way in the other. It matters exactly when a
    client adds `stop_sequences` to its request's sealed set — which §5.1's
-   defaults explicitly invite — because the response would then hand back in the
+   default now does — because the response would then hand back in the
    clear a value the request deliberately sealed. **`stop_reason` is deliberately
    NOT covered**: it is a model-produced enum (`end_turn`, `max_tokens`, …) with
    no caller input in it, and the router reads it; streaming seals it only

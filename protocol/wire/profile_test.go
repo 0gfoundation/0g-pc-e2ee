@@ -244,15 +244,16 @@ func TestProfileDefaults(t *testing.T) {
 		// reason applies.
 		why string
 	}{
-		wire.ProfileChat:  {request: []string{"messages", "tools", "tool_choice"}, response: []string{"choices"}},
-		wire.ProfileImage: {request: []string{"prompt"}, response: []string{"data"}},
+		// after the payload fields: the ones sealed by default, not yet required (SPEC §5.1)
+		wire.ProfileChat:  {request: []string{"messages", "tools", "tool_choice", "response_format", "metadata", "user", "prompt_cache_key", "stop", "logit_bias"}, response: []string{"choices"}},
+		wire.ProfileImage: {request: []string{"prompt", "user"}, response: []string{"data"}},
 		// Image's request set plus a MANDATORY `_bind`: the binding value is what
 		// ties a result to its request (§7.5.1), so the request default may not be
 		// narrowed to omit it. The response is image's: the binding keys the
 		// result's HPKE context (§7.6) rather than riding in the frame.
 		wire.ProfileAsyncImage: {request: []string{"prompt", "_bind"}, response: []string{"data"}},
 		wire.ProfileAnthropic: {
-			request:  []string{"messages", "system", "tools", "tool_choice"},
+			request:  []string{"messages", "system", "tools", "tool_choice", "metadata", "stop_sequences"},
 			response: []string{},
 			why:      "frame-typed (§7.2): what a frame seals is a property of the frame",
 		},
@@ -266,7 +267,7 @@ func TestProfileDefaults(t *testing.T) {
 		// field, one mandatory response field, no frame typing and no optional
 		// halves. If either of these ever comes back empty, something has made a
 		// mandatory field optional.
-		wire.ProfileEmbedding: {request: []string{"input"}, response: []string{"data"}},
+		wire.ProfileEmbedding: {request: []string{"input", "user"}, response: []string{"data"}},
 		wire.ProfileDecisions: {request: []string{"state", "questions"}, response: []string{"answers"}},
 	}
 

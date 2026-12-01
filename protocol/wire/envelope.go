@@ -256,6 +256,25 @@ type profileSpec struct {
 	// order the default sealed set lists them. See payloadField for the one axis
 	// they differ on.
 	payload []payloadField
+	// defaultOnly are request fields a sender seals BY DEFAULT that are not
+	// payload: DefaultSealedFieldsFor lists them after the payload fields, and
+	// no receiver requires them. A request carrying one in cleartext is still
+	// accepted (validatePayloadSealedFor reads `payload` only).
+	//
+	// This is the second list defaultRequestSealed used to refuse to have, and
+	// the trade it makes is deliberate and temporary (SPEC §5.1, "Sealed by
+	// default, not yet required"). These fields leak something about the
+	// request — a stop string, a response schema, an end-user id — but making
+	// them payload would refuse every request from a client that predates them,
+	// including third-party and self-run clients nobody can force to upgrade.
+	// So the sender seals them, the receiver tolerates their absence from
+	// `sealed_fields`, and once cleartext occurrences are near zero they move
+	// into `payload`, where absence is refused.
+	//
+	// A field here must not also be pinned (a pinned field is cleartext by
+	// definition — ValidateSealedFieldsFor would refuse the default set), nor
+	// payload (it would be listed twice).
+	defaultOnly []string
 	// responsePayload is every field a sealed frame of this profile must cover —
 	// the generated content (§7) — with the same optional flag `payload` uses on
 	// the request side, and meaning the same thing: the field need not exist, but
@@ -563,7 +582,7 @@ type frameShape struct {
 	// `message_delta`'s `delta`), so leaving it cleartext here would send the SAME
 	// value one way in one mode and the other way in the other. That matters
 	// exactly when a client seals `stop_sequences` in its request, which
-	// DefaultSealedFieldsFor invites: the response would then hand back in the
+	// DefaultSealedFieldsFor now does: the response would then hand back in the
 	// clear a value the client deliberately sealed on the way in.
 	//
 	// `stop_reason` is deliberately NOT here: it is a model-produced enum
@@ -697,6 +716,13 @@ var profiles = map[Profile]profileSpec{
 			{name: fieldTools, optional: true},
 			{name: fieldToolChoice, optional: true},
 		},
+		// Sealed by default, not yet required (SPEC §5.1). `response_format`
+		// carries the caller's JSON schema; `stop` and `logit_bias` carry the
+		// caller's strings and token choices; `metadata`, `user` and
+		// `prompt_cache_key` identify the caller or the conversation. The router
+		// routes on `response_format`'s type only, which the preview signals
+		// without the schema (client/route).
+		defaultOnly:     []string{"response_format", "metadata", "user", "prompt_cache_key", "stop", "logit_bias"},
 		responsePayload: []payloadField{{name: fieldChoices}},
 	},
 	ProfileImage: {
@@ -705,7 +731,10 @@ var profiles = map[Profile]profileSpec{
 		// The image COUNT stays cleartext as `usage.output_images` so the router
 		// can bill without decrypting (§7.1), the same trade-off chat makes for
 		// `usage`.
-		payload:         []payloadField{{name: fieldPrompt}},
+		payload: []payloadField{{name: fieldPrompt}},
+		// Sealed by default, not yet required (SPEC §5.1): an end-user id. Not
+		// `response_format`, which is pinned cleartext below.
+		defaultOnly:     []string{"user"},
 		responsePayload: []payloadField{{name: fieldData}},
 		// response_format must be an EXPLICIT "b64_json" (§7.1). "url" has the
 		// enclave persist the images and serve them from a plain URL, outside
@@ -736,6 +765,11 @@ var profiles = map[Profile]profileSpec{
 			{name: fieldTools, optional: true},
 			{name: fieldToolChoice, optional: true},
 		},
+		// Sealed by default, not yet required (SPEC §5.1): `metadata` holds the
+		// caller's end-user id (`user_id`), `stop_sequences` the caller's stop
+		// strings — which the response already seals when echoed back (see
+		// anthropicFrames).
+		defaultOnly: []string{"metadata", "stop_sequences"},
 		// The response is frame-typed, so there is no single field a frame must
 		// seal and no meaningful profile-wide default set: both are properties of
 		// the frame (see anthropicFrames). responsePayload stays zero so the
@@ -838,11 +872,11 @@ var profiles = map[Profile]profileSpec{
 	ProfileEmbedding: {
 		// `input` is the whole sensitive payload, and unlike chat there is no
 		// second, optional half to it: `/v1/embeddings` has no tools, no system
-		// prompt, no filename. `user` is the one field a caller might expect here
-		// and it is deliberately absent — §5.1 names it as an example of a field a
-		// CLIENT may add to its own sealed set, so making it profile payload would
-		// force every request to carry it.
+		// prompt, no filename. `user` is the one field a caller might expect here,
+		// and it is sealed by default but not payload (SPEC §5.1): payload would
+		// refuse every request from a client that sends it in cleartext.
 		payload:         []payloadField{{name: fieldInput}},
+		defaultOnly:     []string{"user"},
 		responsePayload: []payloadField{{name: fieldData}},
 		// No pinned cleartext field — see ProfileEmbedding for why
 		// `encoding_format` is not one despite resembling image's
@@ -1153,8 +1187,8 @@ func DefaultSealedFields() []string {
 
 // DefaultSealedFieldsFor is the v1 default set of request fields to seal for a
 // profile (SPEC §5.1). It returns a fresh slice, so a caller may filter it to
-// the fields actually present or append additional sensitive ones (e.g.
-// "metadata", "user") without mutating the shared default. The defaults live
+// the fields actually present or append additional sensitive ones the default
+// leaves cleartext without mutating the shared default. The defaults live
 // here in exactly one place; clients reference them rather than re-listing the
 // names.
 //
@@ -1172,22 +1206,23 @@ func DefaultSealedFieldsFor(p Profile) []string {
 }
 
 // defaultRequestSealed is the v1 default request sealed set: every payload
-// field, mandatory and optional alike. It is exactly the payload list, which is
-// what makes the default and the requirement incapable of disagreeing — a
-// default that omitted a field the checks demand would be refused by
-// validatePayloadSealedFor on the first request that carried it, or worse,
-// handed to the router in the clear by a caller who skips that check.
+// field, mandatory and optional alike, then the profile's defaultOnly fields.
+// The payload half still cannot disagree with the requirement — a default that
+// omitted a field the checks demand would be refused by
+// validatePayloadSealedFor on the first request that carried it — so the
+// default is always at least the requirement.
 //
-// There is deliberately no second list of "seal this too, but do not require
-// it". Such a field is droppable by definition, so declaring one is declaring a
-// leak a conforming client may choose — which is what `tools` was until it
-// became payload in its own right.
+// The defaultOnly half is sealed by default but not required, so a conforming
+// client may drop it: that is a leak a sender may choose, which is what `tools`
+// was until it became payload. It is accepted for those fields for now so that
+// senders that predate them are not refused (see defaultOnly); the way out is
+// the one `tools` took, into `payload`.
 func (s profileSpec) defaultRequestSealed() []string {
-	out := make([]string, 0, len(s.payload))
+	out := make([]string, 0, len(s.payload)+len(s.defaultOnly))
 	for _, f := range s.payload {
 		out = append(out, f.name)
 	}
-	return out
+	return append(out, s.defaultOnly...)
 }
 
 // Profiles returns every profile this package defines, sorted for determinism.
@@ -1311,8 +1346,10 @@ func ValidateSealedFieldsFor(p Profile, fields []string) error {
 // It is the exact pair of checks SealRequestFor runs on every request, exposed so
 // a caller can run them once up front for each profile it will seal under.
 // Checking only ONE profile is how a caller passes that up-front check clean and
-// then fails 100% of the requests it makes under another: `model,response_format`
-// is a valid unbound set for chat and unsealable for image.
+// then fails 100% of the requests it makes under another: `model,n` is a valid
+// unbound set everywhere, while `model,response_format` is unsealable for image
+// (pinned) and, under chat's default sealed set, refused for chat too (a field
+// cannot be both sealed and unbound).
 //
 // Note what it does NOT reject: a field the profile does not pin. `model,
 // max_tokens` passes here, and unbinding `max_tokens` hands the untrusted router
