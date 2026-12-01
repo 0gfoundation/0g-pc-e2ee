@@ -158,17 +158,21 @@ func TestNoEncryptedProvider_NotAfterARefusal(t *testing.T) {
 	}
 }
 
-// Nothing could be prepared for sealing, nothing was sent, and plaintext is not
-// permitted: a 503 ErrNoSealableProvider on all three walks, whose message is its
-// own and never the last candidate's failure (which names an endpoint the router
-// chose). The candidate's failure is still reachable for a front end that logs it.
-// An empty list is the same answer.
-func TestNoSealableProvider_NothingSentAndNoPermission(t *testing.T) {
-	for name, cands := range map[string]transitCands{
-		"every candidate keyless": {transit: TransitPreferred, n: 3},
-		"router required":         {transit: TransitRequired, n: 2},
-		"empty list":              {transit: TransitPreferred, n: 0},
+// No candidate to try and plaintext not permitted: a 503 ErrNoSealableProvider
+// on all three walks, with a message of its own. RouterRequiresEncryption tells
+// the router's required apart, which a front end must not answer by suggesting
+// preferred.
+func TestNoSealableProvider_EmptyListAndNoPermission(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ctx            context.Context
+		transit        string
+		routerRequired bool
+	}{
+		"no permission":                {context.Background(), TransitPreferred, false},
+		"no permission, router silent": {context.Background(), "", false},
+		"permission, router required":  {WithPlaintextPermitted(context.Background()), TransitRequired, true},
 	} {
+		cands := transitCands{transit: tc.transit, n: 0}
 		check := func(walk string, err error) {
 			t.Helper()
 			var e *Error
@@ -177,29 +181,43 @@ func TestNoSealableProvider_NothingSentAndNoPermission(t *testing.T) {
 				return
 			}
 			if err.Error() != ErrNoSealableProvider.Error() {
-				t.Errorf("%s / %s: message = %q, want only %q", name, walk, err.Error(), ErrNoSealableProvider.Error())
+				t.Errorf("%s / %s: message = %q, want %q", name, walk, err.Error(), ErrNoSealableProvider.Error())
 			}
-			if errors.Is(err, ErrNoEncryptedProvider) {
-				t.Errorf("%s / %s: must not be handed back to go out in the clear", name, walk)
+			if got := RouterRequiresEncryption(err); got != tc.routerRequired {
+				t.Errorf("%s / %s: RouterRequiresEncryption = %v, want %v", name, walk, got, tc.routerRequired)
 			}
 		}
 		c := NewWithResolver(fixedResolver{cands})
-		_, err := c.Complete(context.Background(), transitChatReq())
+		_, err := c.Complete(tc.ctx, transitChatReq())
 		check("Complete", err)
-		if cands.n > 0 {
-			var cause *Error
-			// The outer *Error is found first; the candidate's own failure sits behind it.
-			if u, ok := err.(*Error); !ok || !errors.As(u.Err, &cause) {
-				t.Errorf("%s: the candidate's failure is not reachable behind the 503: %v", name, err)
-			}
-		}
 		stream := transitChatReq()
 		stream["stream"] = json.RawMessage(`true`)
-		check("CompleteStream", c.CompleteStream(context.Background(), stream, func(wire.Response) error { return nil }))
+		check("CompleteStream", c.CompleteStream(tc.ctx, stream, func(wire.Response) error { return nil }))
 		async := NewWithResolver(fixedResolver{cands}, WithEndpoint(endpoint.AsyncImage))
-		_, _, err = async.SubmitAsync(context.Background(), wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`)})
+		_, _, err = async.SubmitAsync(tc.ctx, wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`)})
 		check("SubmitAsync", err)
 	}
+}
+
+// A walk that tried candidates and could not prepare any keeps the last one's
+// own failure — its status and body — rather than the generic 503: the caller
+// should see a quote endpoint's 429 or a malformed candidate for what it is.
+func TestNoSealableProvider_NotWhenACandidateWasTried(t *testing.T) {
+	c := NewWithResolver(fixedResolver{quoteBusyCands{}})
+	_, err := c.Complete(context.Background(), transitChatReq())
+	var e *Error
+	if errors.Is(err, ErrNoSealableProvider) || !errors.As(err, &e) || e.Status != http.StatusTooManyRequests || e.Body != `{"error":{"message":"quote busy"}}` {
+		t.Errorf("err = %#v, want the candidate's own 429 with its body", err)
+	}
+}
+
+// quoteBusyCands is two candidates whose quote endpoint answers 429.
+type quoteBusyCands struct{}
+
+func (quoteBusyCands) Len() int { return 2 }
+func (quoteBusyCands) Provider(context.Context, int) (Provider, error) {
+	return Provider{}, &Error{Stage: StageUpstream, Status: http.StatusTooManyRequests,
+		Body: `{"error":{"message":"quote busy"}}`, Err: errors.New("provider quote returned 429")}
 }
 
 // ErrNoSealableProvider is only for a walk that sent nothing and had nothing

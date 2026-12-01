@@ -36,7 +36,7 @@ func TestErrorEnvelope_UpstreamPassthroughVerbatim(t *testing.T) {
 	body := `{"error":{"message":"No available providers","type":"server_error","code":"no_available_provider"}}`
 	err := &core.Error{Stage: core.StageUpstream, Status: 503, Err: errors.New("route preview returned 503"), Body: body}
 
-	env := options{}.errorEnvelope(err)
+	env := options{}.errorEnvelope(nil, err)
 	e := errObj(env, t)
 	// Router's fields pass through verbatim.
 	if e["message"] != "No available providers" || e["type"] != "server_error" || e["code"] != "no_available_provider" {
@@ -53,7 +53,7 @@ func TestErrorEnvelope_UpstreamPassthroughVerbatim(t *testing.T) {
 }
 
 func TestErrorEnvelope_GatewayNonCoreError(t *testing.T) {
-	env := options{}.errorEnvelope(errors.New("boom"))
+	env := options{}.errorEnvelope(nil, errors.New("boom"))
 	e := errObj(env, t)
 	if e["message"] != "boom" || e["type"] != "gateway_error" {
 		t.Errorf("error = %#v", e)
@@ -65,7 +65,7 @@ func TestErrorEnvelope_GatewayNonCoreError(t *testing.T) {
 
 func TestErrorEnvelope_GatewayStageInternal(t *testing.T) {
 	err := &core.Error{Stage: core.StageInternal, Err: errors.New("generate ephemeral key")}
-	env := options{}.errorEnvelope(err)
+	env := options{}.errorEnvelope(nil, err)
 	if errObj(env, t)["type"] != "gateway_error" {
 		t.Errorf("type = %v, want gateway_error", errObj(env, t)["type"])
 	}
@@ -78,7 +78,7 @@ func TestErrorEnvelope_UpstreamNonJSONBody(t *testing.T) {
 	err := &core.Error{Stage: core.StageUpstream, Status: 502, Err: errors.New("provider returned 502"), Body: "<html>502 Bad Gateway</html>"}
 
 	// Non-verbose (gateway): synthesized error, raw body NOT echoed.
-	env := options{}.errorEnvelope(err)
+	env := options{}.errorEnvelope(nil, err)
 	if errObj(env, t)["type"] != "upstream_error" {
 		t.Errorf("type = %v, want upstream_error", errObj(env, t)["type"])
 	}
@@ -87,7 +87,7 @@ func TestErrorEnvelope_UpstreamNonJSONBody(t *testing.T) {
 	}
 
 	// Verbose (sidecar): raw body echoed under _0g.
-	venv := options{verboseUpstreamErrors: true}.errorEnvelope(err)
+	venv := options{verboseUpstreamErrors: true}.errorEnvelope(nil, err)
 	if got := meta(venv, t)["upstream_body"]; got != "<html>502 Bad Gateway</html>" {
 		t.Errorf("upstream_body = %v, want the raw body", got)
 	}
@@ -148,15 +148,14 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
-// failingCands is a candidate list in which every candidate fails to
-// materialize the way the route resolver's quote fetch does, naming the
-// router-chosen endpoint.
+// failingCands is a candidate list of n candidates that each fail to
+// materialize as a busy quote endpoint does: a 429 with a body.
 type failingCands struct{ n int }
 
 func (f failingCands) Len() int { return f.n }
 func (f failingCands) Provider(context.Context, int) (core.Provider, error) {
-	return core.Provider{}, &core.Error{Stage: core.StageUpstream, Err: errors.New(
-		`fetch provider quote: Get "http://10.0.0.3:3000/v1/quote?legacy=false": dial tcp 10.0.0.3:3000: connect: connection refused`)}
+	return core.Provider{}, &core.Error{Stage: core.StageUpstream, Status: http.StatusTooManyRequests,
+		Body: `{"error":{"message":"quote endpoint busy","type":"rate_limit"}}`, Err: errors.New("provider quote returned 429")}
 }
 
 type failingResolver struct{ n int }
@@ -165,42 +164,92 @@ func (f failingResolver) Resolve(context.Context, endpoint.Endpoint, wire.Reques
 	return failingCands{f.n}, nil
 }
 
-// No candidate could be sealed to and the caller did not permit plaintext: a
-// 503 with code no_encrypted_provider, attributed to the gateway, that tells the
-// caller what to do — and never the candidates' failure, which names an
-// endpoint the router chose (here a supply line's internal address), verbose or
-// not.
+func noSealableReq() wire.Request {
+	return wire.Request{
+		"model":    json.RawMessage(`"glm-5.3-flash"`),
+		"messages": json.RawMessage(`[{"role":"user","content":"hi"}]`),
+	}
+}
+
+// No candidate to seal to and plaintext not permitted: a 503 with code
+// no_encrypted_provider, attributed to the gateway. The message suggests
+// X-0G-Encrypted-Transit: preferred only where sending it would let the request
+// through — a surface with a cleartext path, and a caller that sent no such
+// header itself.
 func TestErrorEnvelope_NoSealableProvider(t *testing.T) {
-	for _, n := range []int{2, 0} {
-		c := core.NewWithResolver(failingResolver{n})
-		_, err := c.Complete(context.Background(), wire.Request{
-			"model":    json.RawMessage(`"glm-5.3-flash"`),
-			"messages": json.RawMessage(`[{"role":"user","content":"hi"}]`),
-		})
-		if !errors.Is(err, core.ErrNoSealableProvider) {
-			t.Fatalf("%d candidates: Complete err = %v, want ErrNoSealableProvider", n, err)
+	_, err := core.NewWithResolver(failingResolver{0}).Complete(context.Background(), noSealableReq())
+	if !errors.Is(err, core.ErrNoSealableProvider) {
+		t.Fatalf("Complete err = %v, want ErrNoSealableProvider", err)
+	}
+	cleartext := http.NotFoundHandler()
+	for name, tc := range map[string]struct {
+		o         options
+		header    string
+		wantOffer bool
+	}{
+		"gateway, no header":        {options{cleartext: cleartext}, "", true},
+		"gateway, caller preferred": {options{cleartext: cleartext}, "preferred", false},
+		"gateway, caller required":  {options{cleartext: cleartext}, "required", false},
+		"sidecar (no cleartext)":    {options{verboseUpstreamErrors: true}, "", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		if tc.header != "" {
+			r.Header.Set(HeaderEncryptedTransit, tc.header)
 		}
-		for _, o := range []options{{}, {verboseUpstreamErrors: true}} {
-			rec := httptest.NewRecorder()
-			o.writeError(rec, err)
-			if rec.Code != http.StatusServiceUnavailable {
-				t.Errorf("%d candidates, verbose=%v: status = %d, want 503", n, o.verboseUpstreamErrors, rec.Code)
-			}
-			body := rec.Body.String()
-			if strings.Contains(body, "10.0.0.3") || strings.Contains(body, "fetch provider quote") {
-				t.Errorf("%d candidates, verbose=%v: body leaks the candidate's failure: %s", n, o.verboseUpstreamErrors, body)
-			}
-			var env map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-				t.Fatal(err)
-			}
-			e := errObj(env, t)
-			if e["code"] != "no_encrypted_provider" || e["type"] != "gateway_error" || !strings.Contains(e["message"].(string), "X-0G-Encrypted-Transit: preferred") {
-				t.Errorf("%d candidates, verbose=%v: error = %#v", n, o.verboseUpstreamErrors, e)
-			}
-			if meta(env, t)["source"] != "gateway" {
-				t.Errorf("source = %v, want gateway", meta(env, t)["source"])
-			}
+		rec := httptest.NewRecorder()
+		tc.o.writeError(rec, r, err)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: status = %d, want 503", name, rec.Code)
 		}
+		var env map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		e := errObj(env, t)
+		if e["code"] != "no_encrypted_provider" || e["type"] != "gateway_error" || meta(env, t)["source"] != "gateway" {
+			t.Errorf("%s: envelope = %#v", name, env)
+		}
+		if offered := strings.Contains(e["message"].(string), "preferred"); offered != tc.wantOffer {
+			t.Errorf("%s: message offers preferred = %v, want %v: %q", name, offered, tc.wantOffer, e["message"])
+		}
+	}
+
+	// The router's required vetoes the downgrade, so it is not offered either.
+	_, err = core.NewWithResolver(requiredResolver{}).Complete(context.Background(), noSealableReq())
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	rec := httptest.NewRecorder()
+	options{cleartext: cleartext}.writeError(rec, r, err)
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "preferred") {
+		t.Errorf("router required: status %d, body %s; want a 503 that does not offer preferred", rec.Code, rec.Body.String())
+	}
+}
+
+// requiredResolver returns an empty list from a router that says required.
+type requiredResolver struct{}
+
+func (requiredResolver) Resolve(context.Context, endpoint.Endpoint, wire.Request) (core.Candidates, error) {
+	return requiredCands{}, nil
+}
+
+type requiredCands struct{}
+
+func (requiredCands) Len() int                 { return 0 }
+func (requiredCands) EncryptedTransit() string { return core.TransitRequired }
+func (requiredCands) Provider(context.Context, int) (core.Provider, error) {
+	return core.Provider{}, errors.New("unreachable")
+}
+
+// A walk that tried candidates keeps the last one's own failure: its status and,
+// on the verbose sidecar, its body. The generic 503 is only for an empty list.
+func TestErrorEnvelope_TriedCandidateKeepsItsFailure(t *testing.T) {
+	_, err := core.NewWithResolver(failingResolver{2}).Complete(context.Background(), noSealableReq())
+	if errors.Is(err, core.ErrNoSealableProvider) {
+		t.Fatalf("err = %v, want the candidate's own failure", err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	rec := httptest.NewRecorder()
+	options{cleartext: http.NotFoundHandler()}.writeError(rec, r, err)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "quote endpoint busy") {
+		t.Errorf("status %d, body %s; want the candidate's 429 and its error object", rec.Code, rec.Body.String())
 	}
 }

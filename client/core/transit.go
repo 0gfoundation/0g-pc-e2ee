@@ -79,46 +79,51 @@ var ErrNoEncryptedProvider = errors.New("no provider could be sealed to: forward
 // they may be how a model without an encrypted provider shows up.
 var ErrProviderRefused = errors.New("provider refused by verification")
 
-// ErrNoSealableProvider is the failure of a walk that could prepare no candidate
-// for sealing and sent nothing, when plaintext is not permitted (the caller sent
-// no X-0G-Encrypted-Transit: preferred, or the router says required): every
-// candidate was one with no enclave to seal to, or one whose key could not be
-// fetched, and the list may have been empty. It is the counterpart of
-// ErrNoEncryptedProvider for a request that may not go out in the clear.
+// ErrNoSealableProvider is the failure of a walk that had no candidate to try —
+// the route resolver dropped every one as a supply line (no enclave), or the
+// router listed none — when plaintext is not permitted (the caller did not send
+// X-0G-Encrypted-Transit: preferred, or the router says required). It is the
+// counterpart of ErrNoEncryptedProvider for a request that may not go out in the
+// clear, and is returned as an *Error with Status 503: the model's encrypted
+// supply is unavailable, which may change.
 //
-// Returned as an *Error with Status 503 — the model's encrypted supply is
-// unavailable, which may change — whose message is this one, never the last
-// candidate's failure: that one names a provider endpoint the router chose,
-// which may be an internal address, and says nothing the caller can act on.
-// The candidate's failure stays reachable through errors.As / errors.Unwrap for
-// a front end that logs it.
-//
-// Not for a walk cut short by its budget, one in which this client's own
-// verification refused a candidate (ErrProviderRefused — that is the signal of
-// an attack, and its own error says so), or a caller that went away.
+// Only for an EMPTY list. A walk that tried a candidate and failed to prepare it
+// keeps that failure — a quote endpoint's 429, a candidate the router sent
+// without a canonical_id — with its status and body, so the caller still sees
+// what went wrong. (Before supply lines were dropped up front, that last failure
+// could name the router's internal address; no candidate the walk tries carries
+// one now.)
 var ErrNoSealableProvider = errors.New("no provider of this model can be end-to-end encrypted right now, and nothing was sent")
 
-// noSealableError is ErrNoSealableProvider carrying the walk's own failure.
-type noSealableError struct{ cause error }
+// noSealableError is ErrNoSealableProvider, recording whether the router said
+// required, which is what kept the request from going out in the clear when the
+// caller permitted it (see RouterRequiresEncryption).
+type noSealableError struct{ routerRequired bool }
 
-func (e *noSealableError) Error() string { return ErrNoSealableProvider.Error() }
-func (e *noSealableError) Unwrap() []error {
-	if e.cause == nil {
-		return []error{ErrNoSealableProvider}
-	}
-	return []error{ErrNoSealableProvider, e.cause}
+func (e *noSealableError) Error() string        { return ErrNoSealableProvider.Error() }
+func (e *noSealableError) Is(target error) bool { return target == ErrNoSealableProvider }
+
+// RouterRequiresEncryption reports whether err is ErrNoSealableProvider for a
+// request the router's encrypted_transit=required kept sealed. A front end uses
+// it to avoid suggesting X-0G-Encrypted-Transit: preferred, which that rule
+// vetoes.
+func RouterRequiresEncryption(err error) bool {
+	var e *noSealableError
+	return errors.As(err, &e) && e.routerRequired
 }
 
 // walkEnd is what a walk that ended without a success returns: the request back
 // to go out in the clear when that is permitted (downgradeUnsent); 503
-// ErrNoSealableProvider when nothing could be prepared and nothing was sent, but
-// plaintext is not permitted; otherwise the walk's most useful failure.
+// ErrNoSealableProvider when there was no candidate to try and plaintext is not
+// permitted; otherwise the walk's most useful failure.
 func walkEnd(ctx context.Context, cands Candidates, walk *candidateWalk, attempted bool, fail walkErr) error {
 	if downgradeUnsent(ctx, cands, walk, attempted) {
 		return ErrNoEncryptedProvider
 	}
-	if !attempted && !walk.exhausted() && !walk.refused && !canceledBy(ctx) {
-		return &Error{Stage: StageUpstream, Status: http.StatusServiceUnavailable, Err: &noSealableError{cause: fail.err}}
+	if cands.Len() == 0 && !canceledBy(ctx) {
+		t, _ := cands.(TransitCandidates)
+		return &Error{Stage: StageUpstream, Status: http.StatusServiceUnavailable,
+			Err: &noSealableError{routerRequired: t != nil && t.EncryptedTransit() == TransitRequired}}
 	}
 	// fail is set whenever Len() > 0 (a candidate was tried); guard the impossible
 	// empty-chain case anyway.
