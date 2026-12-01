@@ -110,7 +110,7 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 		}
 		recordCompletion(err)
 		if err != nil {
-			o.writeError(w, err)
+			o.writeError(w, r, err)
 			return
 		}
 		out, err := json.Marshal(resp)
@@ -157,7 +157,7 @@ func (o options) serveUnsealable(w http.ResponseWriter, r *http.Request, c *core
 				policy, label = core.TransitRequired, routerPolicy
 			}
 		case definitivePreviewError(err):
-			o.writeError(w, err)
+			o.writeError(w, r, err)
 			return
 		}
 	}

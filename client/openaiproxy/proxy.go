@@ -215,14 +215,15 @@ const maxEchoBodyBytes = 8 << 10 // 8 KiB
 // echoed only under verbose errors (the single-user sidecar): a well-formed
 // upstream error is already client-facing, but an unparseable/non-JSON body may
 // be transport noise or internal detail a multi-tenant gateway must not leak.
-func (o options) errorEnvelope(err error) map[string]any {
-	// Nothing could be sealed and plaintext is not permitted: this gateway's own
-	// verdict, with a message that says what the caller can do. The candidates'
-	// failures behind it name endpoints the router chose (a supply line's is the
-	// router's internal address) and are not echoed, verbose or not.
+//
+// r is the request being answered, read only to word the no-encrypted-provider
+// error (noSealableMessage); nil reads as a request that can be offered nothing.
+func (o options) errorEnvelope(r *http.Request, err error) map[string]any {
+	// No candidate to seal to and plaintext not permitted: this gateway's own
+	// verdict, with a message that says what the caller can do.
 	if errors.Is(err, core.ErrNoSealableProvider) {
 		return map[string]any{
-			"error": map[string]any{"message": noSealableMessage, "type": "gateway_error", "code": codeNoEncryptedProvider},
+			"error": map[string]any{"message": o.noSealableMessage(r, err), "type": "gateway_error", "code": codeNoEncryptedProvider},
 			"_0g":   map[string]any{"source": "gateway"},
 		}
 	}
@@ -258,9 +259,19 @@ func (o options) errorEnvelope(err error) map[string]any {
 const codeNoEncryptedProvider = "no_encrypted_provider"
 
 // noSealableMessage is the client-facing message for core.ErrNoSealableProvider.
-const noSealableMessage = "No provider of this model can be end-to-end encrypted right now, and nothing was sent. " +
-	"Retry later, or send X-0G-Encrypted-Transit: preferred to let the request fall back to a provider without encryption " +
-	"(refused when your account or API key requires encryption)."
+// It offers X-0G-Encrypted-Transit: preferred only where sending it would let the
+// request through: this surface has a cleartext path (the sidecar has none), the
+// caller sent no such header of its own (preferred would not be here unless
+// something vetoed it; required asked for exactly this), and the router did not
+// say required, which vetoes the downgrade (core.RouterRequiresEncryption).
+func (o options) noSealableMessage(r *http.Request, err error) string {
+	const base = "No provider of this model can be end-to-end encrypted right now, and nothing was sent. Retry later"
+	if o.cleartext == nil || r == nil || strings.TrimSpace(r.Header.Get(HeaderEncryptedTransit)) != "" || core.RouterRequiresEncryption(err) {
+		return base + "."
+	}
+	return base + ", or send " + HeaderEncryptedTransit + ": preferred to let the request fall back to a provider without encryption " +
+		"(refused when your account or API key requires encryption)."
+}
 
 // parseUpstreamErrorObject returns the upstream reply's `error` object when the
 // body is a well-formed OpenAI-shaped error ({"error": {"message": ...}}), so it
@@ -409,7 +420,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			ctx = core.WithPlaintextPermitted(ctx)
 		}
 		if stream {
-			serveStream(ctx, w, ep, c, req, o, meta, fallback)
+			serveStream(ctx, w, r, ep, c, req, o, meta, fallback)
 			return
 		}
 		resp, err := c.Complete(ctx, req)
@@ -421,7 +432,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		}
 		recordCompletion(err)
 		if err != nil {
-			o.writeError(w, err)
+			o.writeError(w, r, err)
 			return
 		}
 		out, err := json.Marshal(resp)
@@ -592,7 +603,7 @@ func statusFor(err error) int {
 // protocol — an Anthropic SDK dispatches on the event name, so unnamed frames
 // arrive unusable, and the trailing `[DONE]` is an event its taxonomy has no
 // rule for.
-func serveStream(ctx context.Context, w http.ResponseWriter, ep endpoint.Endpoint, c *core.Client, req wire.Request, o options, meta *core.ResponseMeta, fallback func(error) bool) {
+func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep endpoint.Endpoint, c *core.Client, req wire.Request, o options, meta *core.ResponseMeta, fallback func(error) bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeGatewayError(w, http.StatusInternalServerError, "streaming not supported by server")
@@ -649,12 +660,12 @@ func serveStream(ctx context.Context, w http.ResponseWriter, ep endpoint.Endpoin
 	if err != nil {
 		if !wroteHeader {
 			// Nothing sent yet — a normal error response with a real status.
-			o.writeError(w, err)
+			o.writeError(w, r, err)
 			return
 		}
 		// Mid-stream: surface as a final SSE error event, then stop. Build the
 		// payload with json.Marshal — %q is not JSON-safe for arbitrary bytes.
-		envelope := o.errorEnvelope(err)
+		envelope := o.errorEnvelope(r, err)
 		errName := ""
 		if wire.ResponseFramesAreTyped(ep.Profile) {
 			// Announce it as the surface's own error event, and carry the top-level
@@ -803,7 +814,7 @@ func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 // curated upstream response headers (Retry-After / rate-limit on a 429, the
 // broker's fault attribution), which must be set before writeErrorObject writes
 // the status line.
-func (o options) writeError(w http.ResponseWriter, err error) {
+func (o options) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	setPassthrough(w, upstreamHeader(err))
-	writeErrorObject(w, statusFor(err), o.errorEnvelope(err))
+	writeErrorObject(w, statusFor(err), o.errorEnvelope(r, err))
 }
