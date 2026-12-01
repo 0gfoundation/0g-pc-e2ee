@@ -141,11 +141,18 @@ func TestNoEncryptedProvider_NotAfterASend(t *testing.T) {
 // with the next of statuses (the last one repeating), counting the attempts.
 func statusProvider(t *testing.T, statuses ...int) (*Provider, *int) {
 	t.Helper()
+	return bodyProvider(t, "upstream says no", statuses...)
+}
+
+// bodyProvider is statusProvider answering with body.
+func bodyProvider(t *testing.T, body string, statuses ...int) (*Provider, *int) {
+	t.Helper()
 	var n int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := min(n, len(statuses)-1)
 		n++
-		http.Error(w, "upstream says no", statuses[i])
+		w.Header().Set("Retry-After", "7")
+		http.Error(w, body, statuses[i])
 	}))
 	t.Cleanup(srv.Close)
 	_, encPub, err := crypto.GenerateRecipientKey()
@@ -208,6 +215,58 @@ func TestEncryptedProvidersBusy_NotOtherwise(t *testing.T) {
 		if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status == 0 {
 			t.Errorf("%s: err = %v, want the provider's own status", name, err)
 		}
+	}
+}
+
+// A 429 / 503 the ROUTER answered for the caller — its rate limit, the key's
+// credit limit, the routing rules it could not read — or the self-hosted pool's
+// fair-share cap is not a provider declining the request: it does not overflow,
+// even with the caller's permission, and the caller gets the router's own answer
+// with its Retry-After. On all three walks.
+func TestEncryptedProvidersBusy_NotForRouterRefusals(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusTooManyRequests, "rate_limit_exceeded"},
+		{http.StatusTooManyRequests, "credit_limit_exceeded"},
+		{http.StatusTooManyRequests, "fair_share_exceeded"},
+		{http.StatusTooManyRequests, "auth_failure_rate_limited"},
+		{http.StatusServiceUnavailable, "routing_policy_unavailable"},
+		{http.StatusServiceUnavailable, "vault_unavailable"},
+		{http.StatusServiceUnavailable, "pay_unknown"},
+	} {
+		body := `{"error":{"message":"refused","type":"rate_limit_error","code":"` + tc.code + `"}}`
+		p, n := bodyProvider(t, body, tc.status)
+		cands := transitCands{transit: TransitPreferred, n: 2, p: p}
+		c := NewWithResolver(fixedResolver{cands})
+		check := func(walk string, err error) {
+			t.Helper()
+			var e *Error
+			if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != tc.status ||
+				UpstreamErrorCode([]byte(e.Body)) != tc.code || e.Header.Get("Retry-After") != "7" {
+				t.Errorf("%s / %s: err = %v, want the router's %d with its body and Retry-After", tc.code, walk, err, tc.status)
+			}
+		}
+		_, err := c.Complete(permitted, transitChatReq())
+		check("Complete", err)
+		if *n == 0 {
+			t.Errorf("%s: no sealed attempt was made", tc.code)
+		}
+		stream := transitChatReq()
+		stream["stream"] = json.RawMessage(`true`)
+		check("CompleteStream", c.CompleteStream(permitted, stream, func(wire.Response) error { return nil }))
+		async := NewWithResolver(fixedResolver{cands}, WithEndpoint(endpoint.AsyncImage))
+		_, _, err = async.SubmitAsync(permitted, wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`),
+			"response_format": json.RawMessage(`"b64_json"`)})
+		check("SubmitAsync", err)
+	}
+	// A provider's own 429 / 503 — no such code — still overflows.
+	p, _ := bodyProvider(t, `{"error":{"message":"engine full","code":"provider_unavailable"}}`, http.StatusServiceUnavailable)
+	c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
+	if _, err := c.Complete(permitted, transitChatReq()); !errors.Is(err, ErrEncryptedProvidersBusy) {
+		t.Errorf("provider_unavailable: err = %v, want ErrEncryptedProvidersBusy", err)
 	}
 }
 

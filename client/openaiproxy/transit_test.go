@@ -296,10 +296,18 @@ func (c busyCands) Provider(context.Context, int) (core.Provider, error) {
 
 func busyProvider(t *testing.T, status int) (core.Provider, *int) {
 	t.Helper()
+	return busyProviderBody(t, status, `{"error":{"message":"busy"}}`)
+}
+
+func busyProviderBody(t *testing.T, status int, body string) (core.Provider, *int) {
+	t.Helper()
 	var n int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n++
-		http.Error(w, `{"error":{"message":"busy"}}`, status)
+		w.Header().Set("Retry-After", "7")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
 	_, encPub, err := crypto.GenerateRecipientKey()
@@ -352,6 +360,29 @@ func TestTransit_BusyOverflowsToTheClear(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 		if ct.hit || rec.Code != tc.status {
 			t.Errorf("%s: cleartext %v, status %d; want the provider's %d", name, ct.hit, rec.Code, tc.status)
+		}
+	}
+}
+
+// The router's own 429 for the caller — its rate limit, or the self-hosted pool's
+// fair-share cap — does not overflow, even for a caller with no header: the
+// caller gets the router's 429, its error object and its Retry-After, and the
+// prompt never goes out in the clear.
+func TestTransit_RouterRefusalDoesNotOverflow(t *testing.T) {
+	for _, code := range []string{"rate_limit_exceeded", "fair_share_exceeded"} {
+		body := `{"error":{"message":"slow down","type":"rate_limit_error","code":"` + code + `"}}`
+		p, _ := busyProviderBody(t, http.StatusTooManyRequests, body)
+		mux := http.NewServeMux()
+		ct := &cleartextRecorder{}
+		Register(mux, endpoint.Chat, core.NewWithResolver(busyResolver{core.TransitPreferred, p}, core.WithEndpoint(endpoint.Chat)), WithCleartext(ct))
+		req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, strings.NewReader(transitChat))
+		req.Header.Set("Authorization", "Bearer sk-test")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if ct.hit || rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "7" ||
+			!strings.Contains(rec.Body.String(), code) || rec.Header().Get(HeaderEncryptedTransitReason) != "" {
+			t.Errorf("%s: cleartext %v, status %d, Retry-After %q, Reason %q, body %s", code, ct.hit, rec.Code,
+				rec.Header().Get("Retry-After"), rec.Header().Get(HeaderEncryptedTransitReason), rec.Body)
 		}
 	}
 }

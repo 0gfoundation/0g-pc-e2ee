@@ -751,30 +751,10 @@ func (o *autoOutcome) Flush() {
 func (o *autoOutcome) Unwrap() http.ResponseWriter { return o.ResponseWriter }
 
 // isAccountRefusal reports whether the router refused the account rather
-// than the classifier: by error code where the status alone does not say.
-func isAccountRefusal(status int, body []byte) bool {
-	switch status {
-	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusLocked:
-		return true
-	}
-	code := routerErrorCode(body)
-	switch code {
-	case "rate_limit_exceeded", "credit_limit_exceeded", "usd_billing_frozen", "vault_unavailable":
-		return true
-	}
-	// 0G Pay's balance gate (pay_no_balance, pay_account_cap, …).
-	return strings.HasPrefix(code, "pay_")
-}
+// than the classifier (core.AccountRefusal, the list the downgrade reads too).
+func isAccountRefusal(status int, body []byte) bool { return core.AccountRefusal(status, body) }
 
-func routerErrorCode(body []byte) string {
-	var e struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(body, &e)
-	return e.Error.Code
-}
+func routerErrorCode(body []byte) string { return core.UpstreamErrorCode(body) }
 
 // decideOnce serves one classification through a.decide, in process. The
 // request carries ctx, so it keeps what the caller's request context holds

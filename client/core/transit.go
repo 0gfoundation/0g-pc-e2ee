@@ -81,11 +81,28 @@ func (encryptedProvidersBusy) Error() string {
 func (encryptedProvidersBusy) Is(target error) bool { return target == ErrNoEncryptedProvider }
 
 // declined reports whether a sealed attempt's failure is one in which the
-// provider declined the request rather than ran it: an upstream 429 (over a
-// limit) or 503 (out of service), answered before any of the response.
+// provider declined the request rather than ran it — a 429 (over a limit) or 503
+// (out of service), answered before any of the response — and in which sending
+// it in the clear could be served and should be.
+//
+// Not when the router refused the caller (AccountRefusal: its rate limit, the
+// key's credit limit, …): those come before any provider, and the request sent
+// in the clear would be refused the same way, after its prompt had crossed the
+// router for nothing. Nor for fair_share_exceeded: the self-hosted pool's cap on
+// a wallet holding too many of its places, which another provider would serve —
+// on a paid third-party upstream, in the clear, for exactly the heaviest wallets
+// the cap is there to hold back (codeFairShareExceeded). Each keeps the walk's
+// own error: the caller gets the router's 429 with its Retry-After.
+//
+// A provider whose own 429 happened to carry one of these codes would not
+// overflow either; that errs toward the error, never toward plaintext.
 func declined(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && (e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable)
+	if !errors.As(err, &e) || (e.Status != http.StatusTooManyRequests && e.Status != http.StatusServiceUnavailable) {
+		return false
+	}
+	body := []byte(e.Body)
+	return !AccountRefusal(e.Status, body) && UpstreamErrorCode(body) != codeFairShareExceeded
 }
 
 // ErrProviderRefused marks a candidate this client's own verification looked at
