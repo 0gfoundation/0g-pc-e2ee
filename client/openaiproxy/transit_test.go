@@ -296,7 +296,7 @@ func (c busyCands) Provider(context.Context, int) (core.Provider, error) {
 
 func busyProvider(t *testing.T, status int) (core.Provider, *int) {
 	t.Helper()
-	return busyProviderBody(t, status, `{"error":{"message":"busy"}}`)
+	return busyProviderBody(t, status, `{"error":{"message":"busy"},"x_0g_trace":{"provider":"0xC0FFEE0000000000000000000000000000000001"}}`)
 }
 
 func busyProviderBody(t *testing.T, status int, body string) (core.Provider, *int) {
@@ -370,7 +370,7 @@ func TestTransit_BusyOverflowsToTheClear(t *testing.T) {
 // prompt never goes out in the clear.
 func TestTransit_RouterRefusalDoesNotOverflow(t *testing.T) {
 	for _, code := range []string{"rate_limit_exceeded", "fair_share_exceeded"} {
-		body := `{"error":{"message":"slow down","type":"rate_limit_error","code":"` + code + `"}}`
+		body := `{"error":{"message":"slow down","type":"rate_limit_error","code":"` + code + `"},"request_id":"r1"}`
 		p, _ := busyProviderBody(t, http.StatusTooManyRequests, body)
 		mux := http.NewServeMux()
 		ct := &cleartextRecorder{}

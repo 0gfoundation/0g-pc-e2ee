@@ -141,7 +141,18 @@ func TestNoEncryptedProvider_NotAfterASend(t *testing.T) {
 // with the next of statuses (the last one repeating), counting the attempts.
 func statusProvider(t *testing.T, statuses ...int) (*Provider, *int) {
 	t.Helper()
-	return bodyProvider(t, "upstream says no", statuses...)
+	return bodyProvider(t, providerBody("upstream says no", ""), statuses...)
+}
+
+// providerBody is an error body as the router relays a provider's answer: the
+// provider's error object plus x_0g_trace naming the provider it went to.
+func providerBody(message, code string) string {
+	return `{"error":{"message":"` + message + `","code":"` + code + `"},"x_0g_trace":{"request_id":"r1","provider":"0xC0FFEE0000000000000000000000000000000001"}}`
+}
+
+// routerBody is an error body the router answers itself, before dispatching.
+func routerBody(code string) string {
+	return `{"error":{"message":"refused","type":"rate_limit_error","code":"` + code + `"},"request_id":"r1"}`
 }
 
 // bodyProvider is statusProvider answering with body.
@@ -218,11 +229,12 @@ func TestEncryptedProvidersBusy_NotOtherwise(t *testing.T) {
 	}
 }
 
-// A 429 / 503 the ROUTER answered for the caller — its rate limit, the key's
-// credit limit, the routing rules it could not read — or the self-hosted pool's
-// fair-share cap is not a provider declining the request: it does not overflow,
-// even with the caller's permission, and the caller gets the router's own answer
-// with its Retry-After. On all three walks.
+// A 429 / 503 the ROUTER answered itself, before dispatching — its rate limit,
+// the key's credit limit, the self-hosted pool's fair-share cap, encryption it
+// requires, an API key lookup that failed — is not a provider declining the
+// request: no x_0g_trace names a provider. It does not overflow, even with the
+// caller's permission, and the caller gets the router's own answer with its
+// Retry-After. On all three walks.
 func TestEncryptedProvidersBusy_NotForRouterRefusals(t *testing.T) {
 	permitted := WithPlaintextPermitted(context.Background())
 	for _, tc := range []struct {
@@ -233,12 +245,13 @@ func TestEncryptedProvidersBusy_NotForRouterRefusals(t *testing.T) {
 		{http.StatusTooManyRequests, "credit_limit_exceeded"},
 		{http.StatusTooManyRequests, "fair_share_exceeded"},
 		{http.StatusTooManyRequests, "auth_failure_rate_limited"},
+		{http.StatusServiceUnavailable, "no_provider_for_encrypted_transit"},
+		{http.StatusServiceUnavailable, "no_provider_for_trust_mode"},
+		{http.StatusServiceUnavailable, "lookup_unavailable"},
 		{http.StatusServiceUnavailable, "routing_policy_unavailable"},
-		{http.StatusServiceUnavailable, "vault_unavailable"},
-		{http.StatusServiceUnavailable, "pay_unknown"},
+		{http.StatusServiceUnavailable, "some_code_the_router_adds_later"},
 	} {
-		body := `{"error":{"message":"refused","type":"rate_limit_error","code":"` + tc.code + `"}}`
-		p, n := bodyProvider(t, body, tc.status)
+		p, n := bodyProvider(t, routerBody(tc.code), tc.status)
 		cands := transitCands{transit: TransitPreferred, n: 2, p: p}
 		c := NewWithResolver(fixedResolver{cands})
 		check := func(walk string, err error) {
@@ -262,11 +275,31 @@ func TestEncryptedProvidersBusy_NotForRouterRefusals(t *testing.T) {
 			"response_format": json.RawMessage(`"b64_json"`)})
 		check("SubmitAsync", err)
 	}
-	// A provider's own 429 / 503 — no such code — still overflows.
-	p, _ := bodyProvider(t, `{"error":{"message":"engine full","code":"provider_unavailable"}}`, http.StatusServiceUnavailable)
-	c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
-	if _, err := c.Complete(permitted, transitChatReq()); !errors.Is(err, ErrEncryptedProvidersBusy) {
-		t.Errorf("provider_unavailable: err = %v, want ErrEncryptedProvidersBusy", err)
+}
+
+// What does overflow, and what does not, by the mark on the answer: a provider's
+// own 429 / 503 (traced), whatever its code, and the router's
+// no_available_provider for the pinned provider do; an untraced 503 — origin
+// unknown — does not.
+func TestEncryptedProvidersBusy_ByOrigin(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	for name, tc := range map[string]struct {
+		status   int
+		body     string
+		overflow bool
+	}{
+		"provider 503":                    {http.StatusServiceUnavailable, providerBody("engine full", "provider_unavailable"), true},
+		"provider 429, rate_limit code":   {http.StatusTooManyRequests, providerBody("slow down", "rate_limit_exceeded"), true},
+		"router no_available_provider":    {http.StatusServiceUnavailable, routerBody("no_available_provider"), true},
+		"untraced 503, not JSON":          {http.StatusServiceUnavailable, "upstream connect error", false},
+		"untraced 429 with provider code": {http.StatusTooManyRequests, routerBody("provider_unavailable"), false},
+	} {
+		p, _ := bodyProvider(t, tc.body, tc.status)
+		c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
+		_, err := c.Complete(permitted, transitChatReq())
+		if got := errors.Is(err, ErrEncryptedProvidersBusy); got != tc.overflow {
+			t.Errorf("%s: overflow = %v (err %v), want %v", name, got, err, tc.overflow)
+		}
 	}
 }
 

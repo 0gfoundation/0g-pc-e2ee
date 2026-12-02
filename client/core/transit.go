@@ -24,15 +24,22 @@ import (
 //     Only this can permit plaintext for a request this client would otherwise
 //     seal: the front end marks such a request with WithPlaintextPermitted.
 //   - The ROUTER, which merges the account's, the API key's and the header's
-//     values and reports the result in route-preview. The router is untrusted
-//     (it must never be able to make a sealed model's prompt go out in the
-//     clear), so its value can only make the requirement STRICTER: under its
-//     required nothing is downgraded, and its off or preferred permit nothing.
+//     values and reports the result in route-preview. The router is untrusted,
+//     so its VALUE can only make the requirement STRICTER: under its required
+//     nothing is downgraded, and its off or preferred permit nothing.
 //
 // Plaintext therefore needs the caller's permission (preferred, or no header)
-// AND a router that does not say required. A permission set only in the Console (account or key rules) is not
-// honoured here; it would have to reach the gateway by a path the router cannot
-// forge.
+// AND a router that does not say required. A permission set only in the Console
+// (account or key rules) is not honoured here; it would have to reach the
+// gateway by a path the router cannot forge.
+//
+// Only a caller that sends required is protected from the router. For one that
+// sends preferred or no header, the router still decides the OUTCOME: it can
+// list no candidate, list none that can be prepared, or answer a sealed attempt
+// with a 429 / 503 that reads as a provider's, and the prompt then goes out to
+// it in the clear (marked so in the response). Nothing here can tell such an
+// answer from a real one; the value rule above only keeps the router from
+// granting a downgrade the caller did not permit.
 //
 // What this does NOT give a caller that sent preferred is confidentiality from
 // the router. Whether a candidate can be prepared for sealing is decided by
@@ -80,29 +87,37 @@ func (encryptedProvidersBusy) Error() string {
 }
 func (encryptedProvidersBusy) Is(target error) bool { return target == ErrNoEncryptedProvider }
 
-// declined reports whether a sealed attempt's failure is one in which the
-// provider declined the request rather than ran it — a 429 (over a limit) or 503
-// (out of service), answered before any of the response — and in which sending
-// it in the clear could be served and should be.
+// declined reports whether a sealed attempt's failure is a PROVIDER declining
+// the request rather than running it — so that sending it in the clear, to
+// another provider, could be served: a 429 (over a limit) or 503 (out of
+// service) that a provider the router dispatched the attempt to answered, or the
+// router's no_available_provider (the pinned provider cannot be reached right
+// now).
 //
-// Not when the router refused the caller (AccountRefusal: its rate limit, the
-// key's credit limit, …): those come before any provider, and the request sent
-// in the clear would be refused the same way, after its prompt had crossed the
-// router for nothing. Nor for fair_share_exceeded: the self-hosted pool's cap on
-// a wallet holding too many of its places, which another provider would serve —
-// on a paid third-party upstream, in the clear, for exactly the heaviest wallets
-// the cap is there to hold back (codeFairShareExceeded). Each keeps the walk's
-// own error: the caller gets the router's 429 with its Retry-After.
+// An allowlist, by the one mark the router puts on a provider's answer: a
+// provider error body carries x_0g_trace with the provider the attempt went to
+// (0g-router: captureProviderError, withErrorTrace), and an answer the router
+// gives itself before dispatching carries none — its rate limit, the key's
+// credit limit, the self-hosted pool's fair_share_exceeded, its
+// no_provider_for_encrypted_transit, an API key lookup that failed, any 429 / 503
+// it adds later. Those keep the walk's own error, and the caller gets the
+// router's answer with its Retry-After: a refusal of the caller is repeated for
+// the clear request (after its prompt crossed the router for nothing),
+// fair_share_exceeded asks the wallet to wait for the pool rather than move to a
+// paid third-party upstream in the clear, and no_provider_for_encrypted_transit
+// says encryption is required. (The router reads the broker's ZG-Failure-Source
+// but does not relay it, so it cannot serve here.)
 //
-// A provider whose own 429 happened to carry one of these codes would not
-// overflow either; that errs toward the error, never toward plaintext.
+// A provider answer the router could not trace (one too large to buffer, say)
+// does not overflow either: an unknown origin errs toward the error, never
+// toward plaintext.
 func declined(err error) bool {
 	var e *Error
 	if !errors.As(err, &e) || (e.Status != http.StatusTooManyRequests && e.Status != http.StatusServiceUnavailable) {
 		return false
 	}
 	body := []byte(e.Body)
-	return !AccountRefusal(e.Status, body) && UpstreamErrorCode(body) != codeFairShareExceeded
+	return tracedProvider(body) != "" || UpstreamErrorCode(body) == codeNoAvailableProvider
 }
 
 // ErrProviderRefused marks a candidate this client's own verification looked at
