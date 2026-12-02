@@ -295,11 +295,11 @@ func TestProxyHeaderCounter(t *testing.T) {
 func TestAutoRoutedBoundsModel(t *testing.T) {
 	ok := autoRouted.WithLabelValues("math", "deepseek-v4-pro", "ok")
 	bad := autoRouted.WithLabelValues("general", "none", "client_error")
-	srv := autoRouted.WithLabelValues("code:debugging", "glm-5", "server_error")
+	srv := autoRouted.WithLabelValues("software.debugging", "glm-5", "server_error")
 	okBefore, badBefore, srvBefore := testutil.ToFloat64(ok), testutil.ToFloat64(bad), testutil.ToFloat64(srv)
 	AutoRouted("math", " DeepSeek-V4-Pro ", 200)
 	AutoRouted("general", "", 429)
-	AutoRouted("code:debugging", "glm-5", 502)
+	AutoRouted("software.debugging", "glm-5", 502)
 	if d := testutil.ToFloat64(ok) - okBefore; d != 1 {
 		t.Errorf("ok delta = %v, want 1", d)
 	}

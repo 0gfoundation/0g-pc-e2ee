@@ -119,38 +119,47 @@ const (
 )
 
 // autoTaskCategories are the classifier's choices, each with the description
-// the classifier reads (OpenRouter's task tags; the router ranks models per
-// tag, pkg/autoroute).
+// the classifier reads. The tags are OpenRouter's task taxonomy (2026-11, its
+// per-task leaderboard), minus the media.* and retrieval.* tags no chat request
+// is: the router ranks models per tag and must list the same ones
+// (0g-router pkg/autoroute Categories). A tag the router does not know routes as
+// "general", so deploy the router first when they change. The descriptions are
+// ours; OpenRouter publishes only the tags.
 var autoTaskCategories = []struct{ tag, desc string }{
-	{"agent:workflow_execution", "Autonomously carrying out a multi-step workflow or task end to end as an agent (doing the steps, not just planning them)"},
-	{"agent:multi_step_planning", "Breaking a goal into an ordered plan of steps, a roadmap or a strategy before execution"},
-	{"agent:tool_dispatch", "Choosing which tool / function / API to call and with which arguments"},
-	{"agent:web_search", "Looking up current or live information on the web (news, prices, recent events, 'search for')"},
-	{"agent:memory_extraction", "Extracting durable facts, preferences or memories about the user from a conversation to store for later"},
-	{"code:general_impl", "Writing new code: implementing a function, class, script or feature"},
-	{"code:file_read_write", "Reading, creating, editing or patching specific files in a codebase"},
-	{"code:debugging", "Finding and fixing the cause of an error, crash, failing test or wrong behaviour in code"},
-	{"code:review_security", "Reviewing code for quality, bugs or security vulnerabilities"},
-	{"code:shell_execution", "Writing or running shell / terminal commands"},
-	{"code:frontend_ui", "Building or styling web / mobile user interfaces (HTML, CSS, React, components, layout)"},
-	{"code:repo_scan", "Exploring or explaining an existing codebase / repository structure"},
-	{"code:devops_config", "Writing infrastructure or CI/CD configuration (Dockerfile, Kubernetes YAML, Terraform, GitHub Actions)"},
-	{"code:sql_database", "Writing or optimizing SQL queries, database schemas or migrations"},
-	{"data:extraction", "Pulling structured fields or entities out of unstructured text or documents"},
-	{"data:transformation", "Converting, reformatting, cleaning or reshaping data between formats"},
-	{"classification_tagging", "Assigning labels, categories, sentiment or tags to given items"},
-	{"content_writing", "Writing articles, blog posts, marketing copy, emails or other prose"},
-	{"roleplay_fiction", "Role-play, interactive fiction, storytelling or creative fiction writing"},
-	{"qa_knowledge", "Answering a factual or explanatory knowledge question"},
-	{"conversational_reply", "Casual chit-chat, greetings or small talk"},
-	{"research_report", "Producing an in-depth research report or analysis on a topic"},
-	{"customer_support", "Handling a customer's service issue, complaint, order or account problem"},
-	{"summarization", "Condensing a given text into a shorter summary"},
-	{"security_audit", "Assessing systems, infrastructure or configurations for security risks (not a code review)"},
-	{"math", "Solving mathematical problems, proofs or calculations"},
-	{"finance_trading", "Investing, trading, markets, portfolio or financial analysis"},
-	{"translation", "Translating text from one language to another"},
-	{"devops", "Operating and troubleshooting running systems: servers, deployments, monitoring, incidents"},
+	{"assistance.advice_coaching", "Personal or professional advice, coaching or recommendations for the user's own situation (career, habits, relationships, choices)"},
+	{"assistance.casual_conversation", "Casual chit-chat, greetings, small talk or open-ended conversation with no specific task"},
+	{"assistance.service_issue_resolution", "Handling a customer's service issue, complaint, order, refund or account problem (customer support)"},
+	{"assistance.transactional_assistance", "Doing a concrete everyday errand for the user: booking, ordering, scheduling, filling in a form, writing a short message to send"},
+	{"assistance.workflow_control", "Acting as an agent: carrying out a multi-step task end to end, choosing and calling tools / functions / APIs, browsing or searching the web, operating other systems"},
+	{"creative.creative_writing", "Writing fiction, poetry, song lyrics, scripts or other creative prose"},
+	{"creative.interactive_roleplay", "Role-play, interactive fiction or playing a character in an ongoing conversation"},
+	{"data.analysis", "Analysing data the user gives (tables, numbers, logs, datasets) for patterns, trends, statistics or insights"},
+	{"data.classification_tagging", "Assigning labels, categories, sentiment or tags to given items"},
+	{"data.evaluation", "Judging, scoring, grading or comparing given items against criteria (rating answers, evaluating model outputs)"},
+	{"data.extraction", "Pulling structured fields or entities out of unstructured text or documents"},
+	{"data.reconciliation_consolidation", "Matching, merging, de-duplicating or reconciling records from several sources into one consistent set"},
+	{"data.transformation", "Converting, reformatting, cleaning or reshaping data between formats (JSON, CSV, tables, schemas)"},
+	{"data.visualization", "Producing charts, graphs or dashboards from data, or the code / spec that draws them"},
+	{"information.context_grounded_qa", "Answering a question from documents, text or other context the user provides, not from general knowledge"},
+	{"information.explanation_tutoring", "Explaining or teaching a concept step by step, tutoring, helping the user learn or understand something"},
+	{"information.factual_qa", "Answering a factual or general-knowledge question"},
+	{"information.math_logic", "Solving mathematical problems, proofs, calculations or logic puzzles"},
+	{"information.planning_decision_support", "Helping plan or decide: weighing options, making a plan, schedule or strategy, recommending a decision"},
+	{"information.research_synthesis", "Researching a topic in depth and synthesising it into a report, literature review or analysis"},
+	{"software.architecture_requirements_planning", "Designing software architecture or systems, or writing requirements, specs or technical plans before coding"},
+	{"software.code_explanation_documentation", "Explaining what code does or how a codebase is structured, or writing code comments and documentation"},
+	{"software.code_review", "Reviewing code for quality, bugs, style or correctness"},
+	{"software.database_sql", "Writing or optimizing SQL queries, database schemas or migrations"},
+	{"software.debugging", "Finding and fixing the cause of an error, crash, failing test or wrong behaviour in code"},
+	{"software.implementation", "Writing new code: implementing a function, class, script, feature or UI, or editing files in a codebase"},
+	{"software.infrastructure_devops", "Infrastructure and operations: Dockerfiles, Kubernetes, Terraform, CI/CD, shell commands, servers, deployments, monitoring"},
+	{"software.refactoring_optimization", "Restructuring, cleaning up or speeding up existing code without changing what it does"},
+	{"software.security_assessment", "Assessing code, systems or configurations for security vulnerabilities and risks"},
+	{"software.testing_verification", "Writing or running tests, test cases or other checks that code works as intended"},
+	{"writing.drafting", "Writing new non-fiction prose: articles, blog posts, marketing copy, emails, reports"},
+	{"writing.rewriting_editing", "Rewriting, editing, proofreading, shortening or changing the tone of text the user gives"},
+	{"writing.summarization", "Condensing a given text into a shorter summary"},
+	{"writing.translation_localization", "Translating text from one language to another, or adapting it for a locale"},
 }
 
 const classifierInstructions = "Which task category best describes what the user is asking the assistant to do? The state holds the assistant's system prompt (if any) and the user's first message."
