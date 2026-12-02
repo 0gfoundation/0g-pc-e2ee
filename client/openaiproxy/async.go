@@ -46,7 +46,11 @@ const pollTimeout = 2 * time.Minute
 //   - the caller's header says preferred, or there is none (the default), and no
 //     provider ran the request: none of its candidates could be prepared for
 //     sealing, or every one declined the sealed request with a 429 or 503
-//     (core.ErrNoEncryptedProvider) — unless the router says required;
+//     (core.ErrNoEncryptedProvider) — unless the router says required. On this
+//     async surface only the first: the router relays an async submit's
+//     provider error without the x_0g_trace that marks it as a provider's
+//     (0g-router SubmitAsyncJob), so a declined image submit returns the
+//     broker's error rather than going out in the clear (core's declined);
 //   - an async submit asking for `response_format: "url"`, which cannot be
 //     served sealed (the images would be published outside the channel, SPEC
 //     §7.1). It always went out in the clear; now it is refused instead under

@@ -108,9 +108,12 @@ func (encryptedProvidersBusy) Is(target error) bool { return target == ErrNoEncr
 // says encryption is required. (The router reads the broker's ZG-Failure-Source
 // but does not relay it, so it cannot serve here.)
 //
-// A provider answer the router could not trace (one too large to buffer, say)
-// does not overflow either: an unknown origin errs toward the error, never
-// toward plaintext.
+// A provider answer the router does not trace does not overflow either: an
+// unknown origin errs toward the error, never toward plaintext. That includes
+// every async submit today — the router relays its provider error verbatim,
+// untraced (0g-router SubmitAsyncJob) — so a sealed image submit that every
+// broker declines returns the broker's error; it starts overflowing, with no
+// change here, once the router traces it.
 func declined(err error) bool {
 	var e *Error
 	if !errors.As(err, &e) || (e.Status != http.StatusTooManyRequests && e.Status != http.StatusServiceUnavailable) {

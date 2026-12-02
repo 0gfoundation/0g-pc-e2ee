@@ -177,7 +177,10 @@ func bodyProvider(t *testing.T, body string, statuses ...int) (*Provider, *int) 
 // Every sealed attempt declined with a 429 or 503 — no provider ran the
 // request — and the caller permits plaintext: hand it back to go out in the
 // clear, as ErrEncryptedProvidersBusy (which is also ErrNoEncryptedProvider), on
-// all three walks, after trying every candidate.
+// all three walks, after trying every candidate. The async case is the core's
+// rule given a traced answer; the router does not trace an async submit's error
+// today, so in production it does not overflow yet
+// (TestEncryptedProvidersBusy_AsyncAsTheRouterAnswersToday).
 func TestEncryptedProvidersBusy_Overflow(t *testing.T) {
 	for _, statuses := range [][]int{{429}, {503}, {429, 503}} {
 		p, n := statusProvider(t, statuses...)
@@ -225,6 +228,23 @@ func TestEncryptedProvidersBusy_NotOtherwise(t *testing.T) {
 		var e *Error
 		if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status == 0 {
 			t.Errorf("%s: err = %v, want the provider's own status", name, err)
+		}
+	}
+}
+
+// An async submit's provider error as the router relays it today: the
+// provider's body verbatim, with no x_0g_trace (0g-router SubmitAsyncJob). Its
+// origin cannot be told, so a sealed image submit that every broker declines
+// does not overflow: the caller gets the broker's 429 / 503.
+func TestEncryptedProvidersBusy_AsyncAsTheRouterAnswersToday(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		p, _ := bodyProvider(t, `{"error":"engine busy"}`, status)
+		async := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}}, WithEndpoint(endpoint.AsyncImage))
+		_, _, err := async.SubmitAsync(WithPlaintextPermitted(context.Background()), wire.Request{"model": json.RawMessage(`"z-image"`),
+			"prompt": json.RawMessage(`"p"`), "response_format": json.RawMessage(`"b64_json"`)})
+		var e *Error
+		if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != status {
+			t.Errorf("%d: err = %v, want the broker's %d", status, err, status)
 		}
 	}
 }
