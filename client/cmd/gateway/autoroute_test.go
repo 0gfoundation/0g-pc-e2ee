@@ -131,7 +131,7 @@ const autoBody = `{"model":"0g/auto","messages":[{"role":"system","content":"You
 // The whole flow: classified once, model chosen, body rewritten and sent as
 // that model; the next turn of the same conversation uses the cached task.
 func TestAutoClassifiesOnceAndRewritesModel(t *testing.T) {
-	f := &fakeAutoRouter{task: "code:debugging", chosen: "deepseek-v4-pro"}
+	f := &fakeAutoRouter{task: "software.debugging", chosen: "deepseek-v4-pro"}
 	gw := autoGateway(t, f)
 
 	resp, _ := postAuto(t, gw.URL, autoBody, nil)
@@ -139,7 +139,7 @@ func TestAutoClassifiesOnceAndRewritesModel(t *testing.T) {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
 	for h, want := range map[string]string{
-		openaiproxy.HeaderAutoTask: "code:debugging", openaiproxy.HeaderAutoModel: "deepseek-v4-pro",
+		openaiproxy.HeaderAutoTask: "software.debugging", openaiproxy.HeaderAutoModel: "deepseek-v4-pro",
 		openaiproxy.HeaderAutoClassifierE2EE: "none", openaiproxy.HeaderE2EE: openaiproxy.E2EEValueNone,
 	} {
 		if got := resp.Header.Get(h); got != want {
@@ -166,7 +166,7 @@ func TestAutoClassifiesOnceAndRewritesModel(t *testing.T) {
 		t.Errorf("classification must carry the caller's credential")
 	}
 	auto, _ := f.selectReq["auto"].(map[string]any)
-	if auto["task"] != "code:debugging" || auto["sealing"] != "any" || f.selectReq["api_format"] != "openai" {
+	if auto["task"] != "software.debugging" || auto["sealing"] != "any" || f.selectReq["api_format"] != "openai" {
 		t.Errorf("model-choice preview = %v", f.selectReq)
 	}
 	if _, leaked := f.selectReq["messages"]; leaked {
@@ -186,7 +186,7 @@ func TestAutoClassifiesOnceAndRewritesModel(t *testing.T) {
 
 // A sealable chosen model goes down the sealed path, not to the router.
 func TestAutoChosenSealedModelIsSealed(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: sealedModel}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: sealedModel}
 	gw := autoGateway(t, f)
 	resp, _ := postAuto(t, gw.URL, autoBody, nil)
 	if resp.Header.Get(openaiproxy.HeaderAutoModel) != sealedModel {
@@ -222,7 +222,7 @@ func TestAutoPrecheckRefusalStopsBeforeClassifying(t *testing.T) {
 // The precheck carries the body's provider object, so a trust mode written
 // there is checked before the opening is sent anywhere.
 func TestAutoPrecheckCarriesProviderObject(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: "x"}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: "x"}
 	srv := f.server(t)
 	var got map[string]any
 	inner := srv.Config.Handler
@@ -267,7 +267,7 @@ func TestAutoRequiredTransitDoesNotClassify(t *testing.T) {
 // allows cleartext: without one, nothing is sent (no precheck either) and the
 // task is general.
 func TestAutoCleartextClassifierNeedsCallerConsent(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: sealedModel}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: sealedModel}
 	gw := autoGateway(t, f)
 	resp, _ := postAuto(t, gw.URL, autoBody, map[string]string{openaiproxy.HeaderEncryptedTransit: ""})
 	if p, d, s := f.counts(); p != 0 || d != 0 || s != 1 {
@@ -286,7 +286,7 @@ func TestAutoCleartextClassifierNeedsCallerConsent(t *testing.T) {
 // The auto layer's own preview calls carry the signed client address, like
 // every other router-bound request.
 func TestAutoPreviewsCarryTheSignedClientIP(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: "x"}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: "x"}
 	router := f.server(t)
 	var mu sync.Mutex
 	var previews []http.Header
@@ -365,7 +365,7 @@ func TestAutoRequiredRefusesUnsealedChosenModel(t *testing.T) {
 		{"off, unsealed", "off", "off", "deepseek-v4-pro", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeAutoRouter{task: "math", chosen: tc.chosen, selectTransit: tc.selectTransit}
+			f := &fakeAutoRouter{task: "information.math_logic", chosen: tc.chosen, selectTransit: tc.selectTransit}
 			gw := autoGateway(t, f)
 			resp, body := postAuto(t, gw.URL, autoBody, map[string]string{openaiproxy.HeaderEncryptedTransit: tc.header})
 			if _, _, s := f.counts(); s != 1 {
@@ -436,7 +436,7 @@ func TestAutoClassificationFailures(t *testing.T) {
 // A caller that gives up during classification does not leave its
 // conversation stuck on "general": the next turn is classified again.
 func TestAutoCancelledClassificationIsNotCached(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: "x", decisionDelay: time.Second}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: "x", decisionDelay: time.Second}
 	gw := autoGateway(t, f)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -453,8 +453,8 @@ func TestAutoCancelledClassificationIsNotCached(t *testing.T) {
 	f.decisionDelay = 0
 	f.mu.Unlock()
 	resp, _ := postAuto(t, gw.URL, autoBody, nil)
-	if _, d, _ := f.counts(); d != 2 || resp.Header.Get(openaiproxy.HeaderAutoTask) != "math" {
-		t.Errorf("decisions = %d, task = %q; want a second classification giving math", d, resp.Header.Get(openaiproxy.HeaderAutoTask))
+	if _, d, _ := f.counts(); d != 2 || resp.Header.Get(openaiproxy.HeaderAutoTask) != "information.math_logic" {
+		t.Errorf("decisions = %d, task = %q; want a second classification giving information.math_logic", d, resp.Header.Get(openaiproxy.HeaderAutoTask))
 	}
 }
 
@@ -470,7 +470,7 @@ func TestAutoPinnedProviderIsNotClassified(t *testing.T) {
 
 // The classification carries the caller's restrictions, not its preferences.
 func TestAutoClassificationForwardsRestrictions(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: "x"}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: "x"}
 	gw := autoGateway(t, f)
 	body := strings.Replace(autoBody, `"temperature":0.2`, `"provider":{"trust_mode":"private"}`, 1)
 	postAuto(t, gw.URL, body, map[string]string{
@@ -488,7 +488,7 @@ func TestAutoClassificationForwardsRestrictions(t *testing.T) {
 // path: nothing reaches the router's /v1/decisions in the clear, and the
 // response says the classification was sealed.
 func TestAutoSealedClassifierNeverReachesRouterInClear(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: "x"}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: "x"}
 	gw := catalogGateway(t, f.server(t), entryPolicy{sealModels: mustSealModels(t, sealedModel+","+defaultAutoClassifierModel)})
 	resp, _ := postAuto(t, gw.URL, autoBody, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -506,7 +506,7 @@ func TestAutoSealedClassifierNeverReachesRouterInClear(t *testing.T) {
 // off has the sealed path forward the classification in the clear; the
 // response must say so, on this turn and on the cached next one.
 func TestAutoSealedClassifierTransitOffIsDisclosed(t *testing.T) {
-	f := &fakeAutoRouter{task: "math", chosen: "x"}
+	f := &fakeAutoRouter{task: "information.math_logic", chosen: "x"}
 	gw := catalogGateway(t, f.server(t), entryPolicy{sealModels: mustSealModels(t, sealedModel+","+defaultAutoClassifierModel)})
 	for turn := 1; turn <= 2; turn++ {
 		resp, _ := postAuto(t, gw.URL, autoBody, map[string]string{"X-0G-Encrypted-Transit": "off"})
@@ -529,7 +529,7 @@ func sealedAutoHandler(t *testing.T, f *fakeAutoRouter, sealedCalls *[]*http.Req
 		b, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(b)))
 		*sealedCalls = append(*sealedCalls, r)
-		_, _ = io.WriteString(w, `{"answers":{"task":{"choice":"math","confidence":0.9}}}`)
+		_, _ = io.WriteString(w, `{"answers":{"task":{"choice":"information.math_logic","confidence":0.9}}}`)
 	})
 	cleartext := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(openaiproxy.HeaderE2EE, openaiproxy.E2EEValueNone)
@@ -553,7 +553,7 @@ func TestAutoSealedClassification(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK || rec.Header().Get(openaiproxy.HeaderAutoTask) != "math" {
+	if rec.Code != http.StatusOK || rec.Header().Get(openaiproxy.HeaderAutoTask) != "information.math_logic" {
 		t.Fatalf("got %d, task %q", rec.Code, rec.Header().Get(openaiproxy.HeaderAutoTask))
 	}
 	if rec.Header().Get(openaiproxy.HeaderAutoClassifierE2EE) != openaiproxy.E2EEValueSealed {
@@ -732,14 +732,14 @@ func TestAutoRoutedMetric(t *testing.T) {
 		return 0
 	}
 
-	f := &fakeAutoRouter{task: "translation", chosen: "metric-test-model"}
+	f := &fakeAutoRouter{task: "writing.translation_localization", chosen: "metric-test-model"}
 	gw := autoGateway(t, f)
-	before := counter("translation", "metric-test-model", "ok")
+	before := counter("writing.translation_localization", "metric-test-model", "ok")
 	if resp, _ := postAuto(t, gw.URL, autoBody, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if d := counter("translation", "metric-test-model", "ok") - before; d != 1 {
-		t.Errorf("auto_routed_total{translation,metric-test-model,ok} delta = %v, want 1", d)
+	if d := counter("writing.translation_localization", "metric-test-model", "ok") - before; d != 1 {
+		t.Errorf("auto_routed_total{writing.translation_localization,metric-test-model,ok} delta = %v, want 1", d)
 	}
 
 	refused := &fakeAutoRouter{precheckStatus: http.StatusForbidden, precheckBody: `{"error":{"code":"trust_mode_mismatch"}}`}
@@ -750,5 +750,26 @@ func TestAutoRoutedMetric(t *testing.T) {
 	}
 	if d := counter("none", "none", "client_error") - before; d != 1 {
 		t.Errorf("auto_routed_total{none,none,client_error} delta = %v, want 1", d)
+	}
+}
+
+// The classifier's categories are OpenRouter's taxonomy as the router lists it
+// (0g-router pkg/autoroute Categories): 34 "<group>.<task>" tags, none of the
+// previous taxonomy's, each with a description.
+func TestAutoTaskCategories(t *testing.T) {
+	if len(autoTaskCategories) != 34 {
+		t.Fatalf("%d categories, want the router's 34", len(autoTaskCategories))
+	}
+	groups := map[string]bool{"assistance": true, "creative": true, "data": true, "information": true, "software": true, "writing": true}
+	seen := map[string]bool{}
+	for _, c := range autoTaskCategories {
+		group, _, ok := strings.Cut(c.tag, ".")
+		if !ok || !groups[group] || seen[c.tag] || c.desc == "" {
+			t.Errorf("category %q: group %q, duplicate %v, description %q", c.tag, group, seen[c.tag], c.desc)
+		}
+		seen[c.tag] = true
+	}
+	if isAutoTaskCategory("code:debugging") {
+		t.Error("a tag of the previous taxonomy is not a category")
 	}
 }
