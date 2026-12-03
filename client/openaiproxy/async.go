@@ -43,9 +43,14 @@ const pollTimeout = 2 * time.Minute
 // can put one there — never a value the router reports:
 //
 //   - the caller's header says off: forwarded as sent, without a preview;
-//   - the caller's header says preferred, and none of the request's candidates
-//     could be prepared for sealing before anything was sent
-//     (core.ErrNoEncryptedProvider) — unless the router says required;
+//   - the caller's header says preferred, or there is none (the default), and no
+//     provider ran the request: none of its candidates could be prepared for
+//     sealing, or every one declined the sealed request with a 429 or 503
+//     (core.ErrNoEncryptedProvider) — unless the router says required. On this
+//     async surface only the first: the router relays an async submit's
+//     provider error without the x_0g_trace that marks it as a provider's
+//     (0g-router SubmitAsyncJob), so a declined image submit returns the
+//     broker's error rather than going out in the clear (core's declined);
 //   - an async submit asking for `response_format: "url"`, which cannot be
 //     served sealed (the images would be published outside the channel, SPEC
 //     §7.1). It always went out in the clear; now it is refused instead under
@@ -110,7 +115,7 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 		}
 		recordCompletion(err)
 		if err != nil {
-			o.writeError(w, r, err)
+			o.writeError(w, err)
 			return
 		}
 		out, err := json.Marshal(resp)
@@ -157,7 +162,7 @@ func (o options) serveUnsealable(w http.ResponseWriter, r *http.Request, c *core
 				policy, label = core.TransitRequired, routerPolicy
 			}
 		case definitivePreviewError(err):
-			o.writeError(w, r, err)
+			o.writeError(w, err)
 			return
 		}
 	}

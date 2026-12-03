@@ -14,6 +14,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
@@ -114,17 +115,17 @@ func TestTransit_CallerOffForwards(t *testing.T) {
 }
 
 // The router alone cannot make a request go out in the clear: its off or
-// preferred, with no permission from the caller, leaves the sealed path's own
-// error — the cleartext handler is never called.
+// preferred, for a caller whose own header permits no plaintext (required), leaves
+// the sealed path's own error — the cleartext handler is never called.
 func TestTransit_RouterAloneNeverDowngrades(t *testing.T) {
 	for _, routerSays := range []string{core.TransitOff, core.TransitPreferred, ""} {
 		for _, body := range []string{transitChat, transitStream} {
-			rec, ct := serveTransit(t, endpoint.Chat, &transitResolver{transit: routerSays}, true, "", body)
+			rec, ct := serveTransit(t, endpoint.Chat, &transitResolver{transit: routerSays}, true, "required", body)
 			if ct.hit || rec.Code < 400 {
 				t.Errorf("router %q, %s: cleartext %v, status %d; want the walk's error", routerSays, body, ct.hit, rec.Code)
 			}
 		}
-		if _, ct := serveTransit(t, endpoint.AsyncImage, &transitResolver{transit: routerSays}, true, "", transitAsync); ct.hit {
+		if _, ct := serveTransit(t, endpoint.AsyncImage, &transitResolver{transit: routerSays}, true, "required", transitAsync); ct.hit {
 			t.Errorf("router %q, async: cleartext reached", routerSays)
 		}
 	}
@@ -134,26 +135,38 @@ func TestTransit_RouterAloneNeverDowngrades(t *testing.T) {
 	}
 }
 
-// The caller's header saying preferred, nothing could be sealed, nothing sent:
-// downgraded, body intact, marked no_encrypted_provider — unless the router
-// says required, which vetoes it.
+// The caller's header saying preferred, or no header at all (preferred is the
+// default), nothing could be sealed, nothing sent: downgraded, body intact,
+// marked no_encrypted_provider and counted under the caller's policy (default
+// for no header) — unless the router says required, which vetoes it.
 func TestTransit_CallerPreferredDowngrades(t *testing.T) {
-	for _, tc := range []struct {
-		ep   endpoint.Endpoint
-		body string
-	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}} {
-		for _, routerSays := range []string{core.TransitPreferred, "", core.TransitOff} {
-			rec, ct := serveTransit(t, tc.ep, &transitResolver{transit: routerSays}, true, "preferred", tc.body)
-			if !ct.hit || ct.body != tc.body {
-				t.Fatalf("router %q, %s: cleartext %v body %q (status %d %s)", routerSays, tc.body, ct.hit, ct.body, rec.Code, rec.Body)
-			}
-			if got := rec.Header().Get(HeaderEncryptedTransitReason); got != "no_encrypted_provider" {
-				t.Errorf("router %q, %s: Reason = %q", routerSays, tc.body, got)
-			}
+	for _, header := range []string{"preferred", ""} {
+		label := header
+		if label == "" {
+			label = "default"
 		}
-		rec, ct := serveTransit(t, tc.ep, &transitResolver{transit: core.TransitRequired}, true, "preferred", tc.body)
-		if ct.hit || rec.Code < 400 {
-			t.Errorf("router required, %s: cleartext %v, status %d; want no downgrade", tc.body, ct.hit, rec.Code)
+		series := `zg_gateway_encrypted_transit_decisions_total{outcome="plaintext",policy="` + label + `",reason="no_encrypted_provider"}`
+		for _, tc := range []struct {
+			ep   endpoint.Endpoint
+			body string
+		}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}} {
+			for _, routerSays := range []string{core.TransitPreferred, "", core.TransitOff} {
+				before := scrapeMetric(t, series)
+				rec, ct := serveTransit(t, tc.ep, &transitResolver{transit: routerSays}, true, header, tc.body)
+				if !ct.hit || ct.body != tc.body {
+					t.Fatalf("caller %q, router %q, %s: cleartext %v body %q (status %d %s)", header, routerSays, tc.body, ct.hit, ct.body, rec.Code, rec.Body)
+				}
+				if got := rec.Header().Get(HeaderEncryptedTransitReason); got != "no_encrypted_provider" {
+					t.Errorf("caller %q, router %q, %s: Reason = %q", header, routerSays, tc.body, got)
+				}
+				if d := scrapeMetric(t, series) - before; d != 1 {
+					t.Errorf("caller %q, router %q, %s: %s delta = %v, want 1", header, routerSays, tc.body, series, d)
+				}
+			}
+			rec, ct := serveTransit(t, tc.ep, &transitResolver{transit: core.TransitRequired}, true, header, tc.body)
+			if ct.hit || rec.Code < 400 {
+				t.Errorf("caller %q, router required, %s: cleartext %v, status %d; want no downgrade", header, tc.body, ct.hit, rec.Code)
+			}
 		}
 	}
 }
@@ -260,4 +273,116 @@ func scrapeMetric(t *testing.T, series string) float64 {
 		}
 	}
 	return 0
+}
+
+// busyResolver's candidates are a real sealed endpoint that answers every
+// attempt with status, so the walk SENDS and is declined.
+type busyResolver struct {
+	transit string
+	p       core.Provider
+}
+
+func (b busyResolver) Resolve(context.Context, endpoint.Endpoint, wire.Request) (core.Candidates, error) {
+	return busyCands{b}, nil
+}
+
+type busyCands struct{ b busyResolver }
+
+func (busyCands) Len() int                   { return 2 }
+func (c busyCands) EncryptedTransit() string { return c.b.transit }
+func (c busyCands) Provider(context.Context, int) (core.Provider, error) {
+	return c.b.p, nil
+}
+
+func busyProvider(t *testing.T, status int) (core.Provider, *int) {
+	t.Helper()
+	return busyProviderBody(t, status, `{"error":{"message":"busy"},"x_0g_trace":{"provider":"0xC0FFEE0000000000000000000000000000000001"}}`)
+}
+
+func busyProviderBody(t *testing.T, status int, body string) (core.Provider, *int) {
+	t.Helper()
+	var n int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		w.Header().Set("Retry-After", "7")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	_, encPub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return core.Provider{URL: srv.URL, EncPubKey: encPub, Address: "0xC0FFEE0000000000000000000000000000000001",
+		SignerAddr: "0xd45b4301940B297F76d6e622c1CeA2AE660617d4"}, &n
+}
+
+// Every encrypted provider declined (429 / 503) and the caller permits
+// plaintext (preferred, or no header): the request overflows to the clear after
+// trying them all, body intact, marked encrypted_provider_busy. Not under the
+// router's required, and not for a 500, which a provider may have run.
+func TestTransit_BusyOverflowsToTheClear(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, header := range []string{"", "preferred"} {
+			for _, body := range []string{transitChat, transitStream} {
+				p, n := busyProvider(t, status)
+				mux := http.NewServeMux()
+				ct := &cleartextRecorder{}
+				Register(mux, endpoint.Chat, core.NewWithResolver(busyResolver{core.TransitPreferred, p}, core.WithEndpoint(endpoint.Chat)), WithCleartext(ct))
+				req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer sk-test")
+				if header != "" {
+					req.Header.Set(HeaderEncryptedTransit, header)
+				}
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if !ct.hit || ct.body != body || *n != 2 {
+					t.Fatalf("%d, caller %q, %s: cleartext %v body %q after %d sealed attempts (status %d %s)", status, header, body, ct.hit, ct.body, *n, rec.Code, rec.Body)
+				}
+				if got := rec.Header().Get(HeaderEncryptedTransitReason); got != "encrypted_provider_busy" {
+					t.Errorf("%d, caller %q, %s: Reason = %q", status, header, body, got)
+				}
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		transit string
+		status  int
+	}{"router required": {core.TransitRequired, http.StatusTooManyRequests}, "500": {core.TransitPreferred, http.StatusInternalServerError}} {
+		p, _ := busyProvider(t, tc.status)
+		mux := http.NewServeMux()
+		ct := &cleartextRecorder{}
+		Register(mux, endpoint.Chat, core.NewWithResolver(busyResolver{tc.transit, p}, core.WithEndpoint(endpoint.Chat)), WithCleartext(ct))
+		req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, strings.NewReader(transitChat))
+		req.Header.Set("Authorization", "Bearer sk-test")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if ct.hit || rec.Code != tc.status {
+			t.Errorf("%s: cleartext %v, status %d; want the provider's %d", name, ct.hit, rec.Code, tc.status)
+		}
+	}
+}
+
+// The router's own 429 for the caller — its rate limit, or the self-hosted pool's
+// fair-share cap — does not overflow, even for a caller with no header: the
+// caller gets the router's 429, its error object and its Retry-After, and the
+// prompt never goes out in the clear.
+func TestTransit_RouterRefusalDoesNotOverflow(t *testing.T) {
+	for _, code := range []string{"rate_limit_exceeded", "fair_share_exceeded"} {
+		body := `{"error":{"message":"slow down","type":"rate_limit_error","code":"` + code + `"},"request_id":"r1"}`
+		p, _ := busyProviderBody(t, http.StatusTooManyRequests, body)
+		mux := http.NewServeMux()
+		ct := &cleartextRecorder{}
+		Register(mux, endpoint.Chat, core.NewWithResolver(busyResolver{core.TransitPreferred, p}, core.WithEndpoint(endpoint.Chat)), WithCleartext(ct))
+		req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, strings.NewReader(transitChat))
+		req.Header.Set("Authorization", "Bearer sk-test")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if ct.hit || rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "7" ||
+			!strings.Contains(rec.Body.String(), code) || rec.Header().Get(HeaderEncryptedTransitReason) != "" {
+			t.Errorf("%s: cleartext %v, status %d, Retry-After %q, Reason %q, body %s", code, ct.hit, rec.Code,
+				rec.Header().Get("Retry-After"), rec.Header().Get(HeaderEncryptedTransitReason), rec.Body)
+		}
+	}
 }

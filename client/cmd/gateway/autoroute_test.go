@@ -264,21 +264,31 @@ func TestAutoRequiredTransitDoesNotClassify(t *testing.T) {
 }
 
 // A classifier outside -seal-models is used only when the caller's own header
-// allows cleartext: without one, nothing is sent (no precheck either) and the
+// allows cleartext. No header allows it (preferred is the default), as do off and
+// preferred; required does not: then nothing is sent (no precheck either) and the
 // task is general.
 func TestAutoCleartextClassifierNeedsCallerConsent(t *testing.T) {
 	f := &fakeAutoRouter{task: "information.math_logic", chosen: sealedModel}
 	gw := autoGateway(t, f)
-	resp, _ := postAuto(t, gw.URL, autoBody, map[string]string{openaiproxy.HeaderEncryptedTransit: ""})
+	resp, _ := postAuto(t, gw.URL, autoBody, map[string]string{openaiproxy.HeaderEncryptedTransit: "required"})
 	if p, d, s := f.counts(); p != 0 || d != 0 || s != 1 {
-		t.Fatalf("prechecks/decisions/selects = %d/%d/%d, want 0/0/1", p, d, s)
+		t.Fatalf("required: prechecks/decisions/selects = %d/%d/%d, want 0/0/1", p, d, s)
 	}
 	if resp.Header.Get(openaiproxy.HeaderAutoTask) != autoGeneral || resp.Header.Get(openaiproxy.HeaderAutoClassifierE2EE) != "" {
-		t.Errorf("headers = %v", resp.Header)
+		t.Errorf("required: headers = %v", resp.Header)
 	}
-	// "off" consents.
-	resp, _ = postAuto(t, gw.URL, autoBody, map[string]string{openaiproxy.HeaderEncryptedTransit: "off"})
+	// No header consents: the default is preferred.
+	resp, _ = postAuto(t, gw.URL, autoBody, map[string]string{openaiproxy.HeaderEncryptedTransit: ""})
 	if _, d, _ := f.counts(); d != 1 || resp.Header.Get(openaiproxy.HeaderAutoClassifierE2EE) != openaiproxy.E2EEValueNone {
+		t.Errorf("no header: decisions = %d, classifier header %q", d, resp.Header.Get(openaiproxy.HeaderAutoClassifierE2EE))
+	}
+	// So does "off" (a different opening, so it is not served from the cache).
+	body := strings.Replace(autoBody, "why does this panic?", "solve x^2 = 4", 1)
+	if body == autoBody {
+		t.Fatal("test opening did not change")
+	}
+	resp, _ = postAuto(t, gw.URL, body, map[string]string{openaiproxy.HeaderEncryptedTransit: "off"})
+	if _, d, _ := f.counts(); d != 2 || resp.Header.Get(openaiproxy.HeaderAutoClassifierE2EE) != openaiproxy.E2EEValueNone {
 		t.Errorf("with off: decisions = %d, classifier header %q", d, resp.Header.Get(openaiproxy.HeaderAutoClassifierE2EE))
 	}
 }

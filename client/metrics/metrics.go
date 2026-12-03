@@ -783,15 +783,18 @@ func RecordSealDecision(model, decision, reason string) {
 
 // EncryptedTransitDecision counts one request sent in the clear (outcome
 // "plaintext") or refused ("refused") because of its encrypted_transit. policy
-// is the effective value, "unknown" when the router sent none; reason is one of
-// a small closed set (policy_off, response_format_url, no_encrypted_provider).
+// is the effective value — "default" for a caller that sent no header, which
+// behaves as preferred — "unknown" when the router sent none; reason is one of
+// a small closed set (policy_off, response_format_url, no_encrypted_provider,
+// encrypted_provider_busy).
 //
-// policy is bounded here too, whatever the caller passes: off, preferred and
-// required keep their name and anything else — "" included — is "unknown", so
-// the label set cannot grow past four however the value was obtained.
+// policy is bounded here too, whatever the caller passes: off, preferred,
+// required and default keep their name and anything else — "" included — is
+// "unknown", so the label set cannot grow past five however the value was
+// obtained.
 func EncryptedTransitDecision(outcome, policy, reason string) {
 	switch policy {
-	case "off", "preferred", "required":
+	case "off", "preferred", "required", "default":
 	default:
 		policy = "unknown"
 	}
