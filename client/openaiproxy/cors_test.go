@@ -307,15 +307,17 @@ func TestCORSActualRequestAllowed(t *testing.T) {
 // TestCORSExposeHeadersTracksPassthrough is the anti-drift check: Expose-Headers
 // must be DERIVED from the passthrough set, so adding a header the proxy re-emits
 // automatically makes it readable by browser JS instead of silently invisible.
-// The four proxy-originated headers (ZG-Res-Key, X-Provider, X-0G-Gateway-Instance,
-// X-0G-E2EE) lead the list; everything after them is the passthrough set, in order.
+// The proxy-originated headers (ZG-Res-Key, X-Provider, X-0G-Gateway-Instance,
+// X-0G-E2EE and the rest) lead the list; after them comes the passthrough set, in order, and
+// last the router's notices that only a cleartext forward carries.
 func TestCORSExposeHeadersTracksPassthrough(t *testing.T) {
 	got := strings.Split(corsExposeHeaders, ", ")
 	want := append([]string{headerResKey, headerProvider, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
 		HeaderAutoTask, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...)
+	want = append(want, cleartextNoticeHeaders...)
 	if len(got) != len(want) {
-		t.Fatalf("Expose-Headers has %d entries, want %d (the proxy-originated headers + every passthrough header)", len(got), len(want))
+		t.Fatalf("Expose-Headers has %d entries, want %d (the proxy-originated headers + every passthrough header + the cleartext notices)", len(got), len(want))
 	}
 	for i := range want {
 		if got[i] != want[i] {
@@ -577,5 +579,40 @@ func TestCORSWildcardAllowlistStillEchoesTheOrigin(t *testing.T) {
 	}
 	if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
 		t.Errorf("Allow-Credentials: got %q, want %q", got, "true")
+	}
+}
+
+// The router's parameter notices are readable from a browser, by the names the
+// router uses, and are not relayed on the sealed path: the two lists stay
+// disjoint, so setPassthrough never copies one.
+func TestCORSExposesRouterParamNotices(t *testing.T) {
+	exposed := map[string]bool{}
+	for _, name := range strings.Split(corsExposeHeaders, ", ") {
+		if exposed[http.CanonicalHeaderKey(name)] {
+			t.Errorf("Expose-Headers names %s twice", name)
+		}
+		exposed[http.CanonicalHeaderKey(name)] = true
+	}
+	for _, name := range []string{"X-0G-Params-Rewritten", "X-0G-Params-Dropped"} {
+		if !exposed[http.CanonicalHeaderKey(name)] {
+			t.Errorf("Expose-Headers %q is missing %s", corsExposeHeaders, name)
+		}
+	}
+
+	src := http.Header{}
+	src.Set("X-0G-Params-Rewritten", "reasoning_effort")
+	src.Set("X-0G-Params-Dropped", "temperature")
+	src.Set("Retry-After", "30")
+	rec := httptest.NewRecorder()
+	setPassthrough(rec, src)
+	if rec.Header().Get("Retry-After") != "30" {
+		t.Fatal("setPassthrough relayed nothing; the check below would pass for the wrong reason")
+	}
+	// The names are spelled out, not read from cleartextNoticeHeaders: moving
+	// them into the passthrough set must fail here.
+	for _, name := range []string{"X-0G-Params-Rewritten", "X-0G-Params-Dropped"} {
+		if v := rec.Header().Get(name); v != "" {
+			t.Errorf("%s relayed on the sealed path as %q", name, v)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
@@ -113,6 +114,59 @@ func TestGatewayCatchAllStripsUpstreamCORS(t *testing.T) {
 	}
 	if v := resp.Header.Get("Access-Control-Expose-Headers"); v == "X-Router-Only" {
 		t.Error("the router's Expose-Headers survived; the gateway's own list must govern")
+	}
+}
+
+// A request the gateway forwards in cleartext comes back with the router's
+// parameter notices on it, and the gateway's own Expose-Headers names them, so
+// fetch() in a browser can read which parameters were rewritten or dropped.
+// Covers the inference route (the caller asked for encrypted_transit=off) and the
+// catch-all.
+func TestGatewayCleartextExposesRouterParamNotices(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Expose-Headers", "X-0G-Params-Rewritten") // the router's own; stripped
+		w.Header().Set("X-0G-Params-Rewritten", "reasoning_effort")
+		w.Header().Set("X-0G-Params-Dropped", "temperature")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"chat.completion"}`))
+	}))
+	defer router.Close()
+
+	gw := httptest.NewServer(newHandler(sealedClients(routeClient(), nil), mustURL(t, router.URL), corsTestOrigins, "", "", noInFlightCap, nil, nil, nil, discardLogger()))
+	defer gw.Close()
+
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+		req, err := http.NewRequest(http.MethodPost, gw.URL+path, strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		req.Header.Set("Origin", "https://sub.wild.example.com")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer sk-test")
+		req.Header.Set(openaiproxy.HeaderEncryptedTransit, "off")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d, want the router's 200 relayed", path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("X-0G-Params-Rewritten"); got != "reasoning_effort" {
+			t.Errorf("%s: X-0G-Params-Rewritten = %q, want the router's value relayed", path, got)
+		}
+		if got := resp.Header.Get("X-0G-Params-Dropped"); got != "temperature" {
+			t.Errorf("%s: X-0G-Params-Dropped = %q, want the router's value relayed", path, got)
+		}
+		expose := resp.Header.Values("Access-Control-Expose-Headers")
+		if len(expose) != 1 {
+			t.Fatalf("%s: Expose-Headers values = %v, want exactly the gateway's own", path, expose)
+		}
+		for _, name := range []string{"X-0G-Params-Rewritten", "X-0G-Params-Dropped"} {
+			if !strings.Contains(expose[0], name) {
+				t.Errorf("%s: Expose-Headers %q is missing %s", path, expose[0], name)
+			}
+		}
 	}
 }
 

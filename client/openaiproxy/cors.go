@@ -171,7 +171,7 @@ func isHeaderToken(s string) bool {
 const corsMaxAge = "43200"
 
 // corsExposeHeaders is derived from the SAME list the proxy actually re-emits
-// (passthroughResponseHeaders) plus the three headers the proxy originates itself —
+// (passthroughResponseHeaders) plus the headers the proxy originates itself, among them —
 // ZG-Res-Key, which setResKey surfaces separately; X-Provider, which setProvider
 // emits from the client's own routing pin rather than forwarding the router's
 // same-named claim; and HeaderGatewayInstance, which StampInstance sets when the
@@ -187,10 +187,34 @@ const corsMaxAge = "43200"
 // gateway usually does not send it: Access-Control-Expose-Headers naming a header
 // the response does not carry is a no-op, and making the advertisement depend on
 // the toggle would put a deployment flag into the CORS answer for no gain.
-var corsExposeHeaders = strings.Join(append(
+//
+// cleartextNoticeHeaders come last: the router's own headers on a request the
+// gateway forwarded in cleartext, which reach the caller without passing through
+// setPassthrough.
+var corsExposeHeaders = strings.Join(append(append(
 	[]string{headerResKey, headerProvider, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
-		HeaderAutoTask, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...), ", ")
+		HeaderAutoTask, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...),
+	cleartextNoticeHeaders...), ", ")
+
+// cleartextNoticeHeaders are the router's parameter notices: which request
+// parameters it rewrote for the provider it chose, and which it dropped. The
+// router sets them on a request it is free to change, which is one the gateway
+// forwarded in cleartext (encrypted_transit=off, a downgrade, an unsealed model,
+// the catch-all, among others). That response is the router's and the reverse proxy keeps
+// these two headers on it, so the notices are already on the wire; listing them here is what lets a browser read
+// them, since the router's own Access-Control-Expose-Headers is stripped
+// (StripCORSHeaders) and this list governs.
+//
+// They are deliberately NOT in passthroughResponseHeaders. A sealed request's
+// parameters are changed, if at all, by the provider after it opens the request,
+// and the router is not told; a notice the router attached to one would be a
+// claim the gateway cannot check, so on the sealed path it stays inside the
+// gateway like any other header off that list.
+var cleartextNoticeHeaders = []string{
+	"X-0G-Params-Rewritten",
+	"X-0G-Params-Dropped",
+}
 
 // ParseOrigins splits a comma-separated origin allowlist into trimmed, non-empty
 // patterns. An empty (or all-blank) value yields nil — no origin matches, i.e.
