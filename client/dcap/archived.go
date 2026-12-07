@@ -50,61 +50,92 @@ func ParseCapture(b []byte) (*Capture, error) {
 	return &c, nil
 }
 
+// itemDates reads one capture item's Intel-signed validity window: TCB Info's and QE
+// Identity's issueDate and nextUpdate, a CRL's thisUpdate and nextUpdate.
+func itemDates(r CaptureResponse) (kind string, issued, next time.Time, err error) {
+	switch {
+	case strings.Contains(r.URL, "/tdx/certification/v4/tcb?"):
+		var b struct {
+			TcbInfo struct {
+				IssueDate  time.Time `json:"issueDate"`
+				NextUpdate time.Time `json:"nextUpdate"`
+			} `json:"tcbInfo"`
+		}
+		if err := json.Unmarshal(r.Body, &b); err != nil || b.TcbInfo.IssueDate.IsZero() || b.TcbInfo.NextUpdate.IsZero() {
+			return "", time.Time{}, time.Time{}, fmt.Errorf("%w: TCB Info has no readable issueDate and nextUpdate", ErrCannotVerify)
+		}
+		return "TCB Info", b.TcbInfo.IssueDate, b.TcbInfo.NextUpdate, nil
+	case strings.Contains(r.URL, "/tdx/certification/v4/qe/identity"):
+		var b struct {
+			EnclaveIdentity struct {
+				IssueDate  time.Time `json:"issueDate"`
+				NextUpdate time.Time `json:"nextUpdate"`
+			} `json:"enclaveIdentity"`
+		}
+		if err := json.Unmarshal(r.Body, &b); err != nil || b.EnclaveIdentity.IssueDate.IsZero() || b.EnclaveIdentity.NextUpdate.IsZero() {
+			return "", time.Time{}, time.Time{}, fmt.Errorf("%w: QE Identity has no readable issueDate and nextUpdate", ErrCannotVerify)
+		}
+		return "QE Identity", b.EnclaveIdentity.IssueDate, b.EnclaveIdentity.NextUpdate, nil
+	default: // the PCK CRL and the root CA CRL
+		crl, err := x509.ParseRevocationList(r.Body)
+		if err != nil {
+			return "", time.Time{}, time.Time{}, fmt.Errorf("%w: %s is not a CRL: %v", ErrCannotVerify, r.URL, err)
+		}
+		if crl.NextUpdate.IsZero() {
+			return "", time.Time{}, time.Time{}, fmt.Errorf("%w: the CRL at %s has no nextUpdate", ErrCannotVerify, r.URL)
+		}
+		return "the CRL at " + r.URL, crl.ThisUpdate, crl.NextUpdate, nil
+	}
+}
+
 // IssuedAt is the latest Intel-signed issue date in the capture: TCB Info's and QE
 // Identity's issueDate, and each CRL's thisUpdate. Every item was issued no later than
 // this, so evaluating at or after it never rejects an item for being too new.
 func (c *Capture) IssuedAt() (time.Time, error) {
-	var latest time.Time
+	issued, _, _, err := c.window()
+	return issued, err
+}
+
+// ExpiresAt is the earliest nextUpdate in the capture, and names the item it belongs
+// to. The capture says nothing about any instant from then on.
+func (c *Capture) ExpiresAt() (time.Time, string, error) {
+	_, next, item, err := c.window()
+	return next, item, err
+}
+
+// window is the span the capture vouches for: from the latest issue date to the
+// earliest nextUpdate.
+func (c *Capture) window() (issued, next time.Time, nextItem string, err error) {
 	var tcb, qe bool
 	for _, r := range c.Responses {
-		var issued time.Time
-		switch {
-		case strings.Contains(r.URL, "/tdx/certification/v4/tcb?"):
-			var b struct {
-				TcbInfo struct {
-					IssueDate time.Time `json:"issueDate"`
-				} `json:"tcbInfo"`
-			}
-			if err := json.Unmarshal(r.Body, &b); err != nil || b.TcbInfo.IssueDate.IsZero() {
-				return time.Time{}, fmt.Errorf("%w: TCB Info has no readable issueDate", ErrCannotVerify)
-			}
-			issued, tcb = b.TcbInfo.IssueDate, true
-		case strings.Contains(r.URL, "/tdx/certification/v4/qe/identity"):
-			var b struct {
-				EnclaveIdentity struct {
-					IssueDate time.Time `json:"issueDate"`
-				} `json:"enclaveIdentity"`
-			}
-			if err := json.Unmarshal(r.Body, &b); err != nil || b.EnclaveIdentity.IssueDate.IsZero() {
-				return time.Time{}, fmt.Errorf("%w: QE Identity has no readable issueDate", ErrCannotVerify)
-			}
-			issued, qe = b.EnclaveIdentity.IssueDate, true
-		default: // the PCK CRL and the root CA CRL
-			crl, err := x509.ParseRevocationList(r.Body)
-			if err != nil {
-				return time.Time{}, fmt.Errorf("%w: %s is not a CRL: %v", ErrCannotVerify, r.URL, err)
-			}
-			issued = crl.ThisUpdate
+		kind, i, n, err := itemDates(r)
+		if err != nil {
+			return time.Time{}, time.Time{}, "", err
 		}
-		if issued.After(latest) {
-			latest = issued
+		tcb = tcb || kind == "TCB Info"
+		qe = qe || kind == "QE Identity"
+		if i.After(issued) {
+			issued = i
+		}
+		if next.IsZero() || n.Before(next) {
+			next, nextItem = n, kind
 		}
 	}
 	if !tcb || !qe {
-		return time.Time{}, fmt.Errorf("%w: the capture lacks TCB Info or QE Identity", ErrCannotVerify)
+		return time.Time{}, time.Time{}, "", fmt.Errorf("%w: the capture lacks TCB Info or QE Identity", ErrCannotVerify)
 	}
-	return latest.UTC(), nil
+	return issued.UTC(), next.UTC(), nextItem, nil
 }
 
-// EvalTime is the instant §7 evaluates the capture at for a certificate valid from
-// notBefore: t = max(notBefore, IssuedAt).
-func (c *Capture) EvalTime(notBefore time.Time) (time.Time, error) {
+// EvalTime is the instant §7 evaluates the capture at: t = max(floor, IssuedAt), where
+// floor is the latest of the leaf's notBefore and the quote's timestamp.
+func (c *Capture) EvalTime(floor time.Time) (time.Time, error) {
 	issued, err := c.IssuedAt()
 	if err != nil {
 		return time.Time{}, err
 	}
-	if notBefore.After(issued) {
-		return notBefore.UTC(), nil
+	if floor.After(issued) {
+		return floor.UTC(), nil
 	}
 	return issued, nil
 }
@@ -147,16 +178,27 @@ func checkVersion(raw []byte) error {
 }
 
 // VerifyArchived DCAP-verifies a raw quote using only the capture's collateral,
-// revocation included, at the capture's evaluation time (§7). It returns that time.
-// An error wrapping ErrCannotVerify means the check could not run; any other error is
-// a verification failure.
-func VerifyArchived(raw []byte, c *Capture, notBefore time.Time) (time.Time, error) {
+// revocation included, at the capture's evaluation time max(floor, IssuedAt) (§7). It
+// returns that time. A capture whose earliest nextUpdate is not after that time cannot
+// verify. An error wrapping ErrCannotVerify means the check could not run;
+// any other error is a verification failure.
+func VerifyArchived(raw []byte, c *Capture, floor time.Time) (time.Time, error) {
 	if err := checkVersion(raw); err != nil {
 		return time.Time{}, err
 	}
-	t, err := c.EvalTime(notBefore)
+	t, err := c.EvalTime(floor)
 	if err != nil {
 		return time.Time{}, err
+	}
+	// A capture past its nextUpdate at t is no evidence either way about t: Intel may
+	// have published different collateral by then. That is a capture that cannot vouch
+	// for the quote, not a finding against it (§7) — typically a timestamp obtained
+	// long after the capture.
+	if next, item, err := c.ExpiresAt(); err != nil {
+		return time.Time{}, err
+	} else if !t.Before(next) {
+		return t, fmt.Errorf("%w: the capture expired at %s (%s nextUpdate), not after the evaluation time %s",
+			ErrCannotVerify, next.Format(time.RFC3339), item, t.Format(time.RFC3339))
 	}
 	g := &captureGetter{byURL: map[string]CaptureResponse{}}
 	for _, r := range c.Responses {

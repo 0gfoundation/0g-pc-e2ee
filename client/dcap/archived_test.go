@@ -105,3 +105,29 @@ func TestVerifyArchivedRejectsUnknownQuoteVersion(t *testing.T) {
 		t.Fatalf("version 5 quote: %v, want ErrCannotVerify", err)
 	}
 }
+
+// A capture evaluated at or after its earliest nextUpdate says nothing about that
+// instant: the check cannot run, which is not a finding against the quote.
+func TestVerifyArchivedExpiredCaptureCannotVerify(t *testing.T) {
+	c := loadCapture(t)
+	next, item, err := c.ExpiresAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, _ := c.IssuedAt()
+	if !next.After(issued) {
+		t.Fatalf("capture expires %s, not after it was issued %s", next, issued)
+	}
+	raw := make([]byte, 64)
+	raw[0] = quoteVersion
+	for _, floor := range []time.Time{next, next.Add(time.Hour)} {
+		_, err := VerifyArchived(raw, c, floor)
+		if !errors.Is(err, ErrCannotVerify) || !strings.Contains(err.Error(), item) {
+			t.Errorf("floor %s: %v, want ErrCannotVerify naming %s", floor, err, item)
+		}
+	}
+	// Just before it, the check runs (and fails, the quote being junk).
+	if _, err := VerifyArchived(raw, c, next.Add(-time.Second)); err == nil || errors.Is(err, ErrCannotVerify) {
+		t.Errorf("floor before nextUpdate: %v, want a verification failure", err)
+	}
+}
