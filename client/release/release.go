@@ -46,6 +46,10 @@ const DefaultAPIBase = "https://api.github.com"
 // maxAssetBytes bounds each release-asset download. The manifest is a compose file.
 const maxAssetBytes = 1 << 20
 
+// maxListBytes bounds one page of the release list. A release entry carries its notes,
+// about 5 KB each today, so a full page of 100 is near 0.5 MB.
+const maxListBytes = 8 << 20
+
 // Asset is one release's deployment manifest: the bytes, plus the provenance a
 // report or a UI needs to name where they came from.
 type Asset struct {
@@ -96,6 +100,28 @@ func orDefault(v, def string) string {
 // or to lift the unauthenticated rate limit; a public repo verifies with no
 // credentials, which is the point — a third party must be able to run this.
 func FetchComposeAssets(ctx context.Context, cfg Config, count int, warn io.Writer) ([]Asset, error) {
+	if count <= 0 {
+		return nil, fmt.Errorf("release count must be positive, got %d", count)
+	}
+	return fetch(ctx, cfg, count, warn)
+}
+
+// FetchAllComposeAssets returns the deployment manifest from every published release,
+// newest first, reading the release list to its end. It is for a check that accepts any
+// release ever published (protocol/GATEWAY-EVIDENCE.md §8), where stopping at the
+// newest N would turn an old but genuine deployment into a mismatch.
+func FetchAllComposeAssets(ctx context.Context, cfg Config, warn io.Writer) ([]Asset, error) {
+	return fetch(ctx, cfg, 0, warn)
+}
+
+// maxListPages bounds how far the release list is read: 100 pages of 100 releases.
+// A list longer than that is an error, never silently cut short.
+const maxListPages = 100
+
+// fetch reads the release list page by page, newest first, and downloads the asset of
+// each published release until it has count of them, or, for count 0, until the list
+// ends.
+func fetch(ctx context.Context, cfg Config, count int, warn io.Writer) ([]Asset, error) {
 	if cfg.HTTP == nil {
 		return nil, fmt.Errorf("release: no HTTP client configured")
 	}
@@ -107,52 +133,65 @@ func FetchComposeAssets(ctx context.Context, cfg Config, count int, warn io.Writ
 	if !ok || owner == "" || name == "" {
 		return nil, fmt.Errorf("release repo %q is not owner/name", repo)
 	}
-	if count <= 0 {
-		return nil, fmt.Errorf("release count must be positive, got %d", count)
-	}
-
-	// per_page returns newest first, so no client-side sorting is needed. Ask for a
-	// few extra so drafts/prereleases being skipped cannot silently shrink the set
-	// below what was asked for.
-	perPage := min(count*2, 100)
-	listURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=%d",
-		cfg.apiBase(), url.PathEscape(owner), url.PathEscape(name), perPage)
-	var releases []ghRelease
-	if err := ghJSON(ctx, cfg.HTTP, listURL, &releases); err != nil {
-		return nil, fmt.Errorf("list releases for %s/%s: %w", owner, name, err)
-	}
-
 	var out []Asset
-	for _, r := range releases {
-		if len(out) == count {
-			break
+	for page := 1; ; page++ {
+		if page > maxListPages {
+			return nil, fmt.Errorf("list releases for %s/%s: more than %d pages", owner, name, maxListPages)
 		}
-		// A draft is not published, and a prerelease was not meant for production; a
-		// deployment matching one is a finding, not a pass.
-		if r.Draft || r.Prerelease {
-			continue
+		listURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=%d&page=%d",
+			cfg.apiBase(), url.PathEscape(owner), url.PathEscape(name), listPageSize, page)
+		var releases []ghRelease
+		if err := ghJSON(ctx, cfg.HTTP, listURL, maxListBytes, &releases); err != nil {
+			return nil, fmt.Errorf("list releases for %s/%s: %w", owner, name, err)
 		}
-		var assetURL string
-		for _, a := range r.Assets {
-			if a.Name == asset {
-				assetURL = a.URL
-				break
+		for _, r := range releases {
+			if count > 0 && len(out) == count {
+				return out, nil
+			}
+			a, ok, err := composeAsset(ctx, cfg, r, asset, warn)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				out = append(out, a)
 			}
 		}
-		if assetURL == "" {
-			fmt.Fprintf(warn, "  note             release %s has no %s asset; skipped\n", r.TagName, asset)
-			continue
+		if len(releases) < listPageSize || (count > 0 && len(out) == count) {
+			break
 		}
-		body, err := ghBytes(ctx, cfg.HTTP, assetURL)
-		if err != nil {
-			return nil, fmt.Errorf("download %s from release %s: %w", asset, r.TagName, err)
-		}
-		out = append(out, Asset{Tag: r.TagName, URL: r.HTMLURL, Content: body})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no published release of %s/%s carries a %s asset", owner, name, asset)
 	}
 	return out, nil
+}
+
+// listPageSize is the GitHub API's largest page.
+const listPageSize = 100
+
+// composeAsset downloads r's asset; ok is false for a release that does not count.
+func composeAsset(ctx context.Context, cfg Config, r ghRelease, asset string, warn io.Writer) (Asset, bool, error) {
+	// A draft is not published, and a prerelease was not meant for production; a
+	// deployment matching one is a finding, not a pass.
+	if r.Draft || r.Prerelease {
+		return Asset{}, false, nil
+	}
+	var assetURL string
+	for _, a := range r.Assets {
+		if a.Name == asset {
+			assetURL = a.URL
+			break
+		}
+	}
+	if assetURL == "" {
+		fmt.Fprintf(warn, "  note             release %s has no %s asset; skipped\n", r.TagName, asset)
+		return Asset{}, false, nil
+	}
+	body, err := ghBytes(ctx, cfg.HTTP, assetURL, maxAssetBytes)
+	if err != nil {
+		return Asset{}, false, fmt.Errorf("download %s from release %s: %w", asset, r.TagName, err)
+	}
+	return Asset{Tag: r.TagName, URL: r.HTMLURL, Content: body}, true, nil
 }
 
 // NewHTTPClient is the HTTP client these lookups should use: a plain client with
@@ -176,16 +215,17 @@ type ghRelease struct {
 }
 
 // ghJSON GETs url and decodes the JSON body into v.
-func ghJSON(ctx context.Context, hc *http.Client, url string, v any) error {
-	body, err := ghBytes(ctx, hc, url)
+func ghJSON(ctx context.Context, hc *http.Client, url string, limit int, v any) error {
+	body, err := ghBytes(ctx, hc, url, limit)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(body, v)
 }
 
-// ghBytes GETs url with the GitHub API headers and returns the body.
-func ghBytes(ctx context.Context, hc *http.Client, url string) ([]byte, error) {
+// ghBytes GETs url with the GitHub API headers and returns the body, at most limit
+// bytes of it.
+func ghBytes(ctx context.Context, hc *http.Client, url string, limit int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -200,7 +240,7 @@ func ghBytes(ctx context.Context, hc *http.Client, url string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAssetBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
@@ -212,8 +252,8 @@ func ghBytes(ctx context.Context, hc *http.Client, url string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("GET %s -> %s", url, resp.Status)
 	}
-	if len(body) > maxAssetBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", url, maxAssetBytes)
+	if len(body) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", url, limit)
 	}
 	return body, nil
 }

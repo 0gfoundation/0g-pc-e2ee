@@ -4,7 +4,7 @@ package main
 // (protocol/GATEWAY-EVIDENCE.md §6), long after the CVM that obtained it is gone.
 //
 //	pcverify cert -domain router-api.0g.ai -archive <dir> (<cert_sha256> | <cert.pem> | -all)
-//	              [-online] [-pccs-url https://...] [-releases N] [-os-image-allowlist file]
+//	              [-online] [-pccs-url https://...] [-os-image-allowlist file]
 //
 // -archive is a checkout of the records (0g-pc-records' evidence branch): the run reads
 // evidence/dstack/<domain>/ under it and nothing else from it. The certificate is named
@@ -47,11 +47,6 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 )
 
-// defaultCertReleases is how many published releases the stand-in approval source
-// reads. The spec accepts any published release, since the certificate may be old; this
-// covers every one at the time of writing, in a single listing page.
-const defaultCertReleases = 50
-
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func runCert(ctx context.Context, out io.Writer, args []string) int {
@@ -62,7 +57,6 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	all := fs.Bool("all", false, "verify every certificate the archive has for the domain")
 	online := fs.Bool("online", false, "also check each quote against current collateral (revocation, today's TCB status)")
 	pccsURL := fs.String("pccs-url", "", "with -online, fetch current collateral from this PCCS mirror instead of Intel PCS")
-	releases := fs.Int("releases", defaultCertReleases, "compare compose files against the newest N published releases")
 	releaseRepo := fs.String("repo", defaultReleaseRepo, "owner/name to read releases from")
 	releaseAsset := fs.String("release-asset", defaultReleaseAsset, "release asset holding the deployment manifest")
 	osImages := fs.String("os-image-allowlist", "", "read approved OS images from this file instead of the embedded client/evidence/osimages.json")
@@ -116,7 +110,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 		certs = []string{c}
 	}
 
-	cfg, err := certConfig(ctx, out, *online, *pccsURL, *releases, *releaseRepo, *releaseAsset, *osImages, *timeout)
+	cfg, err := certConfig(ctx, out, *online, *pccsURL, *releaseRepo, *releaseAsset, *osImages, *timeout)
 	if err != nil {
 		fmt.Fprintf(out, "pcverify cert: %v\n", err)
 		return 2
@@ -169,7 +163,7 @@ func certArg(arg string) (string, error) {
 
 // certConfig assembles the verifier: DCAP against the record's captures, optionally
 // against current collateral, and the approval source (§8 stand-in).
-func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string, releases int,
+func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string,
 	repo, asset, osImagesPath string, timeout time.Duration) (evidence.ArchiveConfig, error) {
 	cfg := evidence.ArchiveConfig{
 		VerifyQuote: func(raw, capture []byte, notBefore time.Time) (time.Time, bool, error) {
@@ -203,17 +197,18 @@ func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string,
 	}
 	cfg.OSImages = imgs
 
-	if releases > 0 {
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		files, err := fetchReleaseComposeFiles(ctx, newGitHubClient(timeout), repo, asset, releases, out)
-		if err != nil {
-			cfg.ReleasesErr = err
-		}
-		cfg.Releases = files
-		fmt.Fprintf(out, "releases           %d published release(s) of %s (%s)\n", len(files), repo, asset)
+	// Every published release, not the newest N: the certificate may be old, and a
+	// genuine old deployment must not read as a mismatch (§8). A list that cannot be
+	// read in full leaves V6 incomplete rather than failing it.
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	files, err := fetchAllReleaseComposeFiles(ctx, newGitHubClient(timeout), repo, asset, out)
+	if err != nil {
+		cfg.ReleasesErr = err
+		fmt.Fprintf(out, "releases           could not be read: %v\n", err)
 	} else {
-		cfg.ReleasesErr = errors.New("-releases 0")
+		cfg.Releases = files
+		fmt.Fprintf(out, "releases           all %d published release(s) of %s (%s)\n", len(files), repo, asset)
 	}
 	return cfg, nil
 }
