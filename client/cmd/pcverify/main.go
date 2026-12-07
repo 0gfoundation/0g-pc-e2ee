@@ -164,6 +164,17 @@
 // the tag changes. The report states which checks were skipped on every run, so a
 // partial result cannot be read as a full one.
 //
+// # cert: a certificate, from archived gateway evidence
+//
+// Long after the gateway CVM that obtained a certificate is gone, decides from the
+// archived records (0g-pc-records' evidence branch) whether an attested gateway running
+// approved code obtained it: protocol/GATEWAY-EVIDENCE.md §6. The certificate is named by
+// its SHA-256, as Certificate Transparency shows it, or by a certificate file. Details,
+// flags and exit codes are in cert.go.
+//
+//	pcverify cert -domain router-api.0g.ai -archive <records checkout> (<cert_sha256> | <cert.pem> | -all)
+//	              [-online] [-pccs-url https://...] [-releases N] [-os-image-allowlist file]
+//
 // # Shared
 //
 // -pccs-url applies to whichever mode verifies a quote: it points DCAP collateral
@@ -294,6 +305,9 @@ type quoteChecker interface {
 }
 
 func run(ctx context.Context, out io.Writer, args []string) int {
+	if len(args) > 0 && args[0] == "cert" {
+		return runCert(ctx, out, args[1:])
+	}
 	fs := flag.NewFlagSet("pcverify", flag.ContinueOnError)
 	fs.SetOutput(out)
 	provider := fs.String("provider", "", "provider on-chain account address (0x + 40 hex); selects provider mode")

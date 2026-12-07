@@ -15,6 +15,9 @@ layout (§4.2 there) carries keys. The gateway's cert-binding quote is a differe
 producer with a different layout (§3.4 here), and the two MUST NOT be parsed with
 each other's rules.
 
+Implementation: `pcverify cert` (in `client/cmd/pcverify`) runs §6 over a checkout of
+the records; the vectors of §9 run as `client/evidence` tests.
+
 Relation to the live check: [`docs/verifying-the-gateway.md`](../docs/verifying-the-gateway.md)
 describes `pcverify -gateway`, which checks a bundle fetched over a live TLS
 connection. That check is this spec's verification (§6) plus two steps that need a
@@ -352,8 +355,10 @@ hand-maintained known list.
 Certificate verification usually runs long after the quote was made, so "is the
 collateral valid" needs a defined instant. The quote does not carry one.
 
-For a collateral capture, let `issued` be the latest `issueDate` among its TCB Info
-and QE Identity, and `not_before` the leaf's `notBefore`. The evaluation time is
+For a collateral capture, let `issued` be the latest Intel-signed issue date in it:
+the `issueDate` of its TCB Info and of its QE Identity, and the `thisUpdate` of each
+CRL (PCK CRL, root CA CRL). Let `not_before` be the leaf's `notBefore`. The
+evaluation time is
 
 ```
 t = max(not_before, issued)
@@ -362,6 +367,14 @@ t = max(not_before, issued)
 and every item of the capture — PCK certificate chain, TCB Info, QE Identity, PCK CRL,
 root CA CRL — MUST be valid at `t` (`issueDate`/`thisUpdate` ≤ t < `nextUpdate`, or
 within `notBefore`/`notAfter` for certificates).
+
+Every item is then issued no later than `t` by construction, so the lower bound
+cannot reject an honest capture. That is why `issued` covers the CRLs too: Intel
+reissues TCB Info, QE Identity and the PCK CRL separately, minutes apart and in no
+fixed order, so a capture can hold a CRL whose `thisUpdate` is later than both
+`issueDate`s, and a `t` taken from those two alone would put the CRL in the future. (A DCAP library
+that checks only `nextUpdate`, as go-tdx-guest does, does not notice; the rule must
+hold regardless.) The upper bound is the one that can fail.
 
 Rationale. Collateral that expired before the certificate was issued is rejected,
 so a capture saved before a TCB recovery cannot be reused for a quote made after the
@@ -417,13 +430,13 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
   "cert_sha256": "…",
   "records": [
     {
-      "files": {"bundle/sha256sum.txt": "<base64>", "bundle/quote.json": "<base64>", "…": "…"},
+      "files": {"bundle/sha256sum.txt": "sha256:<hex>", "bundle/quote.json": "<base64>", "…": "…"},
       "dir": {"cert_sha256": "…", "quote_sha256": "…"}
     }
   ],
-  "app_compose": {"<compose_hash>": "<base64>"},
+  "app_compose": {"<compose_hash>": "sha256:<hex>"},
   "approval": {
-    "releases": [{"tag": "release-2026.12.03.1", "docker_compose_release_yml": "<base64>"}],
+    "releases": [{"tag": "release-2026.12.03.1", "docker_compose_release_yml": "sha256:<hex>"}],
     "os_images": [{"name": "dstack-0.6.5", "mrtd": "…", "rtmr1": "…", "rtmr2": "…"}]
   },
   "online": false,
@@ -442,7 +455,11 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
 }
 ```
 
-Step values are `pass`, `fail`, `incomplete` or `skipped`. `records[].files` maps record-relative paths (§5.1) to base64 contents; `dir` gives the
+Step values are `pass`, `fail`, `incomplete` or `skipped`. A file value is either
+its contents in base64 or `sha256:<hex>`, naming `blobs/<hex>` beside the vectors:
+most vectors share a quote, a capture and a release file with others, and storing
+each once keeps the set small. A runner MUST check that a blob hashes to its name.
+`records[].files` maps record-relative paths (§5.1) to file values; `dir` gives the
 directory names the record was stored under, which may deliberately disagree with the
 contents. `app_compose` is the domain's `app-compose/` directory, keyed by file name
 without `.json`; a key that is not the content's SHA-256 is a deliberate mutation. Vectors are offline (`online: false`): the collateral comes from the record,
@@ -469,6 +486,26 @@ A release MUST ship at least:
 
 Negative vectors MUST be derived from real bundles by the stated mutation, so that
 every step before the targeted one passes and the vector isolates one failure.
+Steps after it may fail as a consequence, and the vector says so: a manifest
+mutation (V2) also breaks the binding (V4), because the quote binds the original.
+
+Three of the cases above cannot be derived from a real bundle by one mutation, and
+the current set omits them until a real source exists:
+
+- **V3, collateral expired before `notBefore`**: needs a capture whose `nextUpdate`
+  precedes a later certificate's `notBefore`. Editing a capture's dates breaks
+  Intel's signature, which is a different V3 failure. The archive will hold such a
+  pair once a certificate is issued more than a collateral lifetime (about 30 days)
+  after an earlier capture.
+- **V4, non-zero padding**: the padding is inside the signed quote, so changing it
+  fails V3 first. Only a CVM that emits such a quote can produce one.
+- **V6, a log that admits no candidate document**: the edited log must still replay
+  to the quote's RTMR3, or V5 fails first; that takes a CVM, not an edit.
+
+The archive holds no version-1 bundle (every gateway record on file is version 3),
+so the set has none. `v3-no-collateral` serves as the incomplete aggregate case:
+it is a certificate whose only record lacks collateral. `README.md` in the vector
+directory says how the set is generated.
 
 ## 10. Where each check is enforced
 

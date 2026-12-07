@@ -1,0 +1,69 @@
+{
+  "name": "positive-mainnet-side-b",
+  "description": "A genuine version-3 record as archived, with the collateral captured when it was filed.",
+  "domain": "router-api.0g.ai",
+  "cert_sha256": "0a1cf742c3c1403b45b738afd0bcea352a9cd991d71afd967be48eab25e37982",
+  "records": [
+    {
+      "files": {
+        "bundle/acme-account.json": "sha256:a950f8514bca4cb02ed917503b5bcc54e5949ff86e5329950601ab81b075c22e",
+        "bundle/cert-router-api.0g.ai.pem": "sha256:6ff5b9685c0133e1d0eaa42ca005e3a614d133b570784e9cd58f33db591e9bf7",
+        "bundle/quote.json": "sha256:7237e485cc03fdec46a41312b799051e043a6071856fb166570abbef43cdc0ec",
+        "bundle/sha256sum.txt": "sha256:b63aa9e09fb0452167a1b0907cf06635ba51647259fcf32fec24e6a2d1867be6",
+        "collateral/20261207T073506Z.json": "sha256:834737cac4c72713d2b0ccd840c5c3e9cb0fbc41e3e52e7539577dcf0911bdc8"
+      },
+      "dir": {
+        "cert_sha256": "0a1cf742c3c1403b45b738afd0bcea352a9cd991d71afd967be48eab25e37982",
+        "quote_sha256": "7237e485cc03fdec46a41312b799051e043a6071856fb166570abbef43cdc0ec"
+      }
+    }
+  ],
+  "app_compose": {
+    "3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d": "sha256:3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d"
+  },
+  "approval": {
+    "releases": [
+      {
+        "tag": "release-2026.12.03.1",
+        "docker_compose_release_yml": "sha256:96f0d84aacae99b683238b7074fc1bfdefdc1f6aa2677aa211e744129066c2c1"
+      }
+    ],
+    "os_images": [
+      {
+        "name": "dstack-0.6.5",
+        "mrtd": "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97",
+        "rtmr1": "2f72a4db2f7de90adeabe55607b0c1cf209fc243bc773f5862d1b00d3bb198e835e99d502e90a24005f0d1368dd24f29",
+        "rtmr2": "3d9910a33a26a769c5146dea31bea0d2924a7746ad09e121dabe709eddd5c647716f4d89279e0e24d8dbb93f9cdb605b"
+      },
+      {
+        "name": "dstack-0.6.5",
+        "mrtd": "2a674327c50218dba880066b349b8d559d749ed68dce33fd651c184a877d084b07a9e583767a7ad5da13ed91deec2b70",
+        "rtmr1": "2f72a4db2f7de90adeabe55607b0c1cf209fc243bc773f5862d1b00d3bb198e835e99d502e90a24005f0d1368dd24f29",
+        "rtmr2": "3d9910a33a26a769c5146dea31bea0d2924a7746ad09e121dabe709eddd5c647716f4d89279e0e24d8dbb93f9cdb605b"
+      }
+    ]
+  },
+  "online": false,
+  "expect": {
+    "status": "attested",
+    "records": [
+      {
+        "outcome": "pass",
+        "steps": {
+          "V1": "pass",
+          "V2": "pass",
+          "V3": "pass",
+          "V4": "pass",
+          "V5": "pass",
+          "V6": "pass",
+          "V7": "pass"
+        },
+        "compose_hash": "3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d",
+        "mr_config_version": 3,
+        "release": "release-2026.12.03.1",
+        "os_image": "dstack-0.6.5",
+        "dcap_time": "2026-12-07T06:33:13Z"
+      }
+    ]
+  }
+}
