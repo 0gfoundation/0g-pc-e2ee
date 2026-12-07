@@ -1,0 +1,37 @@
+{
+  "name": "aggregate-no-record",
+  "description": "A certificate with no record on file.",
+  "domain": "router-api-staging.0g.ai",
+  "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "records": null,
+  "app_compose": {
+    "bb19c75e19907b84121b77e6803ceb99b42bc0acf9f4289cd5149d233412650c": "sha256:bb19c75e19907b84121b77e6803ceb99b42bc0acf9f4289cd5149d233412650c"
+  },
+  "approval": {
+    "releases": [
+      {
+        "tag": "release-2026.11.30.1",
+        "docker_compose_release_yml": "sha256:774803256a87c85cad258ad3c055590c90744a925ba7d68ff4e9ad467036e48d"
+      }
+    ],
+    "os_images": [
+      {
+        "name": "dstack-0.6.5",
+        "mrtd": "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97",
+        "rtmr1": "2f72a4db2f7de90adeabe55607b0c1cf209fc243bc773f5862d1b00d3bb198e835e99d502e90a24005f0d1368dd24f29",
+        "rtmr2": "3d9910a33a26a769c5146dea31bea0d2924a7746ad09e121dabe709eddd5c647716f4d89279e0e24d8dbb93f9cdb605b"
+      },
+      {
+        "name": "dstack-0.6.5",
+        "mrtd": "2a674327c50218dba880066b349b8d559d749ed68dce33fd651c184a877d084b07a9e583767a7ad5da13ed91deec2b70",
+        "rtmr1": "2f72a4db2f7de90adeabe55607b0c1cf209fc243bc773f5862d1b00d3bb198e835e99d502e90a24005f0d1368dd24f29",
+        "rtmr2": "3d9910a33a26a769c5146dea31bea0d2924a7746ad09e121dabe709eddd5c647716f4d89279e0e24d8dbb93f9cdb605b"
+      }
+    ]
+  },
+  "online": false,
+  "expect": {
+    "status": "no_record",
+    "records": []
+  }
+}

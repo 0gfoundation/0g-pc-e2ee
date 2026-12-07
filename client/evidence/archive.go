@@ -1,0 +1,433 @@
+package evidence
+
+// archive.go verifies a certificate from archived evidence records, as
+// protocol/GATEWAY-EVIDENCE.md §6 defines: no live endpoint, no live CVM, only the
+// records an archiver filed (§5) and an approval source (§8).
+//
+// The live check (Checker) asks "is the CVM serving this domain attested now?". This
+// one asks "was this certificate, whenever it was issued, obtained by an attested
+// gateway?" — the question a certificate found in Certificate Transparency raises
+// months after its CVM is gone. Every record is untrusted input: anyone can write one,
+// so each is checked from its bytes and a failing record is reported, never allowed to
+// hide a passing one.
+
+import (
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
+)
+
+// Outcome is the result of one step, or of a record (§6.2).
+type Outcome string
+
+const (
+	Pass       Outcome = "pass"
+	Fail       Outcome = "fail"
+	Incomplete Outcome = "incomplete"
+	// Skipped is a step that did not apply; it counts as a pass.
+	Skipped Outcome = "skipped"
+)
+
+// Status is the result for a certificate (§6.3).
+type Status string
+
+const (
+	Attested              Status = "attested"
+	AttestationIncomplete Status = "attestation_incomplete"
+	AttestationFailed     Status = "attestation_failed"
+	NoRecord              Status = "no_record"
+)
+
+// Step names, in order.
+var StepNames = [...]string{"V1", "V2", "V3", "V4", "V5", "V6", "V7"}
+
+// StepResult is one step of one record.
+type StepResult struct {
+	Outcome Outcome
+	// Detail says what was found, or why the step did not pass.
+	Detail string
+}
+
+// CurrentQuoteCheck is the quote checked against collateral as Intel serves it now.
+type CurrentQuoteCheck struct {
+	// Ran is false when current collateral could not be obtained.
+	Ran bool
+	// Revoked fails V3: Intel has revoked the quote's PCK certificate or its CA.
+	Revoked bool
+	// Err is the verification error under current collateral, or why it did not run.
+	Err error
+}
+
+// ArchiveConfig is what VerifyArchivedCert needs beyond the records.
+type ArchiveConfig struct {
+	// VerifyQuote DCAP-verifies raw using one collateral capture (the capture file's
+	// bytes) at the evaluation time §7 defines for a certificate valid from notBefore,
+	// and returns that time. incomplete reports a check that could not run (a capture
+	// lacking an item, an unsupported quote version); otherwise a non-nil err fails V3.
+	VerifyQuote func(raw, capture []byte, notBefore time.Time) (t time.Time, incomplete bool, err error)
+	// CurrentQuote, when set, checks raw against current collateral (§6.2 V3, §7). Nil
+	// is an offline run: the check is reported as not run.
+	CurrentQuote func(raw []byte) CurrentQuoteCheck
+	// Releases are the approved compose files (§8 stand-in): a compose hash is approved
+	// when its manifest's docker_compose_file equals one of them. ReleasesErr is set
+	// when the list could not be obtained, which leaves V6 incomplete.
+	Releases    []ExpectedCompose
+	ReleasesErr error
+	// OSImages are the approved OS images (§8). Empty leaves V7 incomplete.
+	OSImages []OSImage
+}
+
+// RecordResult is one record's verification.
+type RecordResult struct {
+	CertSHA256, QuoteSHA256 string
+	Steps                   [len(StepNames)]StepResult
+	Outcome                 Outcome
+
+	// What the record established, for the report. Each is set when the step that
+	// reads it got that far, whether or not the record passed.
+	NotBefore       time.Time
+	DCAPTime        time.Time // §7 evaluation time of the capture that passed
+	Capture         string    // the capture file that passed V3
+	Current         *CurrentQuoteCheck
+	MRConfigVersion int
+	ComposeHash     string
+	Release         string
+	OSImage         string
+	RTMR0           string
+}
+
+// CertResult is the verification of one certificate (§6.3).
+type CertResult struct {
+	Domain, CertSHA256 string
+	Status             Status
+	Records            []RecordResult
+}
+
+// VerifyArchivedCert verifies the certificate with SHA-256 certSHA256 for domain from
+// the records in fsys, which is rooted at the domain's directory
+// (evidence/dstack/<domain>/ in an archive, §5.1). An error means the input could not
+// be used at all; everything about the records is in the result.
+func VerifyArchivedCert(fsys fs.FS, domain, certSHA256 string, cfg ArchiveConfig) (CertResult, error) {
+	res := CertResult{Domain: domain, CertSHA256: certSHA256}
+	if !isLowerHex(certSHA256, 64) {
+		return res, fmt.Errorf("certificate digest %q is not 64 lowercase hex digits", certSHA256)
+	}
+	if cfg.VerifyQuote == nil {
+		return res, errors.New("no quote verifier configured")
+	}
+	quotes, err := fs.ReadDir(fsys, certSHA256)
+	if errors.Is(err, fs.ErrNotExist) {
+		res.Status = NoRecord
+		return res, nil
+	}
+	if err != nil {
+		return res, err
+	}
+	for _, q := range quotes {
+		if !q.IsDir() || strings.HasPrefix(q.Name(), ".") {
+			continue
+		}
+		res.Records = append(res.Records, verifyRecord(fsys, domain, certSHA256, q.Name(), cfg))
+	}
+	res.Status = certStatus(res.Records)
+	return res, nil
+}
+
+// certStatus aggregates record outcomes (§6.3).
+func certStatus(recs []RecordResult) Status {
+	if len(recs) == 0 {
+		return NoRecord
+	}
+	incomplete := false
+	for _, r := range recs {
+		switch r.Outcome {
+		case Pass:
+			return Attested
+		case Incomplete:
+			incomplete = true
+		}
+	}
+	if incomplete {
+		return AttestationIncomplete
+	}
+	return AttestationFailed
+}
+
+// recordOutcome: fail if any step failed, pass if every step passed or was skipped,
+// otherwise incomplete (§6.2).
+func recordOutcome(steps []StepResult) Outcome {
+	out := Pass
+	for _, s := range steps {
+		switch s.Outcome {
+		case Fail:
+			return Fail
+		case Incomplete:
+			out = Incomplete
+		}
+	}
+	return out
+}
+
+func pass(format string, a ...any) StepResult {
+	return StepResult{Pass, fmt.Sprintf(format, a...)}
+}
+func failf(format string, a ...any) StepResult {
+	return StepResult{Fail, fmt.Sprintf(format, a...)}
+}
+func incompletef(format string, a ...any) StepResult {
+	return StepResult{Incomplete, fmt.Sprintf(format, a...)}
+}
+
+func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfig) (r RecordResult) {
+	r = RecordResult{CertSHA256: certDir, QuoteSHA256: quoteDir}
+	dir := path.Join(certDir, quoteDir)
+	bundle := path.Join(dir, "bundle")
+	read := func(name string) ([]byte, error) { return fs.ReadFile(fsys, path.Join(bundle, name)) }
+	set := func(i int, s StepResult) { r.Steps[i] = s }
+	// notRun marks the steps from i on as unable to run, for one reason.
+	notRun := func(from int, why string) {
+		for i := from; i < len(r.Steps); i++ {
+			if r.Steps[i].Outcome == "" {
+				r.Steps[i] = incompletef("not checked: %s", why)
+			}
+		}
+	}
+	defer func() { r.Outcome = recordOutcome(r.Steps[:]) }()
+
+	// V1 — names.
+	certPEM, certErr := read(certName(domain))
+	quoteJSON, quoteErr := read(quoteName)
+	var leaf *x509.Certificate
+	switch {
+	case certErr != nil:
+		set(0, failf("%s: %v", certName(domain), certErr))
+	case quoteErr != nil:
+		set(0, failf("%s: %v", quoteName, quoteErr))
+	default:
+		chain, err := parseCertChain(certPEM)
+		if err != nil {
+			set(0, failf("%s: %v", certName(domain), err))
+			break
+		}
+		leaf = chain[0]
+		r.NotBefore = leaf.NotBefore.UTC()
+		certSum, quoteSum := sha256.Sum256(leaf.Raw), sha256.Sum256(quoteJSON)
+		switch c, q := hex.EncodeToString(certSum[:]), hex.EncodeToString(quoteSum[:]); {
+		case c != certDir:
+			set(0, failf("filed under certificate %s but holds %s", certDir, c))
+		case q != quoteDir:
+			set(0, failf("filed under quote %s but holds %s", quoteDir, q))
+		default:
+			set(0, pass("directory names are the certificate's and quote.json's SHA-256"))
+		}
+	}
+
+	// V2 — bundle integrity.
+	manifest, err := read(manifestName)
+	if err != nil {
+		set(1, failf("%s: %v", manifestName, err))
+	} else {
+		set(1, checkBundleFiles(manifest, read, domain, leaf))
+	}
+
+	// V3 — quote authenticity.
+	if quoteErr != nil {
+		notRun(2, "no quote.json")
+		return r
+	}
+	raw, err := attest.DecodeQuoteResponse(quoteJSON)
+	if err != nil {
+		set(2, failf("%v", err))
+		notRun(3, "the quote does not decode")
+		return r
+	}
+	if len(raw) < 2 || raw[0] != 4 || raw[1] != 0 {
+		set(2, incompletef("quote version is not 4, the only one this version of the spec defines"))
+		notRun(3, "the quote is not version 4")
+		return r
+	}
+	if leaf == nil {
+		set(2, incompletef("no certificate to take the evaluation time from"))
+	} else {
+		set(2, checkQuote(fsys, dir, raw, leaf.NotBefore, cfg, &r))
+	}
+
+	// Everything below reads the quote body. If V3 did not pass these are computed for
+	// the report but cannot make the record pass (§6.2).
+	body, err := attest.ParseTDXQuoteBody(raw)
+	if err != nil {
+		notRun(3, err.Error())
+		return r
+	}
+	r.RTMR0 = hex.EncodeToString(body.Measurement.RTMR0[:])
+
+	// V4 — binding.
+	switch {
+	case manifest == nil:
+		set(3, incompletef("no %s to bind", manifestName))
+	default:
+		if err := attest.VerifyEvidenceReportData(body.ReportData, manifest); err != nil {
+			set(3, failf("%v", err))
+		} else {
+			set(3, pass("report_data == SHA-256(%s) ‖ 0×32", manifestName))
+		}
+	}
+
+	// V5 — event log, needed only by a version-3 mr_config_id.
+	r.MRConfigVersion = int(body.MRConfigID[0])
+	if r.MRConfigVersion != 3 {
+		set(4, StepResult{Skipped, fmt.Sprintf("mr_config_id version %d does not need the event log", r.MRConfigVersion)})
+	} else if _, err := replayRTMR3(quoteJSON, body.Measurement.RTMR3); errors.Is(err, ErrNoEventLog) {
+		set(4, incompletef("quote.json carries no event log"))
+	} else if err != nil {
+		set(4, failf("%v", err))
+	} else {
+		set(4, pass("the event log replays to RTMR3"))
+	}
+
+	// V6 — code identity.
+	if r.Steps[4].Outcome == Fail || r.Steps[4].Outcome == Incomplete {
+		set(5, incompletef("not checked: the event log did not replay"))
+	} else {
+		set(5, checkCodeIdentityArchived(fsys, quoteJSON, body, cfg, &r))
+	}
+
+	// V7 — OS image.
+	switch img := CheckOSImage(cfg.OSImages, body.Measurement); {
+	case !img.Configured:
+		set(6, incompletef("no approved OS images to compare against"))
+	case img.Err != nil:
+		set(6, failf("%v (mrtd %x, rtmr1 %x, rtmr2 %x)", img.Err, img.Observed.MRTD, img.Observed.RTMR1, img.Observed.RTMR2))
+	default:
+		r.OSImage = img.Matched
+		set(6, pass("%s", img.Matched))
+	}
+	return r
+}
+
+// checkBundleFiles is V2: the manifest parses, names what it must, and every file it
+// lists is in the bundle with that digest; the leaf names the domain.
+func checkBundleFiles(manifest []byte, read func(string) ([]byte, error), domain string, leaf *x509.Certificate) StepResult {
+	entries, err := parseManifest(manifest)
+	if err != nil {
+		return failf("%v", err)
+	}
+	if err := requireEntries(entries, domain); err != nil {
+		return failf("%v", err)
+	}
+	for _, e := range entries {
+		if e.Name == quoteName {
+			return failf("%s lists %s, which is generated from it", manifestName, quoteName)
+		}
+		b, err := read(e.Name)
+		if err != nil {
+			return failf("%s: %v", e.Name, err)
+		}
+		if got := sha256.Sum256(b); got != e.Digest {
+			return failf("%s has digest %x, %s says %x", e.Name, got, manifestName, e.Digest)
+		}
+	}
+	if leaf == nil {
+		return failf("no readable leaf certificate")
+	}
+	for _, n := range leaf.DNSNames {
+		if strings.EqualFold(n, domain) {
+			return pass("%d file(s) match %s; the leaf names %s", len(entries), manifestName, domain)
+		}
+	}
+	return failf("the leaf does not name %s (names: %s)", domain, strings.Join(leaf.DNSNames, ", "))
+}
+
+// checkQuote is V3: some collateral capture in the record verifies the quote at its
+// §7 time, and, when online, Intel has not revoked its PCK certificate since.
+func checkQuote(fsys fs.FS, dir string, raw []byte, notBefore time.Time, cfg ArchiveConfig, r *RecordResult) StepResult {
+	if cfg.CurrentQuote != nil {
+		cur := cfg.CurrentQuote(raw)
+		r.Current = &cur
+		if cur.Revoked {
+			return failf("revoked: %v", cur.Err)
+		}
+	}
+	caps, _ := fs.ReadDir(fsys, path.Join(dir, "collateral"))
+	var names []string
+	for _, c := range caps {
+		if !c.IsDir() && strings.HasSuffix(c.Name(), ".json") && !strings.HasPrefix(c.Name(), ".") {
+			names = append(names, c.Name())
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return incompletef("the record has no collateral capture")
+	}
+	var fails, incompletes []string
+	for _, n := range names {
+		b, err := fs.ReadFile(fsys, path.Join(dir, "collateral", n))
+		if err != nil {
+			incompletes = append(incompletes, fmt.Sprintf("%s: %v", n, err))
+			continue
+		}
+		t, incomplete, err := cfg.VerifyQuote(raw, b, notBefore)
+		switch {
+		case err == nil:
+			r.DCAPTime, r.Capture = t.UTC(), n
+			return pass("DCAP verified with collateral/%s at %s", n, t.UTC().Format(time.RFC3339))
+		case incomplete:
+			incompletes = append(incompletes, fmt.Sprintf("%s: %v", n, err))
+		default:
+			fails = append(fails, fmt.Sprintf("%s: %v", n, err))
+		}
+	}
+	if len(fails) > 0 {
+		return failf("%s", strings.Join(append(fails, incompletes...), "; "))
+	}
+	return incompletef("%s", strings.Join(incompletes, "; "))
+}
+
+// checkCodeIdentityArchived is V6: recover the compose hash, then require it approved
+// (§8 stand-in: its manifest's docker_compose_file is a published release's).
+func checkCodeIdentityArchived(fsys fs.FS, quoteJSON []byte, body attest.QuoteBody, cfg ArchiveConfig, r *RecordResult) StepResult {
+	h, err := ComposeHashOf(body.MRConfigID, quoteJSON, body.Measurement.RTMR3)
+	if err != nil {
+		return incompletef("%v", err)
+	}
+	r.ComposeHash = hex.EncodeToString(h[:])
+	if cfg.ReleasesErr != nil {
+		return incompletef("compose hash %s: the release list could not be read: %v", r.ComposeHash, cfg.ReleasesErr)
+	}
+	if len(cfg.Releases) == 0 {
+		return incompletef("compose hash %s: no releases to compare against", r.ComposeHash)
+	}
+	raw, err := fs.ReadFile(fsys, path.Join("app-compose", r.ComposeHash+".json"))
+	if err != nil {
+		return incompletef("compose hash %s: no app-compose on file for it", r.ComposeHash)
+	}
+	ac, err := VerifyAppCompose(raw, h)
+	switch {
+	case errors.Is(err, ErrNoDockerCompose):
+		return failf("compose hash %s: its app-compose runs no docker-compose, so it matches no release", r.ComposeHash)
+	case err != nil:
+		// The file is named by a hash it does not have: the archive is damaged, which
+		// says nothing about the CVM.
+		return incompletef("app-compose/%s.json: %v", r.ComposeHash, err)
+	}
+	label, err := MatchCompose([]byte(ac.DockerComposeFile), cfg.Releases)
+	if err != nil {
+		return failf("compose hash %s is not a published release: %v", r.ComposeHash, firstLine(err))
+	}
+	r.Release = label
+	return pass("compose hash %s is release %s", r.ComposeHash, label)
+}
+
+func firstLine(err error) string {
+	s, _, _ := strings.Cut(err.Error(), "\n")
+	return s
+}
