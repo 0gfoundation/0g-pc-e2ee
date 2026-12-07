@@ -10,7 +10,8 @@
         "bundle/cert-router-api-staging.0g.ai.pem": "sha256:c3f4b620f669793353b63bb2ef5623ceefee4d30e09f55ca9363647e4a42e7be",
         "bundle/quote.json": "sha256:ecad13ad2196d6c0752e881d849a85386bfb88b5ce902f078fa6b8bad3077627",
         "bundle/sha256sum.txt": "sha256:d60b35aaf9ebe19a0f4f002d3e79ecc5689ef13ff56c08a26f2a93e987006f2d",
-        "collateral/20261207T072019Z.json": "sha256:310b864b6d933e895a737f35d4f75fc14858116a7a7f253e225541bd231432cc"
+        "collateral/20261207T072019Z.json": "sha256:310b864b6d933e895a737f35d4f75fc14858116a7a7f253e225541bd231432cc",
+        "timestamps/20261207T133919Z.sigstore.json": "sha256:baea0b51286df3c17b29d86962c2dc30655c29eab14bd0dbb8bcd010ba20bde9"
       },
       "dir": {
         "cert_sha256": "05bd9f458eff6f6df0de3e5e0cf1c2a5bb84e688652a70809cbbdcd14c95c0ce",
@@ -43,6 +44,7 @@
       }
     ]
   },
+  "sigstore_trusted_root": "sha256:6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66",
   "online": false,
   "expect": {
     "status": "attested",
@@ -62,7 +64,8 @@
         "mr_config_version": 3,
         "release": "release-2026.12.03.1",
         "os_image": "dstack-0.6.5",
-        "dcap_time": "2026-12-07T06:34:32Z"
+        "dcap_time": "2026-12-07T13:39:24Z",
+        "timestamp": "2026-12-07T13:39:24Z"
       }
     ]
   }

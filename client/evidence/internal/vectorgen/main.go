@@ -380,7 +380,7 @@ func main() {
 
 	// The expected values are written by hand: dcap is max(notBefore, timestamp, the
 	// capture's latest Intel-signed date) (§7), stamp the earliest verified timestamp.
-	// TODO(stamp): fill in once the archive has timestamped these records.
+	// Each record was timestamped after its capture was issued, so dcap is the stamp.
 	type src struct {
 		name, domain, cert, quote, release, dcap, stamp string
 	}
@@ -388,15 +388,15 @@ func main() {
 		{"staging-side-c", "router-api-staging.0g.ai",
 			"e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
 			"32f3691f019ea690996b93a33498044637243fecf8646f56605c93984d32b374",
-			"release-2026.11.30.1", "2026-12-07T06:34:32Z", ""},
+			"release-2026.11.30.1", "2026-12-07T13:39:26Z", "2026-12-07T13:39:26Z"},
 		{"staging-side-b", "router-api-staging.0g.ai",
 			"05bd9f458eff6f6df0de3e5e0cf1c2a5bb84e688652a70809cbbdcd14c95c0ce",
 			"ecad13ad2196d6c0752e881d849a85386bfb88b5ce902f078fa6b8bad3077627",
-			"release-2026.12.03.1", "2026-12-07T06:34:32Z", ""},
+			"release-2026.12.03.1", "2026-12-07T13:39:24Z", "2026-12-07T13:39:24Z"},
 		{"mainnet-side-b", "router-api.0g.ai",
 			"0a1cf742c3c1403b45b738afd0bcea352a9cd991d71afd967be48eab25e37982",
 			"7237e485cc03fdec46a41312b799051e043a6071856fb166570abbef43cdc0ec",
-			"release-2026.12.03.1", "2026-12-07T06:33:13Z", ""},
+			"release-2026.12.03.1", "2026-12-07T13:47:41Z", "2026-12-07T13:47:41Z"},
 	}
 
 	var bases []base
@@ -559,8 +559,9 @@ func main() {
 		r := b.rec.clone()
 		r.editLastRTMR3Event()
 		g.write(status(mk("v5-event-log-edited",
-			"The last RTMR3 event's payload edited, so the log no longer replays. V6 cannot run without it.",
-			b, []*record{r}, failRec("ppppfip")), "attestation_failed"))
+			"The last RTMR3 event's payload edited, so the log no longer replays. V6 cannot run without it. "+
+				"The log is part of quote.json, so the record's timestamp no longer covers it and V3 is incomplete.",
+			b, []*record{r}, failRec("ppipfip")), "attestation_failed"))
 	}
 	// V6.
 	{

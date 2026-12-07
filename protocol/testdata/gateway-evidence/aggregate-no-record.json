@@ -29,6 +29,7 @@
       }
     ]
   },
+  "sigstore_trusted_root": "sha256:6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66",
   "online": false,
   "expect": {
     "status": "no_record",
