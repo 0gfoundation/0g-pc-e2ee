@@ -490,6 +490,19 @@ withdrawal semantics) is defined with the contract (§11).
 The stand-in has no notion of time and no withdrawal: any release ever published,
 and any listed image, counts.
 
+The stand-in approves `docker_compose_file` only. No release covers the other members
+of the manifest, and nothing checks them. Those members include:
+
+- `pre_launch_script`, which runs as root before the containers start;
+- `allowed_envs`;
+- `port_policy`;
+- the key-provider settings.
+
+They are measured: the compose hash covers them. So a pass at V6 says which manifest
+the CVM booted, and that its compose text is a released one. It does not say the rest
+of that manifest was approved. Today the gateway's `pre_launch_script` is not ours: the
+platform adds it at provisioning (§11).
+
 ## 9. Test vectors
 
 Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
@@ -612,3 +625,10 @@ directory says how the set is generated.
    `no_record`. That is correct but needs an operational answer (archive on deploy).
 4. **Current revocation offline**: whether an offline verifier should be able to load
    a recent CRL capture instead of reporting the check as not run.
+5. **The rest of the manifest** (§8): the stand-in approves only `docker_compose_file`.
+   Approval should cover the whole manifest, starting with `pre_launch_script`. Two
+   ways to get there:
+   - release a script of our own and compare it;
+   - approve the platform's script version by version.
+
+   Tracked in [#251](https://github.com/0gfoundation/0g-pc-e2ee/issues/251).
