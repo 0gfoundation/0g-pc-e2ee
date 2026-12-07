@@ -167,7 +167,7 @@ A capture is a JSON object:
       "url": "https://api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=…",
       "source": "https://pccs.phala.network/tdx/certification/v4/tcb?fmspc=…",
       "status": 200,
-      "headers": {"TCB-Info-Issuer-Chain": "…"},
+      "headers": {"Tcb-Info-Issuer-Chain": "…"},
       "body_base64": "…"
     }
   ]
@@ -178,8 +178,9 @@ A capture is a JSON object:
   quote (TCB Info for the quote's FMSPC, QE Identity, the PCK CRL for the PCK CA
   named in the quote's chain, and the SGX root CA CRL). `source` is where it was
   actually fetched (a PCCS mirror is fine: the content is Intel-signed either way).
-- `headers` keeps every response header whose name ends in `-Issuer-Chain`; other
-  headers are dropped.
+- `headers` keeps every response header whose name ends in `-Issuer-Chain`, its
+  name in Go's canonical form (`Tcb-Info-Issuer-Chain`, the key go-tdx-guest looks
+  up) and its value verbatim (URL-encoded PEM); other headers are dropped.
 - `captured_at` is informational. Nothing in a capture is trusted because of who
   captured it or when they say they did: every item is signed by Intel, and §7 takes
   its time from the signed `issueDate`s.
