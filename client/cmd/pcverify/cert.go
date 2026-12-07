@@ -12,17 +12,19 @@ package main
 // leaf is hashed; -all verifies every certificate the archive has for the domain.
 //
 // Every record is checked from its bytes: names (V1), bundle integrity (V2), the quote's
-// DCAP signature against the collateral captured when the record was filed, at the
-// instant §7 derives from Intel-signed dates (V3), the quote's binding of the bundle
-// (V4), the event log (V5), the compose hash against the published releases (V6), and
-// the OS image against the embedded allowlist (V7). A certificate is attested when one
-// of its records passes; a failing record beside it is reported, since anyone can file
-// one.
+// DCAP signature against the collateral captured when the record was filed (V3), the
+// quote's binding of the bundle (V4), the event log (V5), the compose hash against the
+// published releases (V6), and the OS image against the embedded allowlist (V7). V3
+// evaluates the collateral at the instant §7 derives from Intel-signed dates and from
+// the record's Sigstore timestamp, which bounds when the quote was made; a record with
+// no timestamp is at best incomplete. A certificate is attested when one of its records
+// passes; a failing record beside it is reported, since anyone can file one.
 //
-// Offline by default: the only network use is the release list from GitHub. -online also
-// checks each quote against collateral as Intel serves it now, which fails a record
-// whose PCK certificate has since been revoked and reports the TCB status the platform
-// has today.
+// Offline as far as Intel goes, by default: the network is used for the release list
+// from GitHub and for Sigstore's trust root over TUF (the snapshot embedded in this
+// build when TUF cannot be reached). -online also checks each quote against collateral
+// as Intel serves it now, which fails a record whose PCK certificate has since been
+// revoked and reports the TCB status the platform has today.
 //
 // Exit codes: 0 every certificate attested; 1 a certificate failed or has no record;
 // 2 caller mistake; 3 nothing failed, but a certificate is attestation_incomplete.
@@ -45,6 +47,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/provenance"
 )
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -166,14 +169,24 @@ func certArg(arg string) (string, error) {
 func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string,
 	repo, asset, osImagesPath string, timeout time.Duration) (evidence.ArchiveConfig, error) {
 	cfg := evidence.ArchiveConfig{
-		VerifyQuote: func(raw, capture []byte, notBefore time.Time) (time.Time, bool, error) {
+		VerifyQuote: func(raw, capture []byte, floor time.Time) (time.Time, bool, error) {
 			c, err := dcap.ParseCapture(capture)
 			if err != nil {
 				return time.Time{}, true, err
 			}
-			t, err := dcap.VerifyArchived(raw, c, notBefore)
+			t, err := dcap.VerifyArchived(raw, c, floor)
 			return t, errors.Is(err, dcap.ErrCannotVerify), err
 		},
+	}
+	// Timestamps verify against Sigstore's current trust root, fetched over TUF, or the
+	// snapshot embedded in this build when TUF cannot be reached.
+	pv, err := provenance.New(newGitHubClient(timeout), timeout)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.VerifyTimestamp = func(digest [32]byte, bundle []byte) (time.Time, string, error) {
+		ts, err := pv.VerifyTimestamp(digest, bundle)
+		return ts.Time, ts.Signer, err
 	}
 	if online {
 		cfg.CurrentQuote = func(raw []byte) evidence.CurrentQuoteCheck {
@@ -211,6 +224,13 @@ func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string,
 		fmt.Fprintf(out, "releases           all %d published release(s) of %s (%s)\n", len(files), repo, asset)
 	}
 	return cfg, nil
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "an unnamed signer"
+	}
+	return s
 }
 
 func statusCode(s evidence.Status) int {
@@ -260,6 +280,10 @@ func reportCert(out io.Writer, res evidence.CertResult, online bool) {
 		for i, s := range r.Steps {
 			fmt.Fprintf(out, "%s %s %-14s %s\n", outcomeMark(s.Outcome), evidence.StepNames[i], stepLabels[i], alignAt(codeValueIndent, s.Detail))
 			if i == 2 {
+				if !r.Timestamp.IsZero() {
+					fmt.Fprintf(out, "  timestamp        quote.json existed by %s (timestamps/%s, obtained by %s)\n",
+						r.Timestamp.Format(time.RFC3339), r.TimestampFile, orUnknown(r.TimestampSigner))
+				}
 				switch {
 				case !online:
 					fmt.Fprintf(out, "  current          not checked (offline; pass -online)\n")

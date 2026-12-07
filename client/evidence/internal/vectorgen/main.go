@@ -23,8 +23,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -33,6 +35,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/provenance"
 	"github.com/0gfoundation/0g-pc-e2ee/client/release"
 )
 
@@ -44,8 +47,10 @@ type vector struct {
 	Records     []vrecord         `json:"records"`
 	AppCompose  map[string]string `json:"app_compose"`
 	Approval    approval          `json:"approval"`
-	Online      bool              `json:"online"`
-	Expect      expect            `json:"expect"`
+	// SigstoreTrustedRoot pins the trust root the records' timestamps verify against.
+	SigstoreTrustedRoot string `json:"sigstore_trusted_root"`
+	Online              bool   `json:"online"`
+	Expect              expect `json:"expect"`
 }
 
 type vrecord struct {
@@ -86,6 +91,7 @@ type erecord struct {
 	Release         string            `json:"release,omitempty"`
 	OSImage         string            `json:"os_image,omitempty"`
 	DCAPTime        string            `json:"dcap_time,omitempty"`
+	Timestamp       string            `json:"timestamp,omitempty"`
 }
 
 // record is one archived record held in memory: its files by record-relative path.
@@ -215,11 +221,41 @@ func (r *record) dropCollateral() {
 	}
 }
 
+func (r *record) dropTimestamps() {
+	for k := range r.files {
+		if strings.HasPrefix(k, "timestamps/") {
+			delete(r.files, k)
+		}
+	}
+}
+
+// timestampsOf copies another record's timestamp files into r, replacing its own.
+func (r *record) timestampsOf(other *record) {
+	r.dropTimestamps()
+	for k, b := range other.files {
+		if strings.HasPrefix(k, "timestamps/") {
+			r.files[k] = b
+		}
+	}
+}
+
+func (r *record) hasTimestamp() bool {
+	for k := range r.files {
+		if strings.HasPrefix(k, "timestamps/") {
+			return true
+		}
+	}
+	return false
+}
+
 func loadRecord(domainDir, domain, cert, quote string) *record {
 	r := &record{domain: domain, files: map[string][]byte{}}
 	base := filepath.Join(domainDir, cert, quote)
-	for _, sub := range []string{"bundle", "collateral"} {
+	for _, sub := range []string{"bundle", "collateral", "timestamps"} {
 		ents, err := os.ReadDir(filepath.Join(base, sub))
+		if sub == "timestamps" && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		must(err)
 		for _, e := range ents {
 			b, err := os.ReadFile(filepath.Join(base, sub, e.Name()))
@@ -288,11 +324,13 @@ type base struct {
 	compose string // compose hash, from the archive's index.json
 	release string
 	dcap    string
+	stamp   string // expected timestamp (§5.4)
 }
 
 func main() {
 	archive := flag.String("archive", "", "records checkout (evidence branch)")
 	out := flag.String("out", "", "output directory")
+	trustedRoot := flag.String("sigstore-trusted-root", "", "Sigstore trusted_root.json to pin in the vectors (default: the snapshot embedded in client/provenance)")
 	flag.Parse()
 	if *archive == "" || *out == "" {
 		log.Fatal("-archive and -out are required")
@@ -334,22 +372,31 @@ func main() {
 		return vrelease{Tag: tag, DockerComposeReleaseYML: g.blob(c)}
 	}
 
+	sigstoreRoot := provenance.EmbeddedTrustedRoot()
+	if *trustedRoot != "" {
+		sigstoreRoot, err = os.ReadFile(*trustedRoot)
+		must(err)
+	}
+
+	// The expected values are written by hand: dcap is max(notBefore, timestamp, the
+	// capture's latest Intel-signed date) (§7), stamp the earliest verified timestamp.
+	// TODO(stamp): fill in once the archive has timestamped these records.
 	type src struct {
-		name, domain, cert, quote, release, dcap string
+		name, domain, cert, quote, release, dcap, stamp string
 	}
 	srcs := []src{
 		{"staging-side-c", "router-api-staging.0g.ai",
 			"e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
 			"32f3691f019ea690996b93a33498044637243fecf8646f56605c93984d32b374",
-			"release-2026.11.30.1", "2026-12-07T06:34:32Z"},
+			"release-2026.11.30.1", "2026-12-07T06:34:32Z", ""},
 		{"staging-side-b", "router-api-staging.0g.ai",
 			"05bd9f458eff6f6df0de3e5e0cf1c2a5bb84e688652a70809cbbdcd14c95c0ce",
 			"ecad13ad2196d6c0752e881d849a85386bfb88b5ce902f078fa6b8bad3077627",
-			"release-2026.12.03.1", "2026-12-07T06:34:32Z"},
+			"release-2026.12.03.1", "2026-12-07T06:34:32Z", ""},
 		{"mainnet-side-b", "router-api.0g.ai",
 			"0a1cf742c3c1403b45b738afd0bcea352a9cd991d71afd967be48eab25e37982",
 			"7237e485cc03fdec46a41312b799051e043a6071856fb166570abbef43cdc0ec",
-			"release-2026.12.03.1", "2026-12-07T06:33:13Z"},
+			"release-2026.12.03.1", "2026-12-07T06:33:13Z", ""},
 	}
 
 	var bases []base
@@ -381,18 +428,23 @@ func main() {
 			appCompose[s.domain] = map[string]string{}
 		}
 		appCompose[s.domain][compose] = g.blob(ac)
-		bases = append(bases, base{s.name, loadRecord(domainDir, s.domain, s.cert, s.quote), compose, s.release, s.dcap})
+		rec := loadRecord(domainDir, s.domain, s.cert, s.quote)
+		if !rec.hasTimestamp() || s.stamp == "" {
+			log.Fatalf("%s: a base record needs a timestamp on file and an expected stamp (§5.4)", s.name)
+		}
+		bases = append(bases, base{s.name, rec, compose, s.release, s.dcap, s.stamp})
 	}
 
 	full := func(b base) erecord {
 		return erecord{Outcome: "pass", Steps: steps("ppppppp"), ComposeHash: b.compose, MRConfigVersion: 3,
-			Release: b.release, OSImage: "dstack-0.6.5", DCAPTime: b.dcap}
+			Release: b.release, OSImage: "dstack-0.6.5", DCAPTime: b.dcap, Timestamp: b.stamp}
 	}
 	mk := func(name, desc string, b base, recs []*record, exp ...erecord) vector {
 		v := vector{Name: name, Description: desc, Domain: b.rec.domain, CertSHA256: b.rec.leafSHA(),
-			AppCompose: map[string]string{b.compose: appCompose[b.rec.domain][b.compose]},
-			Approval:   approval{Releases: []vrelease{rel(b.release)}, OSImages: dstack065},
-			Expect:     expect{Records: exp}}
+			AppCompose:          map[string]string{b.compose: appCompose[b.rec.domain][b.compose]},
+			Approval:            approval{Releases: []vrelease{rel(b.release)}, OSImages: dstack065},
+			SigstoreTrustedRoot: g.blob(sigstoreRoot),
+			Expect:              expect{Records: exp}}
 		for _, r := range recs {
 			v.Records = append(v.Records, g.vrecord(r))
 		}
@@ -478,6 +530,20 @@ func main() {
 		r.dropCollateral()
 		g.write(status(mk("v3-no-collateral",
 			"A genuine record without a collateral capture: the quote cannot be verified offline.",
+			b, []*record{r}, incRec("ppipppp")), "attestation_incomplete"))
+	}
+	{
+		r := b.rec.clone()
+		r.dropTimestamps()
+		g.write(status(mk("v3-no-timestamp",
+			"A genuine record without a timestamp: nothing bounds when the quote was made, so its capture may predate it (§7).",
+			b, []*record{r}, incRec("ppipppp")), "attestation_incomplete"))
+	}
+	{
+		r := b.rec.clone()
+		r.timestampsOf(other.rec)
+		g.write(status(mk("v3-timestamp-over-another-quote",
+			"A genuine record carrying another record's timestamp, which does not sign its quote.json and so does not count.",
 			b, []*record{r}, incRec("ppipppp")), "attestation_incomplete"))
 	}
 	// V4.

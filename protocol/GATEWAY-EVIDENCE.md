@@ -138,14 +138,15 @@ evidence/dstack/<domain>/
     <cert_sha256>/<quote_sha256>/          one record
         bundle/<name>                      every bundle file, byte for byte as served
         collateral/<capture>.json          one or more collateral captures (§5.2); MAY be absent
+        timestamps/<name>.sigstore.json    one or more timestamps over quote.json (§5.4); MAY be absent
         meta.json                          informational only
     app-compose/<compose_hash>.json        §4, byte for byte, named by lowercase hex SHA-256
     index.json                             derived listing (§5.3); informational only
 ```
 
 - A record directory is written once. Files are never replaced; a later run MAY add
-  a new collateral capture, or the manifest for a compose hash a record's quote
-  names. A file in `app-compose/` whose SHA-256 is not its name is an archive
+  a new collateral capture, a timestamp, or the manifest for a compose hash a
+  record's quote names. A file in `app-compose/` whose SHA-256 is not its name is an archive
   error; a verifier recomputes the hash anyway (§4).
 - One certificate MAY have several records (several quotes). An archiver MUST NOT
   let an existing record for a certificate prevent storing another: a certificate is
@@ -196,7 +197,8 @@ A capture is a JSON object:
 - `captured_at` is informational. Nothing in a capture is trusted because of who
   captured it or when they say they did: every item is signed by Intel, and §7 takes
   its time from the signed dates. The same holds the other way: a capture says
-  nothing about when the quote beside it was made, which is the gap §7 describes.
+  nothing about when the quote beside it was made, which is why a record also
+  carries a timestamp (§5.4, §7).
 
 A verifier replays a capture by serving `responses` by `url` to its collateral
 getter; a request for a URL the capture lacks is a missing-collateral condition.
@@ -205,7 +207,7 @@ getter; a request for a URL the capture lacks is a missing-collateral condition.
 
 Every path in §5.1 follows from content a reader already holds — a certificate gives
 `<cert_sha256>`, a bundle its `<quote_sha256>`, a quote its compose hash — except
-two: which records a certificate has, and the names of a record's captures. A reader
+which records a certificate has, and the names of a record's captures and timestamps. A reader
 that can fetch by path but not list directories (a web page against a static host)
 needs those, so the archiver SHOULD keep `evidence/dstack/<domain>/index.json`:
 
@@ -223,7 +225,8 @@ needs those, so the archiver SHOULD keep `evidence/dstack/<domain>/index.json`:
       "not_after": "2027-03-03T02:38:00Z",
       "first_seen": "2026-12-07T06:05:28.911839494Z",
       "compose_hash": "…",
-      "collateral": ["20261207T070414Z.json"]
+      "collateral": ["20261207T070414Z.json"],
+      "timestamps": ["20261207T070415Z.sigstore.json"]
     }
   ],
   "app_compose": ["…"]
@@ -234,13 +237,44 @@ needs those, so the archiver SHOULD keep `evidence/dstack/<domain>/index.json`:
   only when its bytes change (so it carries no generation time), and not written
   over an archive that fails the archiver's own checks.
 - `records` are ordered by `not_before`, then `cert_sha256`, then `quote_sha256`;
-  `collateral` by name, which is the capture time (oldest first). `compose_hash` is
+  `collateral` and `timestamps` by name, which is the time they were obtained (oldest
+  first); `timestamps` is omitted when a record has none. `compose_hash` is
   what the quote claims, read without verifying it, and is omitted when it cannot be
   read. `app_compose` lists the manifests in `app-compose/`.
 - It is a finding aid, not evidence. A wrong or missing entry can hide a record from
   a reader that relies on it, so an independent check (the CT cross-check, or a
   verifier with a clone) lists directories instead. A §6 verifier takes only paths
   from it.
+
+### 5.4 Timestamp
+
+A timestamp bounds when a record's quote was made from above, which nothing else in
+the record does (§7). It is a Sigstore bundle (media type
+`application/vnd.dev.sigstore.bundle.v0.3+json`, or a later version a verifier
+supports) whose signed artifact is the record's `bundle/quote.json`, byte for byte,
+so its artifact digest is the record's `quote_sha256`. It is stored as
+`timestamps/<name>.sigstore.json`; the archiver names it by the time it obtained it
+(`20261207T070415Z.sigstore.json`), but any name with that suffix counts.
+
+- A timestamp verifies when the bundle verifies against Sigstore's public-good trust
+  root with the record's `quote.json` as the artifact: a signing certificate from
+  Fulcio with at least one signed certificate timestamp, at least one transparency
+  log entry, and at least one observer timestamp — the log entry's integrated time,
+  or an RFC 3161 token from a timestamp authority in the trust root. The signer's
+  identity is not checked, only reported: a timestamp says the bytes existed by then
+  and nothing about who held them, so anyone may obtain one, and one obtained today
+  carries today's time.
+- A bundle's time is the latest of its verified observer timestamps, so no single
+  timestamp source can move it earlier. A record's time `T` is the earliest among its
+  timestamps that verify. A timestamp that does not verify does not count and is
+  reported; it never fails the record, since anyone can add one.
+- The archiver MUST obtain a timestamp in the same run that first stores a record,
+  and SHOULD add one on the next run to a record that has none. A record timestamped
+  later than it was made is only held to a later `T`, which can cause a false
+  negative (§7), never a false positive.
+
+The trust this adds is in Sigstore's timestamp sources: a log or timestamp authority
+that backdates an entry reopens the gap §7 describes, for the records it backdates.
 
 ## 6. Verification
 
@@ -251,6 +285,8 @@ needs those, so the archiver SHOULD keep `evidence/dstack/<domain>/index.json`:
 - The records under `evidence/dstack/<domain>/<cert_sha256>/` (all of them), and
   the domain's `app-compose/` manifests.
 - The approval source (§8).
+- Sigstore's public-good trust root, for the timestamps (§5.4): fetched over TUF, or
+  a snapshot the verifier carries.
 - Optionally, network access, for the current-revocation check in step V3.
 
 ### 6.2 Steps, per record
@@ -273,9 +309,14 @@ The leaf names `domain` (§3.5): otherwise fail.
 **V3. Quote authenticity.** Decode `quote` (§3.3). Version ≠ 4: incomplete. DCAP-verify
 it with go-tdx-guest semantics — signature chain to the Intel SGX root, QE identity,
 and TCB status, which MUST be `UpToDate` for both the platform and the QE — using a
-collateral capture from the record, at the evaluation time §7 defines for it. If the
-record has several captures, the step passes if any one passes. No capture, or a
-capture missing an item: incomplete. Verification error: fail.
+collateral capture from the record, at the evaluation time §7 defines for it, which
+takes the record's timestamp `T` (§5.4) into account. If the record has several
+captures, the step passes if any one passes. No capture, a capture missing an item,
+or a capture past its `nextUpdate` at its evaluation time (§7): incomplete.
+Verification error: fail. No timestamp that verifies: the capture
+is evaluated without `T`; a verification error still fails the step, but a
+verification that succeeds is incomplete, since nothing then bounds when the quote
+was made.
 
 When online, the verifier MUST also check the quote's PCK certificate against the
 current PCK CRL and root CA CRL; revoked now: fail (a revocation is evidence of key
@@ -358,38 +399,37 @@ collateral valid" needs a defined instant. The quote does not carry one.
 
 For a collateral capture, let `issued` be the latest Intel-signed issue date in it:
 the `issueDate` of its TCB Info and of its QE Identity, and the `thisUpdate` of each
-CRL (PCK CRL, root CA CRL). Let `not_before` be the leaf's `notBefore`. The
-evaluation time is
+CRL (PCK CRL, root CA CRL). Let `not_before` be the leaf's `notBefore`, and `T` the
+record's timestamp (§5.4). The evaluation time is
 
 ```
-t = max(not_before, issued)
+t = max(not_before, T, issued)
 ```
 
 and every item of the capture — PCK certificate chain, TCB Info, QE Identity, PCK CRL,
 root CA CRL — MUST be valid at `t` (`issueDate`/`thisUpdate` ≤ t < `nextUpdate`, or
-within `notBefore`/`notAfter` for certificates).
+within `notBefore`/`notAfter` for certificates). A record with no timestamp that
+verifies is evaluated at `max(not_before, issued)`, and can then fail V3 but not pass
+it (§6.2).
 
-Every item is then issued no later than `t` by construction, so the lower bound
-cannot reject an honest capture. That is why `issued` covers the CRLs too: Intel
-reissues TCB Info, QE Identity and the PCK CRL separately, minutes apart and in no
-fixed order, so a capture can hold a CRL whose `thisUpdate` is later than both
-`issueDate`s, and a `t` taken from those two alone would put the CRL in the future. (A DCAP library
-that checks only `nextUpdate`, as go-tdx-guest does, does not notice; the rule must
-hold regardless.) The upper bound is the one that can fail.
+Every item is issued no later than `t` by construction, so the lower bound cannot
+reject an honest capture. That is why `issued` covers the CRLs too: Intel reissues TCB
+Info, QE Identity and the PCK CRL separately, minutes apart and in no fixed order, so
+a capture can hold a CRL whose `thisUpdate` is later than both `issueDate`s, and a `t`
+taken from those two alone would put the CRL in the future. (A DCAP library that
+checks only `nextUpdate`, as go-tdx-guest does, does not notice; the rule must hold
+regardless.) The upper bound is the one that can be missed, and missing it is not a
+finding: a capture past its earliest `nextUpdate` at `t` says nothing about `t`,
+since Intel may have issued different collateral by then, so it leaves V3 incomplete
+rather than failed. That is what a timestamp obtained long after the capture
+produces; another capture in the record, taken nearer the timestamp, may still pass.
 
-What the rule gives. Collateral issued after the certificate is evaluated as of its
-own issue date, so a capture taken soon after issuance verifies, and one taken after
-a later TCB recovery may fail the TCB check — a false negative that an earlier capture
-in the same record avoids. Collateral that expired before the certificate's
-`notBefore` is rejected. Taking `t` from signed dates means neither the archiver's
-clock nor its `captured_at` can move it.
-
-What it does not give: **a bound on when the quote was made.** The binding (V4) puts
-the quote after the certificate, but nothing puts it before any later instant, and
-the capture need not be contemporary with it. A capture saved before a TCB recovery
-is therefore rejected only for a certificate issued after that capture expired; for
-an older certificate it verifies a quote made at any later time. The attack this
-leaves open needs neither a backdated certificate nor a CA's help:
+**Why `T`.** The binding (V4) puts the quote after the certificate, but nothing in a
+quote or a capture puts it before any later instant, and a capture need not be
+contemporary with the quote beside it. Without `T`, a capture saved before a TCB
+recovery would verify a quote made at any later time, for any certificate issued
+while that capture was valid. The attack needs neither a backdated certificate nor a
+CA's help:
 
 1. an adversary holds a certificate for the domain, issued at T0 (the misissuance
    this design exists to catch);
@@ -397,22 +437,32 @@ leaves open needs neither a backdated certificate nor a CA's help:
    without revoking the PCK certificates;
 3. on a platform not yet updated, the adversary produces a quote binding that
    certificate;
-4. it pairs the quote with a capture from before the recovery — any capture valid
-   at T0 for the same FMSPC, copied from any real record;
-5. the record verifies `attested` offline. An online verifier sees the quote's TCB
-   out of date under current collateral and reports it, but out of date is not
-   revoked, so the verdict stands.
+4. it pairs the quote with a capture from before the recovery, copied from any real
+   record for the same FMSPC;
+5. the record would verify offline; online, the quote's TCB shows out of date under
+   current collateral, but out of date is not revoked.
 
-The archive is untrusted (§10), so this is open to anyone who can hand a verifier a
-record, and it can turn a certificate that is `no_record` today into an `attested`
-one later. A CA that backdates `not_before` widens it further, but is not needed.
+The archive is untrusted (§10), so this would be open to anyone who can hand a
+verifier a record, and could turn a certificate that is `no_record` today into an
+`attested` one later.
 
-Closing it needs an instant, independent of the archiver, by which the quote is known
-to have existed — a trusted timestamp over the record — after which the capture must
-still be valid at that instant. This is open (§11). Until it is settled, an online
-verifier MUST report the TCB status the quote has under current collateral alongside
-the verdict, and a reader MUST treat `attested` for a certificate issued before the
-platform's latest TCB recovery as resting on the archive's honesty.
+`T` closes it. The quote existed by `T`, and the capture must still be valid at `T`;
+a timestamp obtained by the adversary carries the time it was obtained. So a capture
+from before a recovery verifies a quote only if the quote was timestamped before that
+capture's `nextUpdate`: at most a collateral lifetime (about 30 days) after the
+capture was issued. That residue is the staleness Intel's `nextUpdate` already
+grants, and that any verifier using cached collateral accepts. An online verifier
+MUST still report the TCB status the quote has under current collateral alongside
+the verdict.
+
+**What the rule gives otherwise.** Collateral issued after `T` is evaluated as of its
+own issue date, so a capture taken soon after the quote verifies, and one taken after
+a later TCB recovery may fail the TCB check — a false negative that an earlier
+capture in the same record avoids. Taking `t` from signed dates means neither the
+archiver's clock nor its `captured_at` can move it. `not_before` adds nothing for an
+honest certificate, whose quote is timestamped after it; it is kept so that a
+certificate dated after its own quote's timestamp is not evaluated earlier than it
+claims to exist.
 
 ## 8. Approval source
 
@@ -421,7 +471,8 @@ The verifier needs two predicates: is a compose hash approved, and is an
 
 **Registry (target).** The `0g-pc-trust` registry contract publishes approved gateway
 compose hashes and OS images. A value is approved for a certificate if it was a
-published, non-withdrawn record at the leaf's `notBefore`. A record withdrawn later
+published, non-withdrawn record when the quote was made: at or before the record's
+timestamp (§5.4). A record withdrawn later
 does not undo the approval but MUST be reported. The exact rule (block vs timestamp,
 withdrawal semantics) is defined with the contract (§11).
 
@@ -460,6 +511,7 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
     "releases": [{"tag": "release-2026.12.03.1", "docker_compose_release_yml": "sha256:<hex>"}],
     "os_images": [{"name": "dstack-0.6.5", "mrtd": "…", "rtmr1": "…", "rtmr2": "…"}]
   },
+  "sigstore_trusted_root": "sha256:<hex>",
   "online": false,
   "expect": {
     "status": "attested",
@@ -470,7 +522,8 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
       "mr_config_version": 3,
       "release": "release-2026.12.03.1",
       "os_image": "dstack-0.6.5",
-      "dcap_time": "…"
+      "dcap_time": "…",
+      "timestamp": "…"
     }]
   }
 }
@@ -483,19 +536,23 @@ each once keeps the set small. A runner MUST check that a blob hashes to its nam
 `records[].files` maps record-relative paths (§5.1) to file values; `dir` gives the
 directory names the record was stored under, which may deliberately disagree with the
 contents. `app_compose` is the domain's `app-compose/` directory, keyed by file name
-without `.json`; a key that is not the content's SHA-256 is a deliberate mutation. Vectors are offline (`online: false`): the collateral comes from the record,
+without `.json`; a key that is not the content's SHA-256 is a deliberate mutation.
+`sigstore_trusted_root` is the Sigstore `trusted_root.json` the timestamps verify
+against, pinned so a vector does not depend on what Sigstore serves on the day it
+runs. Vectors are offline (`online: false`): the collateral comes from the record,
 and the current-revocation check is reported as not run.
 
 A release MUST ship at least:
 
 - **positive**: a real version-3 bundle from each of mainnet and staging, with
-  collateral captured at archiving time; a version-1 bundle if one can still be
-  obtained, otherwise a note saying so;
+  collateral captured and a timestamp obtained at archiving time; a version-1 bundle
+  if one can still be obtained, otherwise a note saying so;
 - **V1**: record filed under another certificate's hash;
 - **V2**: a manifest-listed file altered; a manifest with an escaped or path-bearing
   name; a leaf that does not name the domain;
-- **V3**: one flipped byte in the quote signature; no collateral; collateral that
-  expired before the leaf's `notBefore` (§7);
+- **V3**: one flipped byte in the quote signature; no collateral; no timestamp; a
+  timestamp over another record's quote; collateral that expired before the
+  record's timestamp (incomplete, §7);
 - **V4**: manifest altered after the quote (binding mismatch); non-zero padding;
 - **V5**: an event log edited so it no longer replays;
 - **V6**: a genuine bundle whose compose matches no release; a log whose events admit
@@ -513,11 +570,12 @@ mutation (V2) also breaks the binding (V4), because the quote binds the original
 Three of the cases above cannot be derived from a real bundle by one mutation, and
 the current set omits them until a real source exists:
 
-- **V3, collateral expired before `notBefore`**: needs a capture whose `nextUpdate`
-  precedes a later certificate's `notBefore`. Editing a capture's dates breaks
-  Intel's signature, which is a different V3 failure. The archive will hold such a
-  pair once a certificate is issued more than a collateral lifetime (about 30 days)
-  after an earlier capture.
+- **V3, collateral expired before the timestamp**: needs a capture whose `nextUpdate`
+  precedes another record's timestamp, for the same FMSPC. Editing a capture's dates
+  breaks Intel's signature, which is a different V3 failure. The archive will hold
+  such a pair once a record is timestamped more than a collateral lifetime (about 30
+  days) after an earlier capture; the vector then gives the later record the earlier
+  capture, and expects V3 incomplete.
 - **V4, non-zero padding**: the padding is inside the signed quote, so changing it
   fails V3 first. Only a CVM that emits such a quote can produce one.
 - **V6, a log that admits no candidate document**: the edited log must still replay
@@ -535,7 +593,8 @@ directory says how the set is generated.
 | bundle internally consistent (V2, V4 without DCAP) | SHOULD refuse to store, to catch damaged fetches early | **MUST** (§6) — the archiver is untrusted |
 | bundle fetched from a per-CVM address, not the domain (§5.1) | **MUST** | cannot check: the record does not prove where it came from, which is why nothing in §6 depends on it |
 | no record replaces another (§5.1) | **MUST** | partly: a missing genuine record shows as `no_record` / `attestation_*`, never as `attested` |
-| collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative, but an early one paired with a later quote is not detected (§7) |
+| collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative, and an early one is held to the timestamp (§7) |
+| timestamp obtained in the same run (§5.4) | **MUST** | takes the earliest that verifies; none leaves V3 incomplete, a late one can only cause a false negative |
 | record names equal recomputed hashes (V1) | by construction | **MUST** |
 | `app-compose/` files named by their SHA-256 (§5.1) | by construction | recomputes (§4) |
 | `index.json` lists every record (§5.3) | SHOULD | MUST NOT rely on it for completeness; takes only paths from it |
@@ -543,18 +602,11 @@ directory says how the set is generated.
 
 ## 11. Open questions
 
-1. **Registry semantics** (§8): block number or timestamp; what "approved at
-   `notBefore`" means when a record is published after a CVM booted; whether a later
-   withdrawal changes the status or is only reported.
+1. **Registry semantics** (§8): block number or timestamp; how a registry time is
+   compared with the record's timestamp (§5.4); whether a later withdrawal changes
+   the status or is only reported.
 2. **Quote version 5** (§3.3): add the version-5 body offsets with a KAT.
 3. **Replicas and short-lived CVMs**: a certificate whose CVM was never archived is
    `no_record`. That is correct but needs an operational answer (archive on deploy).
 4. **Current revocation offline**: whether an offline verifier should be able to load
    a recent CRL capture instead of reporting the check as not run.
-5. **When the quote existed** (§7): a timestamp over each record, from a source the
-   archiver does not control (a transparency log entry or an RFC 3161 token), bounding
-   the quote's time from above. With it, a capture would be evaluated at
-   `max(timestamp, issued)` and a record without one would be incomplete. The
-   timestamp vouches only for existence, not for content, so it need not come from
-   the archiver. The registry's approval time (§8) has the same question: approval
-   should hold when the quote was made, not at the leaf's `notBefore`.

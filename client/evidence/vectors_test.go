@@ -22,6 +22,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/provenance"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
 
@@ -45,8 +46,11 @@ type gatewayVector struct {
 			RTMR2 string `json:"rtmr2"`
 		} `json:"os_images"`
 	} `json:"approval"`
-	Online bool `json:"online"`
-	Expect struct {
+	// SigstoreTrustedRoot is the trust root the records' timestamps verify against,
+	// pinned so the vector does not depend on what Sigstore serves today.
+	SigstoreTrustedRoot string `json:"sigstore_trusted_root"`
+	Online              bool   `json:"online"`
+	Expect              struct {
 		Status  string `json:"status"`
 		Records []struct {
 			Outcome         string            `json:"outcome"`
@@ -56,6 +60,7 @@ type gatewayVector struct {
 			Release         string            `json:"release"`
 			OSImage         string            `json:"os_image"`
 			DCAPTime        string            `json:"dcap_time"`
+			Timestamp       string            `json:"timestamp"`
 		} `json:"records"`
 	} `json:"expect"`
 }
@@ -89,13 +94,13 @@ func content(t *testing.T, v string) []byte {
 	return b
 }
 
-func archiveVerifier() func(raw, capture []byte, notBefore time.Time) (time.Time, bool, error) {
-	return func(raw, capture []byte, notBefore time.Time) (time.Time, bool, error) {
+func archiveVerifier() func(raw, capture []byte, floor time.Time) (time.Time, bool, error) {
+	return func(raw, capture []byte, floor time.Time) (time.Time, bool, error) {
 		c, err := dcap.ParseCapture(capture)
 		if err != nil {
 			return time.Time{}, true, err
 		}
-		tm, err := dcap.VerifyArchived(raw, c, notBefore)
+		tm, err := dcap.VerifyArchived(raw, c, floor)
 		return tm, errors.Is(err, dcap.ErrCannotVerify), err
 	}
 }
@@ -128,6 +133,17 @@ func TestGatewayEvidenceVectors(t *testing.T) {
 				fsys[path.Join("app-compose", h+".json")] = &fstest.MapFile{Data: content(t, val)}
 			}
 			cfg := evidence.ArchiveConfig{VerifyQuote: archiveVerifier()}
+			if v.SigstoreTrustedRoot == "" {
+				t.Fatal("the vector pins no Sigstore trust root")
+			}
+			pv, err := provenance.NewWithTrustedRoot(content(t, v.SigstoreTrustedRoot))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.VerifyTimestamp = func(digest [32]byte, bundle []byte) (time.Time, string, error) {
+				ts, err := pv.VerifyTimestamp(digest, bundle)
+				return ts.Time, ts.Signer, err
+			}
 			for _, r := range v.Approval.Releases {
 				cfg.Releases = append(cfg.Releases, evidence.ExpectedCompose{Label: r.Tag, Content: content(t, r.Compose)})
 			}
@@ -186,6 +202,9 @@ func TestGatewayEvidenceVectors(t *testing.T) {
 				check("os_image", got.OSImage, want.OSImage)
 				if want.DCAPTime != "" {
 					check("dcap_time", got.DCAPTime.Format(time.RFC3339), want.DCAPTime)
+				}
+				if want.Timestamp != "" {
+					check("timestamp", got.Timestamp.Format(time.RFC3339), want.Timestamp)
 				}
 				if want.MRConfigVersion != 0 && got.MRConfigVersion != want.MRConfigVersion {
 					t.Errorf("record %d: mr_config_version %d, want %d", i, got.MRConfigVersion, want.MRConfigVersion)

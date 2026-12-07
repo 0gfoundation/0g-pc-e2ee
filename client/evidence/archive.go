@@ -70,10 +70,17 @@ type CurrentQuoteCheck struct {
 // ArchiveConfig is what VerifyArchivedCert needs beyond the records.
 type ArchiveConfig struct {
 	// VerifyQuote DCAP-verifies raw using one collateral capture (the capture file's
-	// bytes) at the evaluation time §7 defines for a certificate valid from notBefore,
-	// and returns that time. incomplete reports a check that could not run (a capture
+	// bytes) at the evaluation time §7 defines, max(floor, the capture's issue date),
+	// where floor is the latest of the leaf's notBefore and the quote's timestamp, and
+	// returns that time. incomplete reports a check that could not run (a capture
 	// lacking an item, an unsupported quote version); otherwise a non-nil err fails V3.
-	VerifyQuote func(raw, capture []byte, notBefore time.Time) (t time.Time, incomplete bool, err error)
+	VerifyQuote func(raw, capture []byte, floor time.Time) (t time.Time, incomplete bool, err error)
+	// VerifyTimestamp verifies one timestamp file (§5.4) as a Sigstore bundle over the
+	// artifact whose SHA-256 is digest, and returns the instant it shows the artifact
+	// existed by, and who obtained it (for the report). An error makes the file not
+	// count; it never fails the record, since anyone can add one. Nil: no timestamp is
+	// checked, which leaves V3 at best incomplete.
+	VerifyTimestamp func(digest [32]byte, bundle []byte) (t time.Time, signer string, err error)
 	// CurrentQuote, when set, checks raw against current collateral (§6.2 V3, §7). Nil
 	// is an offline run: the check is reported as not run.
 	CurrentQuote func(raw []byte) CurrentQuoteCheck
@@ -97,6 +104,9 @@ type RecordResult struct {
 	NotBefore       time.Time
 	DCAPTime        time.Time // §7 evaluation time of the capture that passed
 	Capture         string    // the capture file that passed V3
+	Timestamp       time.Time // the earliest verified timestamp over quote.json (§5.4)
+	TimestampFile   string    // the file it came from
+	TimestampSigner string    // who obtained it
 	Current         *CurrentQuoteCheck
 	MRConfigVersion int
 	ComposeHash     string
@@ -258,7 +268,7 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 	if leaf == nil {
 		set(2, incompletef("no certificate to take the evaluation time from"))
 	} else {
-		set(2, checkQuote(fsys, dir, raw, leaf.NotBefore, cfg, &r))
+		set(2, checkQuote(fsys, dir, raw, quoteJSON, leaf.NotBefore, cfg, &r))
 	}
 
 	// Everything below reads the quote body. If V3 did not pass these are computed for
@@ -349,7 +359,7 @@ func checkBundleFiles(manifest []byte, read func(string) ([]byte, error), domain
 
 // checkQuote is V3: some collateral capture in the record verifies the quote at its
 // §7 time, and, when online, Intel has not revoked its PCK certificate since.
-func checkQuote(fsys fs.FS, dir string, raw []byte, notBefore time.Time, cfg ArchiveConfig, r *RecordResult) StepResult {
+func checkQuote(fsys fs.FS, dir string, raw, quoteJSON []byte, notBefore time.Time, cfg ArchiveConfig, r *RecordResult) StepResult {
 	if cfg.CurrentQuote != nil {
 		cur := cfg.CurrentQuote(raw)
 		r.Current = &cur
@@ -357,14 +367,15 @@ func checkQuote(fsys fs.FS, dir string, raw []byte, notBefore time.Time, cfg Arc
 			return failf("revoked: %v", cur.Err)
 		}
 	}
-	caps, _ := fs.ReadDir(fsys, path.Join(dir, "collateral"))
-	var names []string
-	for _, c := range caps {
-		if !c.IsDir() && strings.HasSuffix(c.Name(), ".json") && !strings.HasPrefix(c.Name(), ".") {
-			names = append(names, c.Name())
-		}
+	// When the quote existed by (§7). Without it the capture is evaluated as of the
+	// leaf, which can fail the quote but cannot pass it.
+	ts, tsNote := quoteTimestamp(fsys, dir, quoteJSON, cfg, r)
+	floor := notBefore
+	if ts.After(floor) {
+		floor = ts
 	}
-	sort.Strings(names)
+
+	names := listJSON(fsys, path.Join(dir, "collateral"))
 	if len(names) == 0 {
 		return incompletef("the record has no collateral capture")
 	}
@@ -375,11 +386,16 @@ func checkQuote(fsys fs.FS, dir string, raw []byte, notBefore time.Time, cfg Arc
 			incompletes = append(incompletes, fmt.Sprintf("%s: %v", n, err))
 			continue
 		}
-		t, incomplete, err := cfg.VerifyQuote(raw, b, notBefore)
+		t, incomplete, err := cfg.VerifyQuote(raw, b, floor)
 		switch {
 		case err == nil:
 			r.DCAPTime, r.Capture = t.UTC(), n
-			return pass("DCAP verified with collateral/%s at %s", n, t.UTC().Format(time.RFC3339))
+			if ts.IsZero() {
+				return incompletef("DCAP verifies with collateral/%s at %s, but %s, so the capture may be older than the quote (§7)",
+					n, t.UTC().Format(time.RFC3339), tsNote)
+			}
+			return pass("DCAP verified with collateral/%s at %s; quote timestamped by %s (%s)",
+				n, t.UTC().Format(time.RFC3339), ts.Format(time.RFC3339), r.TimestampFile)
 		case incomplete:
 			incompletes = append(incompletes, fmt.Sprintf("%s: %v", n, err))
 		default:
@@ -390,6 +406,65 @@ func checkQuote(fsys fs.FS, dir string, raw []byte, notBefore time.Time, cfg Arc
 		return failf("%s", strings.Join(append(fails, incompletes...), "; "))
 	}
 	return incompletef("%s", strings.Join(incompletes, "; "))
+}
+
+// quoteTimestamp is the earliest verified timestamp over quote.json among the record's
+// timestamp files (§5.4), or zero with a note saying why there is none. A file that
+// does not verify is passed over: anyone can add one.
+func quoteTimestamp(fsys fs.FS, dir string, quoteJSON []byte, cfg ArchiveConfig, r *RecordResult) (time.Time, string) {
+	if cfg.VerifyTimestamp == nil {
+		return time.Time{}, "timestamps were not checked"
+	}
+	names := listJSON(fsys, path.Join(dir, timestampDir))
+	if len(names) == 0 {
+		return time.Time{}, "the record has no timestamp"
+	}
+	digest := sha256.Sum256(quoteJSON)
+	var why []string
+	for _, n := range names {
+		if !strings.HasSuffix(n, timestampSuffix) {
+			continue
+		}
+		b, err := fs.ReadFile(fsys, path.Join(dir, timestampDir, n))
+		if err != nil {
+			why = append(why, fmt.Sprintf("%s: %v", n, err))
+			continue
+		}
+		t, signer, err := cfg.VerifyTimestamp(digest, b)
+		if err != nil {
+			why = append(why, fmt.Sprintf("%s: %v", n, firstLine(err)))
+			continue
+		}
+		if r.Timestamp.IsZero() || t.Before(r.Timestamp) {
+			r.Timestamp, r.TimestampFile, r.TimestampSigner = t.UTC(), n, signer
+		}
+	}
+	if r.Timestamp.IsZero() {
+		if len(why) == 0 {
+			return time.Time{}, "the record has no timestamp"
+		}
+		return time.Time{}, "no timestamp verifies (" + strings.Join(why, "; ") + ")"
+	}
+	return r.Timestamp, ""
+}
+
+// Timestamp files: timestamps/<name>.sigstore.json in a record (§5.4).
+const (
+	timestampDir    = "timestamps"
+	timestampSuffix = ".sigstore.json"
+)
+
+// listJSON lists the .json files directly in dir, sorted; none when dir is absent.
+func listJSON(fsys fs.FS, dir string) []string {
+	ents, _ := fs.ReadDir(fsys, dir)
+	var names []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasPrefix(e.Name(), ".") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // checkCodeIdentityArchived is V6: recover the compose hash, then require it approved
