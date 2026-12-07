@@ -10,7 +10,8 @@
         "bundle/cert-router-api-staging.0g.ai.pem": "sha256:2ba497ef3087577d167e2ee37d9757248b0aa73d020de900ba49374270959250",
         "bundle/quote.json": "sha256:50521dc22d616d4ed7f49a7b0fd9e28ab7fcce7cf80bb5e2310df514ce2883a5",
         "bundle/sha256sum.txt": "sha256:1a87d04f07cb4f76e4bb118686e6918bde65db815403c0a2fbc6618a244f511e",
-        "collateral/20261207T072019Z.json": "sha256:310b864b6d933e895a737f35d4f75fc14858116a7a7f253e225541bd231432cc"
+        "collateral/20261207T072019Z.json": "sha256:310b864b6d933e895a737f35d4f75fc14858116a7a7f253e225541bd231432cc",
+        "timestamps/20261207T133919Z.sigstore.json": "sha256:b0361572537dd7269ad6f6b294c4a46d975cb92ff19e60715ecfbbd21120d705"
       },
       "dir": {
         "cert_sha256": "e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
@@ -43,6 +44,7 @@
       }
     ]
   },
+  "sigstore_trusted_root": "sha256:6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66",
   "online": false,
   "expect": {
     "status": "attestation_failed",

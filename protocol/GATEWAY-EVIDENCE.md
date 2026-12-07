@@ -566,6 +566,8 @@ Negative vectors MUST be derived from real bundles by the stated mutation, so th
 every step before the targeted one passes and the vector isolates one failure.
 Steps after it may fail as a consequence, and the vector says so: a manifest
 mutation (V2) also breaks the binding (V4), because the quote binds the original.
+A step before it can be affected the same way: an event-log mutation (V5) edits
+`quote.json`, which the record's timestamp covers, so V3 is incomplete.
 
 Three of the cases above cannot be derived from a real bundle by one mutation, and
 the current set omits them until a real source exists:
