@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,10 @@ type ghFixture struct {
 	releases []ghRelease // served by /repos/…; set with setReleases after construction
 	assets   map[string]string
 	token    string // the Authorization header last seen
+	// listCalls counts requests for a page of the release list.
+	listCalls int
+	// failPage, when set, is a list page answered with a 502.
+	failPage int
 }
 
 // newGHFixture starts a stand-in GitHub releases API. The release list is set
@@ -28,7 +34,22 @@ func newGHFixture(t *testing.T, assets map[string]string) *ghFixture {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
 		f.token = r.Header.Get("Authorization")
-		_ = json.NewEncoder(w).Encode(f.releases)
+		f.listCalls++
+		// Serve the list in pages, as the API does.
+		per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if per <= 0 {
+			per = 30
+		}
+		if page <= 0 {
+			page = 1
+		}
+		if page == f.failPage {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		lo, hi := min((page-1)*per, len(f.releases)), min(page*per, len(f.releases))
+		_ = json.NewEncoder(w).Encode(append([]ghRelease{}, f.releases[lo:hi]...))
 	})
 	mux.HandleFunc("/assets/", func(w http.ResponseWriter, r *http.Request) {
 		body, ok := f.assets[strings.TrimPrefix(r.URL.Path, "/assets/")]
@@ -268,5 +289,58 @@ func TestConfigDefaults(t *testing.T) {
 	var c Config
 	if c.repo() != DefaultRepo || c.asset() != DefaultAsset || c.apiBase() != DefaultAPIBase {
 		t.Errorf("defaults = %q %q %q", c.repo(), c.asset(), c.apiBase())
+	}
+}
+
+// FetchAllComposeAssets reads past the first page: an old release is as valid a match
+// as a new one (GATEWAY-EVIDENCE.md §8), so a long release list must not be cut short.
+func TestFetchAllComposeAssets_ReadsEveryPage(t *testing.T) {
+	const n = 2*listPageSize + 5
+	assets := map[string]string{}
+	for i := range n {
+		assets[fmt.Sprintf("r%03d", i)] = fmt.Sprintf("compose %d", i)
+	}
+	f := newGHFixture(t, assets)
+	var rs []ghRelease
+	for i := range n {
+		rs = append(rs, f.release(fmt.Sprintf("r%03d", i), DefaultAsset, false, false))
+	}
+	f.setReleases(rs...)
+
+	got, err := FetchAllComposeAssets(context.Background(), f.config(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != n {
+		t.Fatalf("%d releases, want %d", len(got), n)
+	}
+	if got[0].Tag != "r000" || got[n-1].Tag != fmt.Sprintf("r%03d", n-1) {
+		t.Fatalf("order: first %s, last %s", got[0].Tag, got[n-1].Tag)
+	}
+	if f.listCalls != 3 {
+		t.Fatalf("%d list requests, want 3", f.listCalls)
+	}
+
+	// FetchComposeAssets still stops once it has count, without reading further pages.
+	f.listCalls = 0
+	got, err = FetchComposeAssets(context.Background(), f.config(), 3, nil)
+	if err != nil || len(got) != 3 || f.listCalls != 1 {
+		t.Fatalf("count 3: %d releases, %d list requests, %v", len(got), f.listCalls, err)
+	}
+}
+
+// A later page that cannot be read fails the whole lookup: a partial list would turn a
+// genuine old release into a mismatch.
+func TestFetchAllComposeAssets_PageErrorFails(t *testing.T) {
+	f := newGHFixture(t, map[string]string{})
+	var rs []ghRelease
+	for i := range listPageSize {
+		rs = append(rs, f.release(fmt.Sprintf("r%03d", i), "", false, false))
+	}
+	f.setReleases(rs...)
+	f.failPage = 2 // the first page is full, so the lookup must ask for the second
+	_, err := FetchAllComposeAssets(context.Background(), f.config(), nil)
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("lookup with an unreadable second page: %v, want the 502", err)
 	}
 }

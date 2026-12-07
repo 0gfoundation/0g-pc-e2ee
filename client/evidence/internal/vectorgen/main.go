@@ -320,7 +320,7 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	assets, err := release.FetchComposeAssets(ctx, release.Config{HTTP: release.NewHTTPClient(time.Minute)}, 50, os.Stderr)
+	assets, err := release.FetchAllComposeAssets(ctx, release.Config{HTTP: release.NewHTTPClient(time.Minute)}, os.Stderr)
 	must(err)
 	releaseByTag := map[string][]byte{}
 	for _, a := range assets {

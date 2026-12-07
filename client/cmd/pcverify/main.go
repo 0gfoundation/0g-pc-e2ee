@@ -173,7 +173,7 @@
 // flags and exit codes are in cert.go.
 //
 //	pcverify cert -domain router-api.0g.ai -archive <records checkout> (<cert_sha256> | <cert.pem> | -all)
-//	              [-online] [-pccs-url https://...] [-releases N] [-os-image-allowlist file]
+//	              [-online] [-pccs-url https://...] [-os-image-allowlist file]
 //
 // # Shared
 //
