@@ -49,6 +49,10 @@ The **direct path** (no router) is the degenerate case: the client already knows
 the provider, so discovery collapses to a single quote fetch. Everything else is
 identical. Sealing is required on the router path and optional on the direct path.
 
+The gateway's own attestation — the evidence bundle binding its TLS certificate to a
+TDX quote, and verifying a certificate against archived bundles — is specified
+separately in [`GATEWAY-EVIDENCE.md`](GATEWAY-EVIDENCE.md).
+
 ## 2. Terminology
 
 - **Enclave** — the attested TEE (Intel TDX / Phala CVM) the provider runs in.

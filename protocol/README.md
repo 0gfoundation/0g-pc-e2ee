@@ -58,6 +58,7 @@ unchanged — *everyone on `protocol` vX, no drift*.
 
 ```
 SPEC.md          # normative wire + envelope + proof spec — source of truth for ALL languages
+GATEWAY-EVIDENCE.md  # normative gateway evidence bundle, archive record, certificate verification
 wire/            # envelope encode/decode (route manifest + sealed body)
 crypto/          # HPKE sealing, EIP-191 response-signature verify, key helpers
 attest/          # quote parsing, measurement / report_data extraction, on-chain signer binding

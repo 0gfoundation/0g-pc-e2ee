@@ -1,0 +1,438 @@
+# 0G Private Computer — Gateway Evidence Spec
+
+Normative definition of the **gateway evidence bundle**, of the **archive record**
+that preserves one after the CVM that produced it is gone, and of **certificate
+verification** over such a record: given a certificate for the gateway domain
+(typically taken from Certificate Transparency), decide whether an attested gateway
+CVM running approved code obtained it. Keywords MUST / SHOULD / MAY per RFC 2119.
+
+> Status: draft. It covers the `dstack` platform (Intel TDX, dstack-ingress) only.
+> Open questions are collected in §11; anything listed there is not yet normative.
+
+This document is separate from [`SPEC.md`](SPEC.md) on purpose. `SPEC.md` is the
+wire protocol between a client and a **provider** enclave, and its `report_data`
+layout (§4.2 there) carries keys. The gateway's cert-binding quote is a different
+producer with a different layout (§3.4 here), and the two MUST NOT be parsed with
+each other's rules.
+
+Relation to the live check: [`docs/verifying-the-gateway.md`](../docs/verifying-the-gateway.md)
+describes `pcverify -gateway`, which checks a bundle fetched over a live TLS
+connection. That check is this spec's verification (§6) plus two steps that need a
+live connection: the served certificate equals the bundle's (its step 4) and
+chains to a public root for the domain (its step 5). Certificate verification
+replaces both with one input: the certificate under test is named by its hash, and
+the record must contain exactly that certificate.
+
+## 1. Roles and trust
+
+| Role | Does | Trusted for |
+|------|------|-------------|
+| **Gateway CVM** | obtains the domain's certificate inside the TEE and publishes a bundle binding it to a TDX quote (§3), plus its `app-compose.json` (§4) | nothing; everything it says is checked |
+| **Archiver** | fetches bundles from every CVM serving the domain and stores them, with collateral, as records (§5) | **nothing** — availability only. Every claim in a record is recomputed by the verifier from bytes. An archiver can withhold or add records; it cannot make a record pass |
+| **Verifier** | runs §6 over the records for one certificate | — |
+
+The verifier's roots of trust are: Intel's SGX root CA (the DCAP chain), the
+**approval source** (§8: which compose hashes and OS images count as approved), and
+the correctness of the published dstack OS images listed there. Nothing else —
+not the archive, the platform, DNS, the CA that issued the certificate, nor the
+CT log that reported it — is trusted for the verdict.
+
+## 2. Terminology
+
+- **domain** — the gateway's DNS name, lowercase ASCII (A-label form), no trailing dot.
+- **bundle** — the files of §3, byte for byte as the CVM serves them.
+- **record** — one bundle plus companions as stored by an archiver (§5).
+- **leaf** — the first certificate in the bundle's certificate file.
+- **`cert_sha256`** — SHA-256 of the leaf's DER encoding, lowercase hex. This is the
+  value CT tools report as the certificate's SHA-256.
+- **`spki_sha256`** — SHA-256 of the leaf's DER `SubjectPublicKeyInfo`, lowercase hex.
+- **`quote_sha256`** — SHA-256 of the bytes of `quote.json` as served, lowercase hex.
+- **compose hash** — SHA-256 of the bytes of the CVM's `app-compose.json`.
+- **quote body fields** — `MRTD`, `MRCONFIGID`, `RTMR0..3`, `REPORTDATA` of the TD
+  report inside the quote, read at the offsets `protocol/attest` pins with its KAT.
+
+## 3. The evidence bundle (platform `dstack`)
+
+### 3.1 Files
+
+A gateway CVM MUST serve these files at `https://<host>/evidences/<name>`:
+
+| Name | Content | In manifest |
+|------|---------|-------------|
+| `sha256sum.txt` | the manifest (§3.2) | — |
+| `quote.json` | the cert-binding quote (§3.3) | MUST NOT (it is generated from the manifest's digest) |
+| `cert-<domain>.pem` | the certificate chain the CVM obtained, leaf first | MUST |
+| `acme-account.json` | the ACME account the certificate was issued under (no private key) | MUST |
+
+The manifest MAY list further files; each listed file is part of the bundle and
+MUST be present and match.
+
+### 3.2 Manifest
+
+`sha256sum.txt` is the output of coreutils `sha256sum`. A verifier MUST parse it as
+follows and reject the bundle on any deviation:
+
+- Lines are separated by LF; one trailing CR per line is removed. Lines that are
+  empty or whitespace-only are skipped.
+- A line starting with `\` (GNU's marker for an escaped name) is rejected.
+- Each other line is `<digest><SP><mode><name>`: `<digest>` is 64 hex digits
+  (either case), `<mode>` is SP (text) or `*` (binary).
+- `<name>` MUST be a plain basename: non-empty, no `/` or `\`, not `.` or `..`, not
+  starting with `-`. Names become URL path segments and archive file names, and the
+  bundle is untrusted input until the binding (§6 step V5) holds.
+- Duplicate names are rejected. A manifest with no entries is rejected.
+- `cert-<domain>.pem` and `acme-account.json` MUST be listed; `quote.json` MUST NOT be.
+
+### 3.3 `quote.json`
+
+A JSON object in the dstack `GetQuote` reply shape. Members:
+
+| Member | Type | Meaning |
+|--------|------|---------|
+| `quote` | string, hex | the raw TDX quote. This version of the spec defines **version 4** quotes; a verifier MUST treat any other version as unsupported (§6.2 `incomplete`), not parse it at version-4 offsets |
+| `event_log` | string holding a JSON array, or the array itself | the CVM's event log; each entry has `imr` (int), `event_type` (uint32), `event` (string), `event_payload` (hex string); `digest` is ignored |
+| `report_data` | string, hex | informational; the verifier reads `REPORTDATA` from the quote, never from here |
+| `vm_config` | string holding JSON | informational (image name, VM shape); never evidence |
+
+Unknown members are ignored.
+
+### 3.4 `report_data` layout
+
+```
+REPORTDATA = SHA-256(bytes of sha256sum.txt) ‖ 0x00 × 32
+```
+
+dstack-ingress produces this by padding the hex digest with ASCII `0` to 128
+characters. A non-zero tail is a different convention, not a partial match, and
+MUST be rejected.
+
+### 3.5 Certificate file
+
+`cert-<domain>.pem` is one or more PEM `CERTIFICATE` blocks; the first is the leaf.
+The leaf's `subjectAltName` MUST contain `domain` as an exact DNS name (a wildcard
+does not satisfy it).
+
+## 4. `app-compose.json`
+
+The compose hash in the quote (§6 step V6) names a manifest but does not contain it.
+To compare it with a release, the verifier needs the manifest itself.
+
+A gateway CVM serves it at `https://<host>/v1/gateway/app-compose`. It is **not** in
+the evidence manifest and needs no other authentication: it is accepted exactly when
+`SHA-256(bytes) == compose hash`, so it may come from anywhere. The member read is
+`docker_compose_file` (string, the docker-compose text embedded verbatim).
+
+## 5. Archive record
+
+### 5.1 Layout
+
+```
+evidence/dstack/<domain>/<cert_sha256>/<quote_sha256>/
+    bundle/<name>              every bundle file, byte for byte as served
+    app-compose.json           §4, byte for byte; MAY be absent
+    collateral/<capture>.json  one or more collateral captures (§5.2); MAY be absent
+    meta.json                  informational only
+```
+
+- A record directory is written once. Files are never replaced; a later run MAY add
+  a missing `app-compose.json` or a new collateral capture.
+- One certificate MAY have several records (several quotes). An archiver MUST NOT
+  let an existing record for a certificate prevent storing another: a certificate is
+  public, so anyone can make a bundle for it, and first-come-wins would let a forged
+  bundle shut out the genuine one.
+- `meta.json` (first-seen time, source URL, a summary) is never input to §6.
+- An archiver SHOULD fetch only from per-CVM platform addresses
+  (`https://<app_id>-443s.<cluster>/…`), never from `https://<domain>/…`: the party
+  §6 is meant to catch — a holder of a mis-issued certificate — may also be able to
+  steer connections to the domain.
+
+The `0g-pc-records` repository uses this layout on its `evidence` branch; the
+`0g-pc-trust` monitor is the reference archiver.
+
+### 5.2 Collateral capture
+
+DCAP verification needs collateral (TCB Info, QE Identity, CRLs) as Intel published
+it. Intel PCS serves only the current version, so the archiver MUST capture it in the
+same run that first stores a record. A record that has no capture (archived before
+this rule, or the capture failed) SHOULD get one on the next run; it is evaluated as
+of that capture's own date (§7), so a late capture can only cause a false negative.
+
+A capture is a JSON object:
+
+```json
+{
+  "captured_at": "2026-12-07T05:56:53Z",
+  "responses": [
+    {
+      "url": "https://api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=…",
+      "source": "https://pccs.phala.network/tdx/certification/v4/tcb?fmspc=…",
+      "status": 200,
+      "headers": {"TCB-Info-Issuer-Chain": "…"},
+      "body_base64": "…"
+    }
+  ]
+}
+```
+
+- `url` is the Intel PCS URL go-tdx-guest's collateral getter requests for this
+  quote (TCB Info for the quote's FMSPC, QE Identity, the PCK CRL for the PCK CA
+  named in the quote's chain, and the SGX root CA CRL). `source` is where it was
+  actually fetched (a PCCS mirror is fine: the content is Intel-signed either way).
+- `headers` keeps every response header whose name ends in `-Issuer-Chain`; other
+  headers are dropped.
+- `captured_at` is informational. Nothing in a capture is trusted because of who
+  captured it or when they say they did: every item is signed by Intel, and §7 takes
+  its time from the signed `issueDate`s.
+
+A verifier replays a capture by serving `responses` by `url` to its collateral
+getter; a request for a URL the capture lacks is a missing-collateral condition.
+
+## 6. Verification
+
+### 6.1 Input
+
+- `domain`, and the certificate under test as `cert_sha256` (with its DER, when
+  available, so the result can be cross-checked).
+- The records under `evidence/dstack/<domain>/<cert_sha256>/` (all of them).
+- The approval source (§8).
+- Optionally, network access, for the current-revocation check in step V3.
+
+### 6.2 Steps, per record
+
+Each step yields **pass**, **fail** (a contradiction: the record is not what it
+claims), or **incomplete** (the step could not run: something needed is missing or
+unsupported). Steps run in order; a record's outcome is **pass** if every step
+passed, **fail** if any step failed, otherwise **incomplete**. A verifier SHOULD run
+every step it can after an incomplete one and report all results. V2, V3, V4, V6 and
+V7 are checks 1, 2, 3, 6 and 7 of the live check.
+
+**V1. Names.** `cert_sha256` recomputed from the leaf in
+`bundle/cert-<domain>.pem` equals the directory name and the input; `quote_sha256`
+recomputed from `bundle/quote.json` equals its directory name. Mismatch: fail.
+
+**V2. Bundle integrity.** Parse the manifest (§3.2). Every listed file is in
+`bundle/` and its SHA-256 equals the listed digest. Mismatch or parse error: fail.
+The leaf names `domain` (§3.5): otherwise fail.
+
+**V3. Quote authenticity.** Decode `quote` (§3.3). Version ≠ 4: incomplete. DCAP-verify
+it with go-tdx-guest semantics — signature chain to the Intel SGX root, QE identity,
+and TCB status, which MUST be `UpToDate` for both the platform and the QE — using a
+collateral capture from the record, at the evaluation time §7 defines for it. If the
+record has several captures, the step passes if any one passes. No capture, or a
+capture missing an item: incomplete. Verification error: fail.
+
+When online, the verifier MUST also check the quote's PCK certificate against the
+current PCK CRL and root CA CRL; revoked now: fail (a revocation is evidence of key
+compromise, whose start is unknown, so it applies to quotes made before it). Offline,
+it reports this check as not run and the step's outcome is unaffected.
+
+Everything below reads quote body fields only after V3 passed. If V3 did not pass,
+V4–V7 are still computed for the report but cannot make the record pass.
+
+**V4. Binding.** `REPORTDATA == SHA-256(bundle/sha256sum.txt) ‖ 0x00 × 32` (§3.4).
+Otherwise fail. With V2 and V3 this is the CVM saying, under Intel's signature, that
+it obtained this certificate.
+
+**V5. Event log.** Replay the `imr == 3` entries of `event_log`, in order, from 48
+zero bytes:
+
+```
+digest_i = SHA-384(le32(event_type) ‖ ":" ‖ event ‖ ":" ‖ hex_decode(event_payload))
+RTMR3    = SHA-384(RTMR3 ‖ digest_i)
+```
+
+The result MUST equal the quote's `RTMR3`, otherwise fail. No `event_log`:
+incomplete. Required only when V6 needs the log (a version-3 `MRCONFIGID`);
+otherwise the step is reported as `skipped`, which counts as a pass.
+
+**V6. Code identity.** Recover the compose hash from `MRCONFIGID`:
+
+- **Version 1** (`MRCONFIGID[0] == 0x01`): bytes 1..32 are the compose hash; bytes
+  33..47 MUST be zero and the hash MUST NOT be all zero, otherwise incomplete.
+- **Version 3** (`MRCONFIGID[0] == 0x03`): the register is
+  `0x03 ‖ SHA-256("dstack-mr-config-v3:" ‖ 0x00 ‖ JCS(document)) ‖ 0x00 × 15`, where
+  the document was written by the host at launch and is not in the bundle. Rebuild it
+  from the replayed log (V5): take the entries before the first `system-ready` event;
+  `app-id`, `compose-hash`, `gpu-policy-hash`, `instance-id`, `key-provider` MUST
+  each appear at most once, and `compose-hash` and `key-provider` MUST appear
+  (otherwise incomplete); `init-script-hash` may repeat. The `key-provider` payload
+  is JSON `{"name": …, "id": …}`; every other payload is raw bytes.
+  Candidate documents always contain `version: 3`, `compose_hash`, `key_provider`
+  (the event's `name`, mapped `local-sgx → local`; `none`, `kms`, `tpm` unchanged;
+  any other name: incomplete), and `instance_id` when the logged one is non-empty;
+  each of `app_id`, `gpu_policy_hash`, `key_provider_id` (the event's `id`, a hex
+  string, used as logged, when non-empty) and `init_script_hashes` (the list, in log order, possibly empty) is
+  either omitted or equal to the logged value. Byte values are lowercase hex.
+  Serialize each candidate with RFC 8785 (JCS). The compose hash
+  is the logged `compose-hash` if some candidate reproduces `MRCONFIGID`; if none
+  does (at most 16 tried): incomplete — a host may have declared a field this rule
+  does not know, which is not evidence against the CVM.
+- **Any other version**: incomplete.
+
+Then the compose hash MUST be approved (§8). Not approved: fail. Approval cannot be
+decided (e.g. the stand-in needs `app-compose.json` and the record has none):
+incomplete.
+
+**V7. OS image.** The triple (`MRTD`, `RTMR1`, `RTMR2`) MUST be an approved OS image
+(§8). Not approved: fail. `RTMR0` (VM shape) and `RTMR3` (per-instance) are not
+compared; RTMR0 SHOULD be reported. Why V7 is needed at all: the host writes
+`MRCONFIGID`, and what makes it truthful is the guest OS refusing to boot when the
+delivered `app-compose.json` does not hash to it — so the OS doing that check must
+be one that does it.
+
+### 6.3 Result per certificate
+
+| Status | Condition |
+|--------|-----------|
+| `attested` | at least one record passes |
+| `attestation_incomplete` | records exist, none passes, at least one is incomplete |
+| `attestation_failed` | records exist and every one fails |
+| `no_record` | no record for the certificate |
+
+Only `attested` is a positive result. A failing record next to a passing one does not
+change `attested` — anyone can write a record (§5.1) — but a verifier MUST report it.
+For the CT monitor, `attested` replaces today's `bundle_unverified`; the other three
+fail the run, as `unexplained` does today, unless the certificate is in the
+hand-maintained known list.
+
+## 7. Time
+
+Certificate verification usually runs long after the quote was made, so "is the
+collateral valid" needs a defined instant. The quote does not carry one.
+
+For a collateral capture, let `issued` be the latest `issueDate` among its TCB Info
+and QE Identity, and `not_before` the leaf's `notBefore`. The evaluation time is
+
+```
+t = max(not_before, issued)
+```
+
+and every item of the capture — PCK certificate chain, TCB Info, QE Identity, PCK CRL,
+root CA CRL — MUST be valid at `t` (`issueDate`/`thisUpdate` ≤ t < `nextUpdate`, or
+within `notBefore`/`notAfter` for certificates).
+
+Rationale. Collateral that expired before the certificate was issued is rejected,
+so a capture saved before a TCB recovery cannot be reused for a quote made after the
+recovery's collateral took effect, beyond the staleness Intel's own `nextUpdate`
+already accepts. Collateral issued after the certificate is evaluated as of its own
+issue date, so a capture taken soon after issuance verifies, and one taken after a
+later TCB recovery may fail the TCB check — a false negative that an earlier capture
+in the same record avoids. Taking `t` from Intel-signed dates means neither the
+archiver's clock nor its `captured_at` can move it.
+
+`not_before` is chosen by the CA, and this is the rule's known weakness. A CA that
+backdates it can move `t` back into the validity window of an older capture, and
+so let a platform that has since fallen out of date pass with collateral from before
+its TCB recovery. That takes a CA's cooperation *and* a genuine quote from such a
+platform for the backdated certificate; the current-revocation check does not cover
+it (out of date is not revoked). To keep it visible, an online verifier MUST also
+report the TCB status the quote has under current collateral, alongside the verdict.
+
+## 8. Approval source
+
+The verifier needs two predicates: is a compose hash approved, and is an
+(`MRTD`, `RTMR1`, `RTMR2`) triple an approved OS image.
+
+**Registry (target).** The `0g-pc-trust` registry contract publishes approved gateway
+compose hashes and OS images. A value is approved for a certificate if it was a
+published, non-withdrawn record at the leaf's `notBefore`. A record withdrawn later
+does not undo the approval but MUST be reported. The exact rule (block vs timestamp,
+withdrawal semantics) is defined with the contract (§11).
+
+**Stand-in (until the registry exists).**
+
+- *Compose hash*: the record's `app-compose.json` hashes to the compose hash (§4),
+  and its `docker_compose_file` is byte-equal to the `docker-compose.release.yml`
+  asset of a published release of `0gfoundation/0g-pc-e2ee` (any release, not only
+  recent ones: the certificate may be old). The verifier MUST report which release.
+  No `app-compose.json`, or the release list cannot be read: incomplete.
+- *OS image*: an entry of `client/evidence/osimages.json` at the commit the verifier
+  was built from.
+
+The stand-in has no notion of time and no withdrawal: any release ever published,
+and any listed image, counts.
+
+## 9. Test vectors
+
+Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
+
+```json
+{
+  "name": "mainnet-side-b-2026-12-07",
+  "description": "…",
+  "domain": "router-api.0g.ai",
+  "cert_sha256": "…",
+  "records": [
+    {
+      "files": {"bundle/sha256sum.txt": "<base64>", "bundle/quote.json": "<base64>", "…": "…"},
+      "dir": {"cert_sha256": "…", "quote_sha256": "…"}
+    }
+  ],
+  "approval": {
+    "releases": [{"tag": "release-2026.12.03.1", "docker_compose_release_yml": "<base64>"}],
+    "os_images": [{"name": "dstack-0.6.5", "mrtd": "…", "rtmr1": "…", "rtmr2": "…"}]
+  },
+  "online": false,
+  "expect": {
+    "status": "attested",
+    "records": [{
+      "outcome": "pass",
+      "steps": {"V1": "pass", "V2": "pass", "V3": "pass", "V4": "pass", "V5": "pass", "V6": "pass", "V7": "pass"},
+      "compose_hash": "…",
+      "mr_config_version": 3,
+      "release": "release-2026.12.03.1",
+      "os_image": "dstack-0.6.5",
+      "dcap_time": "…"
+    }]
+  }
+}
+```
+
+Step values are `pass`, `fail`, `incomplete` or `skipped`. `records[].files` maps record-relative paths (§5.1) to base64 contents; `dir` gives the
+directory names the record was stored under, which may deliberately disagree with the
+contents. Vectors are offline (`online: false`): the collateral comes from the record,
+and the current-revocation check is reported as not run.
+
+A release MUST ship at least:
+
+- **positive**: a real version-3 bundle from each of mainnet and staging, with
+  collateral captured at archiving time; a version-1 bundle if one can still be
+  obtained, otherwise a note saying so;
+- **V1**: record filed under another certificate's hash;
+- **V2**: a manifest-listed file altered; a manifest with an escaped or path-bearing
+  name; a leaf that does not name the domain;
+- **V3**: one flipped byte in the quote signature; no collateral; collateral that
+  expired before the leaf's `notBefore` (§7);
+- **V4**: manifest altered after the quote (binding mismatch); non-zero padding;
+- **V5**: an event log edited so it no longer replays;
+- **V6**: a genuine bundle whose compose matches no release; a log whose events admit
+  no candidate document;
+- **V7**: a genuine bundle checked against an OS list without its image;
+- **aggregate**: a certificate with one forged record (fails V3) and one genuine record
+  (`attested`, the forged one reported); a certificate with only a record lacking
+  collateral (`attestation_incomplete`).
+
+Negative vectors MUST be derived from real bundles by the stated mutation, so that
+every step before the targeted one passes and the vector isolates one failure.
+
+## 10. Where each check is enforced
+
+| Invariant | Archiver | Verifier |
+|-----------|----------|----------|
+| bundle internally consistent (V2, V4 without DCAP) | SHOULD refuse to store, to catch damaged fetches early | **MUST** (§6) — the archiver is untrusted |
+| bundle fetched from a per-CVM address, not the domain (§5.1) | **MUST** | cannot check: the record does not prove where it came from, which is why nothing in §6 depends on it |
+| no record replaces another (§5.1) | **MUST** | partly: a missing genuine record shows as `no_record` / `attestation_*`, never as `attested` |
+| collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative (§7) |
+| record names equal recomputed hashes (V1) | by construction | **MUST** |
+| every remaining step (V3–V7) | MAY, for early warning | **MUST** |
+
+## 11. Open questions
+
+1. **Registry semantics** (§8): block number or timestamp; what "approved at
+   `notBefore`" means when a record is published after a CVM booted; whether a later
+   withdrawal changes the status or is only reported.
+2. **Quote version 5** (§3.3): add the version-5 body offsets with a KAT.
+3. **Replicas and short-lived CVMs**: a certificate whose CVM was never archived is
+   `no_record`. That is correct but needs an operational answer (archive on deploy).
+4. **Current revocation offline**: whether an offline verifier should be able to load
+   a recent CRL capture instead of reporting the check as not run.
