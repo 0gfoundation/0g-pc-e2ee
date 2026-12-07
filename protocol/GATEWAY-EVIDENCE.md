@@ -122,25 +122,34 @@ the evidence manifest and needs no other authentication: it is accepted exactly 
 `SHA-256(bytes) == compose hash`, so it may come from anywhere. The member read is
 `docker_compose_file` (string, the docker-compose text embedded verbatim).
 
+An archive files it once per domain, named by its SHA-256 (§5.1), not once per
+record: every certificate a deployment obtains names the same manifest, and a reader
+holding a quote finds it from the compose hash alone.
+
 ## 5. Archive record
 
 ### 5.1 Layout
 
 ```
-evidence/dstack/<domain>/<cert_sha256>/<quote_sha256>/
-    bundle/<name>              every bundle file, byte for byte as served
-    app-compose.json           §4, byte for byte; MAY be absent
-    collateral/<capture>.json  one or more collateral captures (§5.2); MAY be absent
-    meta.json                  informational only
+evidence/dstack/<domain>/
+    <cert_sha256>/<quote_sha256>/          one record
+        bundle/<name>                      every bundle file, byte for byte as served
+        collateral/<capture>.json          one or more collateral captures (§5.2); MAY be absent
+        meta.json                          informational only
+    app-compose/<compose_hash>.json        §4, byte for byte, named by lowercase hex SHA-256
+    index.json                             derived listing (§5.3); informational only
 ```
 
 - A record directory is written once. Files are never replaced; a later run MAY add
-  a missing `app-compose.json` or a new collateral capture.
+  a new collateral capture, or the manifest for a compose hash a record's quote
+  names. A file in `app-compose/` whose SHA-256 is not its name is an archive
+  error; a verifier recomputes the hash anyway (§4).
 - One certificate MAY have several records (several quotes). An archiver MUST NOT
   let an existing record for a certificate prevent storing another: a certificate is
   public, so anyone can make a bundle for it, and first-come-wins would let a forged
   bundle shut out the genuine one.
-- `meta.json` (first-seen time, source URL, a summary) is never input to §6.
+- `meta.json` (first-seen time, source URL, a summary) and `index.json` are never
+  input to §6.
 - An archiver SHOULD fetch only from per-CVM platform addresses
   (`https://<app_id>-443s.<cluster>/…`), never from `https://<domain>/…`: the party
   §6 is meant to catch — a holder of a mis-issued certificate — may also be able to
@@ -188,13 +197,55 @@ A capture is a JSON object:
 A verifier replays a capture by serving `responses` by `url` to its collateral
 getter; a request for a URL the capture lacks is a missing-collateral condition.
 
+### 5.3 Index
+
+Every path in §5.1 follows from content a reader already holds — a certificate gives
+`<cert_sha256>`, a bundle its `<quote_sha256>`, a quote its compose hash — except
+two: which records a certificate has, and the names of a record's captures. A reader
+that can fetch by path but not list directories (a web page against a static host)
+needs those, so the archiver SHOULD keep `evidence/dstack/<domain>/index.json`:
+
+```json
+{
+  "version": 1,
+  "platform": "dstack",
+  "domain": "router-api.0g.ai",
+  "records": [
+    {
+      "cert_sha256": "…",
+      "quote_sha256": "…",
+      "spki_sha256": "…",
+      "not_before": "2026-12-03T02:38:01Z",
+      "not_after": "2027-03-03T02:38:00Z",
+      "first_seen": "2026-12-07T06:05:28.911839494Z",
+      "compose_hash": "…",
+      "collateral": ["20261207T070414Z.json"]
+    }
+  ],
+  "app_compose": ["…"]
+}
+```
+
+- It is derived from the records: rebuilt by the archiver after each run, rewritten
+  only when its bytes change (so it carries no generation time), and not written
+  over an archive that fails the archiver's own checks.
+- `records` are ordered by `not_before`, then `cert_sha256`, then `quote_sha256`;
+  `collateral` by name, which is the capture time (oldest first). `compose_hash` is
+  what the quote claims, read without verifying it, and is omitted when it cannot be
+  read. `app_compose` lists the manifests in `app-compose/`.
+- It is a finding aid, not evidence. A wrong or missing entry can hide a record from
+  a reader that relies on it, so an independent check (the CT cross-check, or a
+  verifier with a clone) lists directories instead. A §6 verifier takes only paths
+  from it.
+
 ## 6. Verification
 
 ### 6.1 Input
 
 - `domain`, and the certificate under test as `cert_sha256` (with its DER, when
   available, so the result can be cross-checked).
-- The records under `evidence/dstack/<domain>/<cert_sha256>/` (all of them).
+- The records under `evidence/dstack/<domain>/<cert_sha256>/` (all of them), and
+  the domain's `app-compose/` manifests.
 - The approval source (§8).
 - Optionally, network access, for the current-revocation check in step V3.
 
@@ -271,8 +322,8 @@ otherwise the step is reported as `skipped`, which counts as a pass.
 - **Any other version**: incomplete.
 
 Then the compose hash MUST be approved (§8). Not approved: fail. Approval cannot be
-decided (e.g. the stand-in needs `app-compose.json` and the record has none):
-incomplete.
+decided (e.g. the stand-in needs the manifest and `app-compose/` has none for this
+compose hash): incomplete.
 
 **V7. OS image.** The triple (`MRTD`, `RTMR1`, `RTMR2`) MUST be an approved OS image
 (§8). Not approved: fail. `RTMR0` (VM shape) and `RTMR3` (per-instance) are not
@@ -342,11 +393,12 @@ withdrawal semantics) is defined with the contract (§11).
 
 **Stand-in (until the registry exists).**
 
-- *Compose hash*: the record's `app-compose.json` hashes to the compose hash (§4),
-  and its `docker_compose_file` is byte-equal to the `docker-compose.release.yml`
-  asset of a published release of `0gfoundation/0g-pc-e2ee` (any release, not only
-  recent ones: the certificate may be old). The verifier MUST report which release.
-  No `app-compose.json`, or the release list cannot be read: incomplete.
+- *Compose hash*: a manifest that hashes to the compose hash (§4), from the domain's
+  `app-compose/<compose_hash>.json` or any other source, has a `docker_compose_file`
+  byte-equal to the `docker-compose.release.yml` asset of a published release of
+  `0gfoundation/0g-pc-e2ee` (any release, not only recent ones: the certificate may
+  be old). The verifier MUST report which release. No such manifest, or the release
+  list cannot be read: incomplete.
 - *OS image*: an entry of `client/evidence/osimages.json` at the commit the verifier
   was built from.
 
@@ -369,6 +421,7 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
       "dir": {"cert_sha256": "…", "quote_sha256": "…"}
     }
   ],
+  "app_compose": {"<compose_hash>": "<base64>"},
   "approval": {
     "releases": [{"tag": "release-2026.12.03.1", "docker_compose_release_yml": "<base64>"}],
     "os_images": [{"name": "dstack-0.6.5", "mrtd": "…", "rtmr1": "…", "rtmr2": "…"}]
@@ -391,7 +444,8 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
 
 Step values are `pass`, `fail`, `incomplete` or `skipped`. `records[].files` maps record-relative paths (§5.1) to base64 contents; `dir` gives the
 directory names the record was stored under, which may deliberately disagree with the
-contents. Vectors are offline (`online: false`): the collateral comes from the record,
+contents. `app_compose` is the domain's `app-compose/` directory, keyed by file name
+without `.json`; a key that is not the content's SHA-256 is a deliberate mutation. Vectors are offline (`online: false`): the collateral comes from the record,
 and the current-revocation check is reported as not run.
 
 A release MUST ship at least:
@@ -425,6 +479,8 @@ every step before the targeted one passes and the vector isolates one failure.
 | no record replaces another (§5.1) | **MUST** | partly: a missing genuine record shows as `no_record` / `attestation_*`, never as `attested` |
 | collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative (§7) |
 | record names equal recomputed hashes (V1) | by construction | **MUST** |
+| `app-compose/` files named by their SHA-256 (§5.1) | by construction | recomputes (§4) |
+| `index.json` lists every record (§5.3) | SHOULD | MUST NOT rely on it for completeness; takes only paths from it |
 | every remaining step (V3–V7) | MAY, for early warning | **MUST** |
 
 ## 11. Open questions
