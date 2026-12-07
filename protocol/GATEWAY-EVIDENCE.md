@@ -195,7 +195,8 @@ A capture is a JSON object:
   up) and its value verbatim (URL-encoded PEM); other headers are dropped.
 - `captured_at` is informational. Nothing in a capture is trusted because of who
   captured it or when they say they did: every item is signed by Intel, and §7 takes
-  its time from the signed `issueDate`s.
+  its time from the signed dates. The same holds the other way: a capture says
+  nothing about when the quote beside it was made, which is the gap §7 describes.
 
 A verifier replays a capture by serving `responses` by `url` to its collateral
 getter; a request for a URL the capture lacks is a missing-collateral condition.
@@ -376,22 +377,42 @@ fixed order, so a capture can hold a CRL whose `thisUpdate` is later than both
 that checks only `nextUpdate`, as go-tdx-guest does, does not notice; the rule must
 hold regardless.) The upper bound is the one that can fail.
 
-Rationale. Collateral that expired before the certificate was issued is rejected,
-so a capture saved before a TCB recovery cannot be reused for a quote made after the
-recovery's collateral took effect, beyond the staleness Intel's own `nextUpdate`
-already accepts. Collateral issued after the certificate is evaluated as of its own
-issue date, so a capture taken soon after issuance verifies, and one taken after a
-later TCB recovery may fail the TCB check — a false negative that an earlier capture
-in the same record avoids. Taking `t` from Intel-signed dates means neither the
-archiver's clock nor its `captured_at` can move it.
+What the rule gives. Collateral issued after the certificate is evaluated as of its
+own issue date, so a capture taken soon after issuance verifies, and one taken after
+a later TCB recovery may fail the TCB check — a false negative that an earlier capture
+in the same record avoids. Collateral that expired before the certificate's
+`notBefore` is rejected. Taking `t` from signed dates means neither the archiver's
+clock nor its `captured_at` can move it.
 
-`not_before` is chosen by the CA, and this is the rule's known weakness. A CA that
-backdates it can move `t` back into the validity window of an older capture, and
-so let a platform that has since fallen out of date pass with collateral from before
-its TCB recovery. That takes a CA's cooperation *and* a genuine quote from such a
-platform for the backdated certificate; the current-revocation check does not cover
-it (out of date is not revoked). To keep it visible, an online verifier MUST also
-report the TCB status the quote has under current collateral, alongside the verdict.
+What it does not give: **a bound on when the quote was made.** The binding (V4) puts
+the quote after the certificate, but nothing puts it before any later instant, and
+the capture need not be contemporary with it. A capture saved before a TCB recovery
+is therefore rejected only for a certificate issued after that capture expired; for
+an older certificate it verifies a quote made at any later time. The attack this
+leaves open needs neither a backdated certificate nor a CA's help:
+
+1. an adversary holds a certificate for the domain, issued at T0 (the misissuance
+   this design exists to catch);
+2. later, a TDX vulnerability is published and Intel performs a TCB recovery
+   without revoking the PCK certificates;
+3. on a platform not yet updated, the adversary produces a quote binding that
+   certificate;
+4. it pairs the quote with a capture from before the recovery — any capture valid
+   at T0 for the same FMSPC, copied from any real record;
+5. the record verifies `attested` offline. An online verifier sees the quote's TCB
+   out of date under current collateral and reports it, but out of date is not
+   revoked, so the verdict stands.
+
+The archive is untrusted (§10), so this is open to anyone who can hand a verifier a
+record, and it can turn a certificate that is `no_record` today into an `attested`
+one later. A CA that backdates `not_before` widens it further, but is not needed.
+
+Closing it needs an instant, independent of the archiver, by which the quote is known
+to have existed — a trusted timestamp over the record — after which the capture must
+still be valid at that instant. This is open (§11). Until it is settled, an online
+verifier MUST report the TCB status the quote has under current collateral alongside
+the verdict, and a reader MUST treat `attested` for a certificate issued before the
+platform's latest TCB recovery as resting on the archive's honesty.
 
 ## 8. Approval source
 
@@ -514,7 +535,7 @@ directory says how the set is generated.
 | bundle internally consistent (V2, V4 without DCAP) | SHOULD refuse to store, to catch damaged fetches early | **MUST** (§6) — the archiver is untrusted |
 | bundle fetched from a per-CVM address, not the domain (§5.1) | **MUST** | cannot check: the record does not prove where it came from, which is why nothing in §6 depends on it |
 | no record replaces another (§5.1) | **MUST** | partly: a missing genuine record shows as `no_record` / `attestation_*`, never as `attested` |
-| collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative (§7) |
+| collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative, but an early one paired with a later quote is not detected (§7) |
 | record names equal recomputed hashes (V1) | by construction | **MUST** |
 | `app-compose/` files named by their SHA-256 (§5.1) | by construction | recomputes (§4) |
 | `index.json` lists every record (§5.3) | SHOULD | MUST NOT rely on it for completeness; takes only paths from it |
@@ -530,3 +551,10 @@ directory says how the set is generated.
    `no_record`. That is correct but needs an operational answer (archive on deploy).
 4. **Current revocation offline**: whether an offline verifier should be able to load
    a recent CRL capture instead of reporting the check as not run.
+5. **When the quote existed** (§7): a timestamp over each record, from a source the
+   archiver does not control (a transparency log entry or an RFC 3161 token), bounding
+   the quote's time from above. With it, a capture would be evaluated at
+   `max(timestamp, issued)` and a record without one would be incomplete. The
+   timestamp vouches only for existence, not for content, so it need not come from
+   the archiver. The registry's approval time (§8) has the same question: approval
+   should hold when the quote was made, not at the leaf's `notBefore`.
