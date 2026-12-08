@@ -109,7 +109,7 @@ func (c *Client) CompleteStream(ctx context.Context, req wire.Request, onFrame f
 				c.metricWalkBudgetBlockedFallback(i, cands.Len())
 				break
 			}
-			c.metricFallback(FallbackUpstream, i, cands.Len())
+			c.metricFallback(upstreamFallbackReason(err), i, cands.Len())
 			continue
 		}
 		// Terminal: a frame already reached the caller, the caller aborted, or the
@@ -161,6 +161,9 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 		// only on a transient provider status (429 / 5xx).
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSSELine))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
+		if e := c.refusal(provider, ephPriv, sealed, resp, body); e != nil {
+			return true, e
+		}
 		return retryableStatus(resp.StatusCode), &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Header: resp.Header.Clone()}
 	}
 	// A 200 that is not an event stream (a provider that ignored stream:true) would

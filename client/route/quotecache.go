@@ -83,6 +83,9 @@ type quoteFacts struct {
 	// reply is unauthenticated and, on the request path, came from a URL the router
 	// chose, so only the warmer acts on it (respbind.go).
 	respBind bool
+	// rowRefusal is whether the reply advertised the row refusal (SPEC §7.8);
+	// trusted the same way, only from the warmer (rowrefusal.go).
+	rowRefusal bool
 }
 
 func newQuoteCache(ttl time.Duration) *quoteCache {

@@ -450,6 +450,9 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 				if r.respBind != nil {
 					r.respBind.observe(addr, verified.facts.respBind)
 				}
+				if r.rowRefusal != nil {
+					r.rowRefusal.observe(addr, verified.facts.rowRefusal)
+				}
 				r.recordWarmedProviderIdentity(providerIdentityOf(addr, info.URL, verified, onchain))
 				r.observeBaseline(addr, verified.facts.manifest)
 				// Under provider enforce, a provider whose checks do not pass is one a

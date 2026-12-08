@@ -470,3 +470,47 @@ func TestEnvIntEmptyIsUnset(t *testing.T) {
 		t.Errorf("set: got %d, want 800", got)
 	}
 }
+
+// Which sealed-response features the router is built with, from flags and from
+// the environment: row refusal rides on the response binding, which rides on
+// the warmer, and -row-refusal=false (or <prefix>_ROW_REFUSAL=false) is its
+// kill switch.
+func TestSealedResponseFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		env           map[string]string
+		args          []string
+		bind, refusal bool
+	}{
+		{"defaults (no warmer)", nil, nil, false, false},
+		{"warmer on", nil, []string{"-warm"}, true, true},
+		{"row refusal off", nil, []string{"-warm", "-row-refusal=false"}, true, false},
+		{"row refusal off by env", map[string]string{"ZG_TEST_ROW_REFUSAL": "false"}, []string{"-warm"}, true, false},
+		{"binding off", nil, []string{"-warm", "-resp-bind=false"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			fs := flag.NewFlagSet("t", flag.ContinueOnError)
+			f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			bind, refusal := f.sealedResponseFeatures()
+			if bind != tc.bind || refusal != tc.refusal {
+				t.Errorf("bind, row refusal = %v, %v; want %v, %v", bind, refusal, tc.bind, tc.refusal)
+			}
+			// and Build wires what it decides into the router (-warm needs
+			// -attest and -onchain to build at all)
+			fs2 := flag.NewFlagSet("t2", flag.ContinueOnError)
+			f2 := RegisterFlags(fs2, "ZG_TEST", ":0", route.DefaultRouterURL)
+			if err := fs2.Parse(append([]string{"-attest", "-onchain"}, tc.args...)); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if built := f2.Build("test", testLogger()); built.router == nil || built.router.AcceptsRowRefusal() != tc.refusal {
+				t.Errorf("built router accepts row refusal = %v, want %v", built.router != nil && built.router.AcceptsRowRefusal(), tc.refusal)
+			}
+		})
+	}
+}

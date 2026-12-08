@@ -251,6 +251,15 @@ type Provider struct {
 	// where the binding is not a choice: async-image always binds, through its
 	// own submit and poll path.
 	BindResponse bool
+	// AcceptRefusal tells this provider the client handles a row refusal (SPEC
+	// §7.8): the client seals `_accept` into the request, and a 400 whose body
+	// opens as a refusal under the request's binding moves the walk to the next
+	// candidate instead of ending it. Meaningful only with BindResponse (a
+	// refusal is acted on only when bound) and only on the chat and anthropic
+	// profiles. Set it only for a provider that advertised the feature: one
+	// that did not would forward `_accept` upstream. The route resolver sets it
+	// from the provider's quote reply, read at its on-chain URL.
+	AcceptRefusal bool
 }
 
 // Client is the shared client core: it seals a request's sensitive fields to
@@ -337,8 +346,9 @@ type MetricsHook interface {
 	WalkBudgetExhausted()
 	// CandidateFallback is called each time the client gives up on a candidate and
 	// moves to the next, with reason FallbackUpstream (an attempt failed
-	// transiently and is re-sealed to the next candidate) or FallbackMaterialize
-	// (the candidate could not be prepared at all). Sustained fallback is the only
+	// transiently and is re-sealed to the next candidate), FallbackRowRefusal (the
+	// candidate refused the request, SPEC §7.8) or FallbackMaterialize (the
+	// candidate could not be prepared at all). Sustained fallback is the only
 	// signal that the ranking the untrusted router hands us puts bad providers
 	// first — invisible in the request outcome, which the fallback repaired.
 	CandidateFallback(reason string)
@@ -398,7 +408,20 @@ const (
 
 	FallbackUpstream    = "upstream"
 	FallbackMaterialize = "materialize"
+	// FallbackRowRefusal is a move off a candidate that refused the request
+	// (SPEC §7.8): the row's rules say it cannot serve a parameter the request
+	// carries. Kept apart from FallbackUpstream, which is providers failing.
+	FallbackRowRefusal = "row_refusal"
 )
+
+// upstreamFallbackReason is the CandidateFallback reason for a retryable
+// attempt failure err.
+func upstreamFallbackReason(err error) string {
+	if errors.Is(err, errRowRefusal) {
+		return FallbackRowRefusal
+	}
+	return FallbackUpstream
+}
 
 // upstreamStatusOutcome classifies a non-2xx provider status into its attempt
 // outcome. 429 is split out from the rest of the 4xx range because it is the one
@@ -794,7 +817,7 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 				c.metricWalkBudgetBlockedFallback(i, cands.Len())
 				break
 			}
-			c.metricFallback(FallbackUpstream, i, cands.Len())
+			c.metricFallback(upstreamFallbackReason(err), i, cands.Len())
 			continue
 		}
 		return nil, err
@@ -855,6 +878,9 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// back only on a transient status (429 / 5xx).
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamErrorBytes))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
+		if e := c.refusal(provider, ephPriv, sealed, resp, body); e != nil {
+			return nil, true, e
+		}
 		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Header: resp.Header.Clone()}
 		return nil, retryableStatus(resp.StatusCode), e
 	}
@@ -1036,6 +1062,15 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 		}
 		if !slices.Contains(fields, "_bind") {
 			fields = append(fields, "_bind")
+		}
+	}
+	if c.acceptsRefusal(provider) {
+		var err error
+		if req, err = wire.AttachAccept(c.ep.Profile, req, wire.FeatureRowRefusal); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(fields, "_accept") {
+			fields = append(fields, "_accept")
 		}
 	}
 	return wire.SealRequestFor(c.ep.Profile, provider.EncPubKey, req, fields, provider.SignerAddr, ephPub, c.unboundFields...)

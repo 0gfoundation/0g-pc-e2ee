@@ -327,9 +327,11 @@ var (
 	candidateFallbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "candidate_fallbacks_total",
 		Help: "Times the client moved on to the next provider candidate, by reason: upstream (an " +
-			"attempt failed transiently and was re-sealed to the next) or materialize (the candidate " +
-			"could not be prepared at all — its quote, key or on-chain grounding failed). Sustained " +
-			"either way means the ranking the router hands us is putting bad providers first.",
+			"attempt failed transiently and was re-sealed to the next), row_refusal (the provider " +
+			"refused the request because its row cannot serve a parameter the request carries, " +
+			"SPEC §7.8) or materialize (the candidate could not be prepared at all — its quote, key " +
+			"or on-chain grounding failed). Sustained either way means the ranking the router hands " +
+			"us is putting bad providers first.",
 	}, []string{"reason"})
 
 	keyRefreshes = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -642,8 +644,9 @@ func StreamFirstFrame(dur time.Duration) { streamTTFF.Observe(dur.Seconds()) }
 func WalkBudgetExhausted() { walkBudgetExhausted.Inc() }
 
 // CandidateFallback counts one move to the next provider candidate. reason is
-// "upstream" (an attempt failed and was re-sealed) or "materialize" (the candidate
-// could not be prepared at all).
+// "upstream" (an attempt failed and was re-sealed), "row_refusal" (the provider
+// refused the request, SPEC §7.8) or "materialize" (the candidate could not be
+// prepared at all).
 func CandidateFallback(reason string) { candidateFallbacks.WithLabelValues(reason).Inc() }
 
 // KeyRefresh records one re-read of a provider enc key after a stale-key rejection.

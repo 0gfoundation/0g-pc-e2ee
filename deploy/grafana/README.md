@@ -265,13 +265,16 @@ highest-signal ones:
   the softer, operational proof-retrieval failure).
 - `time() - max(zg_gateway_warmer_last_success_timestamp_seconds) > 900` — the
   warmer has stalled (only meaningful when `-warm` is enabled).
-- `sum(rate(zg_gateway_candidate_fallbacks_total[5m])) > 0.1` — the client keeps
+- `sum(rate(zg_gateway_candidate_fallbacks_total{reason!="row_refusal"}[5m])) > 0.1` — the client keeps
   having to move off the provider the router ranked first. Every request this covers
   *succeeded*, so no other series shows it: the fallback repaired the outcome and
   charged the caller a second attempt for it. Sustained, it means the ranking is
   wrong, which is a router-side fix, not a gateway one. Split by `reason` before
-  escalating — `upstream` is providers failing under load, `materialize` is
-  candidates we cannot even prepare (quote, key or on-chain grounding).
+  escalating — `upstream` is providers failing under load, `row_refusal` is
+  rows that refused a parameter the request carries (SPEC §7.8: the router's
+  parameter filter put a row first that cannot serve the request),
+  `materialize` is candidates we cannot even prepare (quote, key or on-chain
+  grounding).
 - `sum(rate(zg_gateway_key_refreshes_total{outcome="unchanged"}[5m])) > 0.1` — a
   provider keeps rejecting requests for a stale enc key (409 `e2ee_key_mismatch`)
   while its own freshly verified quote still carries that key. The 409 comes through

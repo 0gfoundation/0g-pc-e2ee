@@ -207,6 +207,7 @@ type Flags struct {
 	runtimeReleases *bool
 	providerEnforce *bool
 	respBind        *bool
+	rowRefusal      *bool
 }
 
 // defaultWarmInterval is the refresh-ahead period of the background quote-cache
@@ -231,7 +232,7 @@ const defaultCollateralTTL = time.Hour
 // default: <envPrefix>_LISTEN, _ROUTER_URL, _PROVIDER_URL,
 // _ATTEST, _ATTEST_ENFORCE, _ONCHAIN, _ONCHAIN_ENFORCE, _NETWORK,
 // _CHAIN_RPC_URL, _SERVING_CONTRACT, _WARM, _PCCS_URL, _RUNTIME_RELEASES,
-// _PROVIDER_ENFORCE, _RESP_BIND.
+// _PROVIDER_ENFORCE, _RESP_BIND, _ROW_REFUSAL.
 // defaultListen is the built-in listen address used when neither the flag nor
 // <envPrefix>_LISTEN is set.
 //
@@ -274,6 +275,8 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 			fmt.Sprintf("seal only to a provider whose manifest is the deployment recorded for it (client/evidence/compose/brokercompose.json) and whose broker build running now is an accepted release; skip any other, including one nobody recorded and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by) and -runtime-releases; not in direct-broker mode. Turn it on only once every provider being routed to is recorded and on a release (env %s)", env("PROVIDER_ENFORCE"))),
 		respBind: fs.Bool("resp-bind", envBool(env("RESP_BIND"), true),
 			fmt.Sprintf("seal requests with the response binding (SPEC §7.6) to every provider whose quote, read by the -warm warmer at the provider's on-chain URL, advertises it, so a stream the router substitutes is refused at its first frame instead of after the whole stream; inert without -warm, which is the only source it trusts. false is the kill switch (env %s)", env("RESP_BIND"))),
+		rowRefusal: fs.Bool("row-refusal", envBool(env("ROW_REFUSAL"), true),
+			fmt.Sprintf("tell every provider whose quote, read by the -warm warmer at the provider's on-chain URL, advertises row refusal (SPEC §7.8) that this gateway handles one, on requests sealed with the response binding; a sealed 400 refusal from such a provider then moves the request to the next candidate. Needs -resp-bind; inert without -warm. false is the kill switch (env %s)", env("ROW_REFUSAL"))),
 	}
 }
 
@@ -614,9 +617,14 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// The response binding is decided only from what the warmer reads at each
 	// provider's on-chain URL (route/respbind.go), so it is wired only with it.
 	routerOpts := append(append([]route.Option{}, routeOpts...), route.WithWarmServiceTypes(warmTypes...))
-	if *f.warmOn && *f.respBind {
+	bind, refusal := f.sealedResponseFeatures()
+	if bind {
 		routerOpts = append(routerOpts, route.WithResponseBinding())
 		logger.Info("response binding enabled for providers that advertise it", "label", label)
+	}
+	if refusal {
+		routerOpts = append(routerOpts, route.WithRowRefusal())
+		logger.Info("row refusal accepted from providers that advertise it", "label", label)
 	}
 	router := route.New(*f.RouterURL, routerOpts...)
 
@@ -627,6 +635,16 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		b.warmInterval = defaultWarmInterval
 	}
 	return b
+}
+
+// sealedResponseFeatures is which of the warmer-gated sealed-response features
+// the router is built with: the response binding (§7.6) needs -warm and
+// -resp-bind, since it is decided only from what the warmer reads at each
+// provider's on-chain URL; row refusal (§7.8) needs the binding as well, and
+// -row-refusal=false turns it off alone.
+func (f *Flags) sealedResponseFeatures() (bind, rowRefusal bool) {
+	bind = *f.warmOn && *f.respBind
+	return bind, bind && *f.rowRefusal
 }
 
 // warmStateMaxAge bounds how long Readiness will trust the last sweep, counted

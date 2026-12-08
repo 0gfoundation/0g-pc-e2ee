@@ -12,7 +12,7 @@ import (
 // Two rules in this repository read the SAME field and answer OPPOSITELY, on
 // purpose, and nothing else pins that:
 //
-//   - route.nonEmptyJSONArray asks "does this request USE tools?", for capability
+//   - route's preview signal (wire.PreviewSignal) asks "does this request USE tools?", for capability
 //     routing. `[]` is NO — it parses rather than comparing bytes precisely so
 //     that a pretty-printed `[ ]` answers no too, and signalling on it was called
 //     out as a bug when this was fixed.
@@ -47,7 +47,7 @@ func TestEmptyToolsMeansNoToolsToRoutingAndPresentToSealing(t *testing.T) {
 			raw := json.RawMessage(empty)
 
 			// Routing side: not tools, so no capability signal and no hard filter.
-			if nonEmptyJSONArray(raw) {
+			if signalled("tools", raw) {
 				t.Errorf("routing must read %s as NO tools: signalling here hard-filters "+
 					"for function calling on a request that uses none", empty)
 			}

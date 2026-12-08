@@ -543,7 +543,7 @@ func TestProxyToolCallRoundTrip(t *testing.T) {
 		// router that name". `tool_choice` is payload now (SPEC §5.1), so the
 		// name goes with the schemas it selects from, and what the router needs
 		// — that the field was set at all — reaches it as a capability signal on
-		// the preview instead (see route.previewCapabilitySignals).
+		// the preview instead (see wire.PreviewSignal).
 		if _, leaked := env["tool_choice"]; leaked {
 			t.Errorf(`"tool_choice" reached the broker in cleartext: %s`, env["tool_choice"])
 		}

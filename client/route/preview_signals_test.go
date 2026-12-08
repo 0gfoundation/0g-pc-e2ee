@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,7 +78,7 @@ func TestPreviewSignalsToolsWithoutTheSchemas(t *testing.T) {
 			if !ok {
 				t.Fatal("preview omits tools entirely: the router cannot tell this request needs function calling")
 			}
-			if !nonEmptyJSONArray(raw) {
+			if !signalled("tools", raw) {
 				t.Errorf("the signal must satisfy the router's detection, got %s", raw)
 			}
 
@@ -145,7 +146,7 @@ func TestPreviewDoesNotSignalToolsForAnEmptyArray(t *testing.T) {
 		for _, empty := range empties {
 			t.Run(string(ep.Profile)+"/"+strings.NewReplacer("\n", "\\n", " ", "_").Replace(empty), func(t *testing.T) {
 				preview := previewOn(t, ep, toolsRequest(ep, empty))
-				if raw, ok := preview["tools"]; ok && nonEmptyJSONArray(raw) {
+				if raw, ok := preview["tools"]; ok && signalled("tools", raw) {
 					t.Errorf("tools:%q must not produce a capability signal, got %s", empty, raw)
 				}
 			})
@@ -199,7 +200,7 @@ func TestUnwithheldFieldKeepsTheCallersValue(t *testing.T) {
 // other side.
 func TestEverySignalIsForAWithheldField(t *testing.T) {
 	r := New("http://unused")
-	for field := range previewCapabilitySignals {
+	for _, field := range wire.PreviewSignalFields() {
 		withheldSomewhere := false
 		for _, ep := range endpoint.All {
 			if _, ok := r.withheldFor(ep)[field]; ok {
@@ -218,30 +219,14 @@ func TestEverySignalIsForAWithheldField(t *testing.T) {
 // bug for that surface, silently. This is where that gap is meant to be caught.
 func TestEveryWithheldSurfaceHasAPlaceholder(t *testing.T) {
 	r := New("http://unused")
-	for field, sig := range previewCapabilitySignals {
+	for _, field := range wire.PreviewSignalFields() {
 		for _, ep := range endpoint.All {
 			if _, withheld := r.withheldFor(ep)[field]; !withheld {
 				continue
 			}
-			if _, ok := sig.placeholder[ep.Profile]; !ok {
+			if !slices.Contains(wire.PreviewSignalProfiles(field), ep.Profile) {
 				t.Errorf("%s withholds %q but has no placeholder: the router sees the field as absent "+
 					"on that surface, which is the bug this table exists to fix", ep.Profile, field)
-			}
-		}
-	}
-}
-
-// Every placeholder must satisfy its own detection and carry nothing derived
-// from a request.
-func TestSignalPlaceholdersAreSelfContained(t *testing.T) {
-	for field, sig := range previewCapabilitySignals {
-		for profile, placeholder := range sig.placeholder {
-			if !sig.detected(placeholder) {
-				t.Errorf("%s/%q placeholder %s does not satisfy its own detected(): "+
-					"the router would read it as absent", profile, field, placeholder)
-			}
-			if !json.Valid(placeholder) {
-				t.Errorf("%s/%q placeholder is not valid JSON: %s", profile, field, placeholder)
 			}
 		}
 	}
@@ -272,7 +257,7 @@ func TestPreviewSignalsToolChoiceWithoutTheSelectedTool(t *testing.T) {
 				t.Fatal("preview omits tool_choice: the router cannot tell the request sets it, " +
 					"so require_parameters would stop enforcing it")
 			}
-			if !presentAndNotNull(raw) {
+			if !signalled("tool_choice", raw) {
 				t.Errorf("the signal must satisfy the router's detection, got %s", raw)
 			}
 			body, err := json.Marshal(preview)
@@ -300,4 +285,12 @@ func TestPreviewAddsNoToolChoiceSignalWhenAbsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// signalled is whether the preview carries a signal for a withheld field: the
+// router's reading of "the request sets it" (tools: a non-empty array; others:
+// set and not null), as wire.PreviewSignal applies it.
+func signalled(field string, raw json.RawMessage) bool {
+	_, ok := wire.PreviewSignal(wire.ProfileChat, field, raw)
+	return ok
 }
