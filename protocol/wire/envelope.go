@@ -720,8 +720,9 @@ var profiles = map[Profile]profileSpec{
 		// carries the caller's JSON schema; `stop` and `logit_bias` carry the
 		// caller's strings and token choices; `metadata`, `user` and
 		// `prompt_cache_key` identify the caller or the conversation. The router
-		// routes on `response_format`'s type only, which the preview signals
-		// without the schema (client/route).
+		// routes on `response_format`'s type and strictness and on whether `stop`
+		// or `logit_bias` was sent, which the preview signals without the
+		// content (client/route); nothing routes on the other three.
 		defaultOnly:     []string{"response_format", "metadata", "user", "prompt_cache_key", "stop", "logit_bias"},
 		responsePayload: []payloadField{{name: fieldChoices}},
 	},

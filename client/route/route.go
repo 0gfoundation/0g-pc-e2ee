@@ -371,8 +371,8 @@ func WithHTTPClient(h *http.Client) Option {
 // call, so they never reach the (untrusted) router in cleartext.
 //
 // ADDITIVE, not a replacement. Its documented purpose has always been "withhold
-// MORE than the profile's sealed set" — an operator who also seals "user" or
-// "metadata" — but it used to REPLACE the derived set, which made the two
+// MORE than the profile's sealed set" — an operator who also seals a field the
+// default leaves cleartext — but it used to REPLACE the derived set, which made the two
 // readings differ exactly where it mattered. With the request's service type now
 // arriving per call, replacing would be worse than untidy: one router serves
 // both endpoints, so a chat-shaped override would become the withheld set for
@@ -446,7 +446,8 @@ func sensitiveFieldsFor(ep endpoint.Endpoint) []string {
 }
 
 // previewCapabilitySignal is what the preview carries in place of a WITHHELD
-// field whose mere PRESENCE the router routes on.
+// field the router routes on — by its presence (`tools`) or by its form
+// (`tool_choice`'s mode, `response_format`'s type; see derive).
 //
 // The preview body is "the request minus the withheld fields", and the router
 // matches provider capabilities off that body. So a field that is both withheld
@@ -469,7 +470,7 @@ func sensitiveFieldsFor(ep endpoint.Endpoint) []string {
 // caller-supplied one. A signal is the same kind of assertion — "a tools array
 // was present" — with the caller's content removed.
 //
-// Presence is also the whole of what the router reads: its detection is
+// For `tools`, presence is the whole of what the router reads: its detection is
 // `len > 0 && != "null" && != "[]"`, and the schemas are never inspected. So the
 // shape without the content yields the correct routing answer while the tool
 // names stay sealed, which is the entire point of withholding them.
@@ -507,6 +508,20 @@ type previewCapabilitySignal struct {
 	// by TestEveryWithheldSurfaceHasAPlaceholder instead, which is the right
 	// place: a silent gap here reinstates the very bug this file fixes.
 	placeholder map[wire.Profile]json.RawMessage
+	// derive, when set, builds the placeholder from the caller's value instead
+	// of sending the fixed one: the router's parameter rules (Plan) judge the
+	// value's TYPE —
+	// tool_choice "required" vs "auto", response_format json_object vs strict
+	// json_schema — so a fixed placeholder would route a forced tool call or a
+	// strict schema as if it were neither. Its output is built only from the
+	// enums the router reads, "_" in place of any caller-chosen string (a
+	// function name, a schema name, an unknown type), JSON booleans / null, and
+	// 1 for a value the rules would read either way — so nothing the caller
+	// wrote leaves the gateway (D5), save one thing: a response_format whose
+	// "type" is repeated or in another case keeps those members' key names as
+	// written (see responseFormatSignal), a key's letter case and not content.
+	// The placeholder map still says which profiles get a signal at all.
+	derive func(profile wire.Profile, raw json.RawMessage) json.RawMessage
 }
 
 // previewCapabilitySignals is keyed by the field name as it appears in the
@@ -540,15 +555,340 @@ var previewCapabilitySignals = map[string]previewCapabilitySignal{
 		// no-op exception, unlike the penalties — `tool_choice` has no numeric
 		// default to filter out, so its mere presence is genuine caller intent.
 		detected: presentAndNotNull,
-		// The neutral value on each surface, which is what the enum forms already
-		// are: "let the model decide". The router reads only presence, so the
-		// placeholder answers the routing question exactly while the SELECTED
-		// tool — the thing sealing this field exists to hide — never leaves.
+		// The value's FORM, never the selected tool: the enum forms carry nothing
+		// and go as they are; a named function or tool goes with its name
+		// replaced (toolChoiceSignal). The router's parameter rules tell "auto"
+		// from "required" from a named function — rows differ on exactly that —
+		// so presence alone would route a forced call onto a row that ignores it.
 		placeholder: map[wire.Profile]json.RawMessage{
 			wire.ProfileChat:      json.RawMessage(`"auto"`),
 			wire.ProfileAnthropic: json.RawMessage(`{"type":"auto"}`),
 		},
+		derive: toolChoiceSignal,
 	},
+	// `response_format` is sealed by default (SPEC §5.1) because a json_schema
+	// carries the caller's schema. The router hard-filters on its TYPE (JSON
+	// mode vs structured outputs) and its rules on whether a schema is strict,
+	// so both go — and nothing else (responseFormatSignal). Sealing it without
+	// this row would preview every such request as plain text and rank it onto
+	// rows that cannot produce JSON.
+	"response_format": {
+		detected: presentAndNotNull,
+		// With derive set, this map only says which profiles get a signal; the
+		// value sent is always derived from the caller's.
+		placeholder: map[wire.Profile]json.RawMessage{
+			wire.ProfileChat: unknownForm,
+		},
+		derive: responseFormatSignal,
+	},
+	// `stop`, `stop_sequences` and `logit_bias` are sealed by default (SPEC
+	// §5.1) for their content: the caller's stop strings, the tokens it boosts
+	// or bans. The parameter rules judge each by PRESENCE alone — a row takes
+	// the field or it does not — and route on it: a row that cannot honour a
+	// stop is avoided (it changes the output's length and cost), and one that
+	// ignores logit_bias is avoided under `require_parameters`. So each sends a
+	// signal saying "present" in the caller's JSON type and nothing else
+	// (presenceForm), detected exactly as the rules detect the field
+	// (presentNonEmpty / presentNonEmptyMap).
+	"stop": {
+		detected: presentNonEmpty,
+		placeholder: map[wire.Profile]json.RawMessage{
+			wire.ProfileChat: json.RawMessage(`["_"]`),
+		},
+		derive: presenceForm,
+	},
+	"stop_sequences": {
+		detected: presentNonEmpty,
+		placeholder: map[wire.Profile]json.RawMessage{
+			wire.ProfileAnthropic: json.RawMessage(`["_"]`),
+		},
+		derive: presenceForm,
+	},
+	"logit_bias": {
+		detected: presentNonEmptyMap,
+		placeholder: map[wire.Profile]json.RawMessage{
+			wire.ProfileChat: json.RawMessage(`{"_":1}`),
+		},
+		derive: presenceForm,
+	},
+}
+
+// decodeAny decodes raw keeping every number as written (json.Number): a plain
+// Unmarshal into any fails on a number beyond float64 (1e400) that the
+// request's own decode, the router and the parameter rules all accept, and a
+// field judged absent here would send no signal for a value that is present.
+func decodeAny(raw json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// presentNonEmpty is the parameter rules' presence test for stop and
+// stop_sequences (0g-param-normalization Classify): null and an empty array,
+// however spaced, are "not sent"; every other value — "", [""], {}, a number —
+// is sent. It is nonEmptyJSONArray under the name of the rule it mirrors.
+func presentNonEmpty(raw json.RawMessage) bool { return nonEmptyJSONArray(raw) }
+
+// presentNonEmptyMap is the rules' test for logit_bias, a map of overrides:
+// as presentNonEmpty, and an empty object is "not sent" too, since it
+// overrides nothing.
+func presentNonEmptyMap(raw json.RawMessage) bool {
+	if !nonEmptyJSONArray(raw) {
+		return false
+	}
+	obj, ok := objectMembers(raw)
+	return !ok || len(obj) > 0
+}
+
+// presenceForm is the signal for a field the rules judge by presence alone:
+// the caller's JSON type with none of its content. A string becomes "_", an
+// array ["_"], an object {"_":1} ({} when the caller's was empty, which the
+// stop rule still reads as sent), a boolean stays as it is, anything else 1.
+// The type is kept because an upstream may take one spelling and refuse the
+// other (a string stop where it wants an array), so a rule may come to key on
+// it; the router learns the type and that the field was sent, never what it
+// said.
+func presenceForm(_ wire.Profile, raw json.RawMessage) json.RawMessage {
+	v, err := decodeAny(raw)
+	if err != nil {
+		return json.RawMessage(`1`)
+	}
+	switch x := v.(type) {
+	case string:
+		return json.RawMessage(`"_"`)
+	case []any:
+		return json.RawMessage(`["_"]`)
+	case map[string]any:
+		if len(x) == 0 {
+			return json.RawMessage(`{}`)
+		}
+		return json.RawMessage(`{"_":1}`)
+	case bool:
+		return literalOr1(raw)
+	}
+	return json.RawMessage(`1`)
+}
+
+// unknownForm is what a signal carries for a value whose form the router's
+// rules do not recognise: still an object with a type, so it reads as "this
+// request asks for something", and a type no rule names, so the router treats
+// it as it would the real unknown value (avoid / refuse) without the caller's
+// own string leaving the gateway.
+var unknownForm = json.RawMessage(`{"type":"_"}`)
+
+// literalOr1 keeps a JSON boolean or null as it is and turns anything else into
+// 1 — a value the router's rules read as "could mean either", exactly as they
+// would read the caller's non-boolean, without carrying it.
+func literalOr1(raw json.RawMessage) json.RawMessage {
+	switch strings.TrimSpace(string(raw)) {
+	case "true", "false", "null":
+		return json.RawMessage(strings.TrimSpace(string(raw)))
+	}
+	return json.RawMessage(`1`)
+}
+
+// objectMembers decodes raw as a JSON object, last duplicate winning — as Go's
+// decoder (the router) and the parameter rules (Plan) both read it.
+func objectMembers(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+// member is obj[key] by its exact name, and whether another member differs
+// from key only in case and is not null: an upstream decoding
+// case-insensitively may read that one instead, so the parameter rules (Plan's
+// member) treat the field as "could mean either", and the signal must too.
+func member(obj map[string]json.RawMessage, key string) (json.RawMessage, bool, bool) {
+	raw, ok := obj[key]
+	ambiguous := false
+	for k, v := range obj {
+		if k != key && strings.EqualFold(k, key) && strings.TrimSpace(string(v)) != "null" {
+			ambiguous = true
+		}
+	}
+	return raw, ok, ambiguous
+}
+
+// typeOf is obj's "type" as a Go string, and whether it is ambiguous (see
+// member). "" when absent or not a string.
+func typeOf(obj map[string]json.RawMessage) (string, bool) {
+	raw, _, amb := member(obj, "type")
+	var s string
+	_ = json.Unmarshal(raw, &s)
+	return s, amb
+}
+
+// boolMember is the signal's form of a boolean member: kept as a JSON boolean
+// or null, 1 ("could mean either") for anything else or a case variant, and
+// absent when the request has neither the member nor a variant of it.
+func boolMember(obj map[string]json.RawMessage, key string) (json.RawMessage, bool) {
+	raw, ok, amb := member(obj, key)
+	switch {
+	case amb:
+		return json.RawMessage(`1`), true
+	case ok:
+		return literalOr1(raw), true
+	}
+	return nil, false
+}
+
+// toolChoiceSignal is tool_choice's form without the selected tool.
+//
+//	chat:      "none" / "auto" / "required" as they are; {"type":"function",…}
+//	           with the name replaced; anything else unknown
+//	anthropic: {"type":"auto"|"any"|"none"} as they are; {"type":"tool",…} with
+//	           the name replaced; disable_parallel_tool_use kept as a boolean
+func toolChoiceSignal(profile wire.Profile, raw json.RawMessage) json.RawMessage {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if profile == wire.ProfileChat && (s == "none" || s == "auto" || s == "required") {
+			b, _ := json.Marshal(s)
+			return b
+		}
+		return json.RawMessage(`"_"`)
+	}
+	obj, ok := objectMembers(raw)
+	if !ok {
+		return unknownForm
+	}
+	typ, amb := typeOf(obj)
+	switch profile {
+	case wire.ProfileChat:
+		if typ == "function" && !amb {
+			return json.RawMessage(`{"type":"function","function":{"name":"_"}}`)
+		}
+		return unknownForm
+	case wire.ProfileAnthropic:
+		out := map[string]json.RawMessage{"type": json.RawMessage(`"_"`)}
+		switch {
+		case amb:
+		case typ == "auto", typ == "any", typ == "none":
+			out["type"], _ = json.Marshal(typ)
+		case typ == "tool":
+			out["type"] = json.RawMessage(`"tool"`)
+			out["name"] = json.RawMessage(`"_"`)
+		}
+		// read whatever the type is, as the rules read it alongside an unknown one
+		if dp, present := boolMember(obj, "disable_parallel_tool_use"); present {
+			out["disable_parallel_tool_use"] = dp
+		}
+		b, _ := json.Marshal(out)
+		return b
+	}
+	return unknownForm
+}
+
+// formatTypeClass is a "type" value of response_format as the signal carries
+// it: the three types the router and the rules name as they are, null as it
+// is, any other string "_", and anything else 1 — so each reader classes the
+// signal's member exactly as it classes the caller's.
+func formatTypeClass(v json.RawMessage) string {
+	var s string
+	switch {
+	case strings.TrimSpace(string(v)) == "null":
+		return "null"
+	case json.Unmarshal(v, &s) != nil:
+		return "1"
+	case s == "text" || s == "json_object" || s == "json_schema":
+		return `"` + s + `"`
+	}
+	return `"_"`
+}
+
+// typeMembers walks response_format's members in order and returns every one
+// whose name is "type" in any case, with its name as written (a case variant
+// of a known key, not content) and its value as formatTypeClass. ok is false
+// when raw is not a readable object.
+func typeMembers(raw json.RawMessage) (members []string, ok bool) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		k, _ := tok.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		if strings.EqualFold(k, "type") {
+			name, _ := json.Marshal(k)
+			members = append(members, string(name)+":"+formatTypeClass(v))
+		}
+	}
+	return members, true
+}
+
+// responseFormatSignal is response_format's type and strictness without the
+// schema: {"type":"text"|"json_object"} as it is; a json_schema with its name
+// replaced, its schema dropped and `strict` kept as a boolean (anything else
+// marked "could mean either"); any other value unknown.
+func responseFormatSignal(_ wire.Profile, raw json.RawMessage) json.RawMessage {
+	obj, ok := objectMembers(raw)
+	if !ok {
+		return unknownForm
+	}
+	types, _ := typeMembers(raw)
+	typ, amb := typeOf(obj)
+	seq := amb || len(types) > 1 || (len(types) == 1 && !strings.HasPrefix(types[0], `"type":`))
+	out := map[string]json.RawMessage{}
+	switch typ {
+	case "text", "json_object":
+	case "json_schema":
+		if st, present := boolMember(obj, "strict"); present {
+			out["strict"] = st
+		}
+		js, present, jsAmb := member(obj, "json_schema")
+		switch {
+		case jsAmb:
+			out["json_schema"] = json.RawMessage(`1`) // a case variant: either way
+		case !present:
+		case strings.TrimSpace(string(js)) == "null":
+			out["json_schema"] = json.RawMessage(`null`)
+		default:
+			inner, isObj := objectMembers(js)
+			if !isObj {
+				out["json_schema"] = json.RawMessage(`1`) // not an object: either way
+				break
+			}
+			schema := map[string]json.RawMessage{"name": json.RawMessage(`"_"`)}
+			if st, present := boolMember(inner, "strict"); present {
+				schema["strict"] = st
+			}
+			out["json_schema"], _ = json.Marshal(schema)
+		}
+	default:
+		if !seq {
+			return unknownForm
+		}
+	}
+	if !seq {
+		out["type"] = json.RawMessage(`"` + typ + `"`)
+		b, _ := json.Marshal(out)
+		return b
+	}
+	// "type" more than once, or in another case: the readers disagree on such
+	// a value (the rules: exact key, last wins, a non-null variant means
+	// either; the router: any case, last non-null wins, a non-string fails its
+	// decode), so the signal repeats the members in the caller's order, each
+	// value reduced to its class, and every reader reads it as it reads the
+	// caller's. Written by hand: a map would merge or reorder them.
+	rest, _ := json.Marshal(out)
+	sig := "{" + strings.Join(types, ",")
+	if len(out) > 0 {
+		sig += "," + string(rest[1:len(rest)-1])
+	}
+	return json.RawMessage(sig + "}")
 }
 
 // presentAndNotNull is the router's own presence rule for a scalar-or-object
@@ -556,8 +896,8 @@ var previewCapabilitySignals = map[string]previewCapabilitySignal{
 // spelling to see through — any value of `tool_choice` is a real instruction,
 // including the enum forms.
 func presentAndNotNull(raw json.RawMessage) bool {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	v, err := decodeAny(raw)
+	if err != nil {
 		return false
 	}
 	return v != nil
@@ -580,8 +920,9 @@ func presentAndNotNull(raw json.RawMessage) bool {
 // there costs only routing fidelity toward providers that support tools —
 // which is where such a request wants to go anyway — while under-signalling is
 // the bug being fixed. Unparseable JSON cannot reach here (the request was
-// decoded into a map of RawMessage, which validates every value), so `false` is
-// the unreachable-safe answer rather than a judgement.
+// decoded into a map of RawMessage, which validates every value; decodeAny
+// keeps numbers as written, so one beyond float64 is no failure either), so
+// `false` is the unreachable-safe answer rather than a judgement.
 //
 // On the pretty-printed empty array this is deliberately STRICTER than the
 // router, which reads `[ ]` as tools-present for the same textual reason this
@@ -589,8 +930,8 @@ func presentAndNotNull(raw json.RawMessage) bool {
 // for a request that uses none, so the divergence is the point rather than an
 // oversight: `[ ]` means no tools, and the signal says what the request means.
 func nonEmptyJSONArray(raw json.RawMessage) bool {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	v, err := decodeAny(raw)
+	if err != nil {
 		return false
 	}
 	if v == nil {
@@ -610,6 +951,9 @@ func capabilitySignalFor(profile wire.Profile, field string, raw json.RawMessage
 		return nil, false
 	}
 	placeholder, ok := sig.placeholder[profile]
+	if ok && sig.derive != nil {
+		return sig.derive(profile, raw), true
+	}
 	return placeholder, ok
 }
 

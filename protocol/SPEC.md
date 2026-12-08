@@ -495,7 +495,7 @@ schema, `stop` / `stop_sequences` and `logit_bias` the caller's strings and
 token choices, `metadata`, `user` and `prompt_cache_key` an end user or a
 conversation. The table lists them per profile. A sender applying the default
 seals them, exactly like the payload fields (narrowed to what the request
-carries); a receiver does **not** require them, so a request carrying one in
+carries); a receiver **MUST NOT** require them, so a request carrying one in
 cleartext is accepted.
 
 This is the "mere default" this section warns against, chosen deliberately and
@@ -516,15 +516,31 @@ before anything is sent, on every request carrying that field. Such a sender
 either drops the field from its unbound set or passes its own sealed set
 without it.
 
-The routing consequence is handled the way `tool_choice`'s was: of these fields
-only `response_format` is one an intermediary routes on (its type, and whether a
-schema is strict), so the 0G gateway's preview carries those and nothing else.
-The others are not signalled: the router does not route on them today, so a
-provider that cannot serve one (an unsupported `stop`, say) is either ignored
-or refused by the upstream now, and is meant to be refused by the enclave after
-opening, with a marker the client acts on, once that exists. `image` and
+The routing consequence is handled the way `tool_choice`'s was. An
+intermediary's parameter rules judge four of these fields (the 0G router
+filters on `response_format`'s type today and applies the rest as they are
+enforced): on `response_format`'s type and
+whether a schema is strict, and on whether `stop`, `stop_sequences` or
+`logit_bias` was sent at all (a provider that cannot honour a stop is avoided;
+one that ignores `logit_bias` is avoided when the caller requires its
+parameters). So the 0G gateway's preview carries exactly that: for
+`response_format` its type and strictness, and for the other three a
+placeholder of the caller's JSON type sent when, and only when, the caller's
+value counts as sent — not null, not an empty array, and for `logit_bias` not
+an empty object: `"_"` for a string, `["_"]` for an array, `{"_":1}` for an
+object (`{}` for an empty one, which a `stop` still counts as sent), a boolean
+as it is, and `1` for anything else. No stop string and no token reaches the
+preview. `metadata`, `user` and `prompt_cache_key` are not
+signalled: nothing routes on them. `image` and
 `async-image` keep `response_format` as a pinned cleartext field (§7.1); it is
 not in their default.
+
+Fields are sealed, withheld and signalled by their exact top-level name. A
+member spelled in another case (`Stop`, `User`) is none of these: it reaches
+the router in the clear, in the preview and in the sealed request alike, as a
+case variant of `tools` or `tool_choice` always has. An upstream that decodes
+case-insensitively may act on it, and the parameter rules read it as the field
+itself, so a sender that wants such a value sealed spells the field exactly.
 
 ### 5.2 AAD (integrity of the cleartext)
 

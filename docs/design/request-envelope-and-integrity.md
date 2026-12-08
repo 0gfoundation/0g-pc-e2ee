@@ -248,9 +248,10 @@ allowlist) was **considered and declined**. Sealing keeps today's model:
 yet required; per profile, see SPEC §5.1), and unknown/new fields stay
 **cleartext** — fail-*open*.
 
-*Update:* `user` and `metadata` (with `response_format`, `stop`,
-`prompt_cache_key`, `logit_bias` on chat; `stop_sequences` on `/v1/messages`)
-are now in the DEFAULT sealed set, without being required — SPEC §5.1, "Sealed
+*Update:* on the profiles that carry them — `user` on chat, image and
+embedding; `metadata` on chat and `/v1/messages`; with `response_format`,
+`stop`, `prompt_cache_key`, `logit_bias` on chat and `stop_sequences` on
+`/v1/messages` — these are now in the DEFAULT sealed set, without being required — SPEC §5.1, "Sealed
 by default, not yet required". The argument below for leaving them to the
 developer is kept as the record of the original decision.
 
