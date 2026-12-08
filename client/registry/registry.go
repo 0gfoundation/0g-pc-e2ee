@@ -23,10 +23,18 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
-// Chain ids of the networks the registry is deployed on (§8).
+// Chain ids the registry is deployed on (§8).
 const (
-	ChainMainnet uint64 = 16661 // 0G mainnet: the production gateway
-	ChainTestnet uint64 = 16602 // 0G Galileo testnet: every other environment
+	ChainMainnet uint64 = 16661 // 0G mainnet: the mainnet environment
+	ChainTestnet uint64 = 16602 // 0G Galileo: the testnet and staging environments
+)
+
+// Environments, each with its own registry contract (§8): a record's environment is
+// the contract it is in.
+const (
+	EnvMainnet = "mainnet"
+	EnvTestnet = "testnet"
+	EnvStaging = "staging"
 )
 
 // Kinds, as numbered in 0g-pc-trust contracts/README.md. Numbers are never reused.
@@ -53,39 +61,79 @@ type Deployment struct {
 //go:embed deployments.json
 var deploymentsJSON []byte
 
-// Deployments returns the deployments pinned for chainID, oldest first. A chain with
-// none returns an empty list, not an error: the registry then covers no certificate.
-func Deployments(chainID uint64) ([]Deployment, error) {
-	return parseDeployments(deploymentsJSON, chainID)
+// Environment is one environment's entry in deployments.json: the chain it is on and
+// its deployments, oldest first.
+type Environment struct {
+	ChainID     uint64       `json:"chainId"`
+	Deployments []Deployment `json:"deployments"`
 }
 
-func parseDeployments(raw []byte, chainID uint64) ([]Deployment, error) {
-	var all map[string][]Deployment
+// Environments lists the environments deployments.json names.
+func Environments() ([]string, error) {
+	all, err := parseAll(deploymentsJSON)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(all))
+	for n := range all {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// Deployments returns the pinned entry for env. An environment with no deployment
+// yet returns an empty list, not an error: the registry then covers no certificate.
+// An environment the file does not name is an error.
+func Deployments(env string) (Environment, error) {
+	return parseDeployments(deploymentsJSON, env)
+}
+
+func parseAll(raw []byte) (map[string]Environment, error) {
+	var all map[string]Environment
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return nil, fmt.Errorf("deployments.json: %w", err)
 	}
-	ds := all[strconv.FormatUint(chainID, 10)]
+	return all, nil
+}
+
+func parseDeployments(raw []byte, env string) (Environment, error) {
+	all, err := parseAll(raw)
+	if err != nil {
+		return Environment{}, err
+	}
+	e, ok := all[env]
+	if !ok {
+		return Environment{}, fmt.Errorf("deployments.json names no environment %q", env)
+	}
+	if e.ChainID == 0 {
+		return Environment{}, fmt.Errorf("deployments.json: %s has no chainId", env)
+	}
+	if err := checkDeployments(e.Deployments); err != nil {
+		return Environment{}, fmt.Errorf("deployments.json: %s: %w", env, err)
+	}
+	return e, nil
+}
+
+func checkDeployments(ds []Deployment) error {
 	for i, d := range ds {
 		if _, err := parseAddress(d.Address); err != nil {
-			return nil, fmt.Errorf("deployments.json: chain %d entry %d: %w", chainID, i, err)
+			return fmt.Errorf("entry %d: %w", i, err)
 		}
 		if d.ToBlock != nil && *d.ToBlock <= d.FromBlock {
-			return nil, fmt.Errorf("deployments.json: chain %d entry %d: toBlock %d is not after fromBlock %d", chainID, i, *d.ToBlock, d.FromBlock)
+			return fmt.Errorf("entry %d: toBlock %d is not after fromBlock %d", i, *d.ToBlock, d.FromBlock)
 		}
 		if i > 0 {
 			prev := ds[i-1]
 			if prev.ToBlock == nil || *prev.ToBlock != d.FromBlock {
-				return nil, fmt.Errorf("deployments.json: chain %d entry %d: the previous deployment must end at its fromBlock %d", chainID, i, d.FromBlock)
+				return fmt.Errorf("entry %d: the previous deployment must end at its fromBlock %d", i, d.FromBlock)
 			}
 		}
 	}
 	if n := len(ds); n > 0 && ds[n-1].ToBlock != nil {
-		return nil, fmt.Errorf("deployments.json: chain %d: the last deployment has a toBlock; it must be the one in use", chainID)
+		return fmt.Errorf("the last deployment has a toBlock; it must be the one in use")
 	}
-	if !sort.SliceIsSorted(ds, func(i, j int) bool { return ds[i].FromBlock < ds[j].FromBlock }) {
-		return nil, fmt.Errorf("deployments.json: chain %d: not oldest first", chainID)
-	}
-	return ds, nil
+	return nil
 }
 
 // Platform encodes a platform name as the contract stores it.
@@ -95,28 +143,15 @@ func Platform(name string) [32]byte {
 	return p
 }
 
-// NetworkScope is the scope of kinds 0-2: abi.encode(string network, address[]
-// providers). Gateway and OS image records carry no provider; a provider record
-// carries exactly one.
-func NetworkScope(network string, providers ...[20]byte) []byte {
-	// Head: two offsets. Tail: the string (length, padded bytes), then the array
-	// (length, one word per address).
-	strWords := (len(network) + 31) / 32
-	strPart := 32 * (1 + strWords)
-	out := make([]byte, 0, 64+strPart+32*(1+len(providers)))
-	out = append(out, word(64)...)
-	out = append(out, word(uint64(64+strPart))...)
-	out = append(out, word(uint64(len(network)))...)
-	padded := make([]byte, 32*strWords)
-	copy(padded, network)
-	out = append(out, padded...)
-	out = append(out, word(uint64(len(providers)))...)
-	for _, p := range providers {
-		var w [32]byte
-		copy(w[12:], p[:])
-		out = append(out, w[:]...)
-	}
-	return out
+// Scopes (§8). Gateway and OS image records have an empty scope: the environment is
+// the contract, not part of the record.
+//
+// ProviderScope is a provider record's scope: abi.encode(address provider), exactly
+// one provider.
+func ProviderScope(provider [20]byte) []byte {
+	var w [32]byte
+	copy(w[12:], provider[:])
+	return w[:]
 }
 
 // RecordID is keccak256(abi.encode(uint8 kind, bytes32 platform, bytes32 digest,

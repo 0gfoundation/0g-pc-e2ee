@@ -552,7 +552,7 @@ func registryDecides(cfg ArchiveConfig, kind uint8, digest [32]byte, r *RecordRe
 }
 
 func registryStep(what string, v registry.Verdict) StepResult {
-	src := fmt.Sprintf("registry %s on chain %d", v.Deployment.Address, v.ChainID)
+	src := fmt.Sprintf("%s registry %s on chain %d", v.Env, v.Deployment.Address, v.ChainID)
 	switch v.Outcome {
 	case registry.Approved:
 		return pass("%s approved: %s (%s)", what, v.Detail, src)

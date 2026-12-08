@@ -1,4 +1,5 @@
 {
-  "16661": [],
-  "16602": []
+  "mainnet": {"chainId": 16661, "deployments": []},
+  "testnet": {"chainId": 16602, "deployments": []},
+  "staging": {"chainId": 16602, "deployments": []}
 }

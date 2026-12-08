@@ -21,9 +21,10 @@ package main
 // no timestamp is at best incomplete. A certificate is attested when one of its records
 // passes; a failing record beside it is reported, since anyone can file one.
 //
-// The registry is read at the chain's latest finalized block through -rpc-url (by
-// default the public endpoint of 0G mainnet for router-api.0g.ai, of the Galileo testnet
-// for any other domain); an unreachable endpoint leaves V6 and V7 incomplete.
+// The registry is that of the domain's environment (router-api.0g.ai: mainnet,
+// router-api-staging.0g.ai: staging; any other domain needs -environment), read at the
+// chain's latest finalized block through -rpc-url (by default the chain's public
+// endpoint); an unreachable endpoint leaves V6 and V7 incomplete.
 //
 // Offline as far as Intel goes, by default: the network is used for the release list
 // from GitHub, the registry, and for Sigstore's trust root over TUF (the snapshot embedded in this
@@ -69,8 +70,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	releaseRepo := fs.String("repo", defaultReleaseRepo, "owner/name to read releases from")
 	releaseAsset := fs.String("release-asset", defaultReleaseAsset, "release asset holding the deployment manifest")
 	osImages := fs.String("os-image-allowlist", "", "read approved OS images from this file instead of the embedded client/evidence/osimages.json")
-	chain := fs.Uint64("chain", 0, "chain id of the approval registry (default: 16661 for "+mainnetDomain+", 16602 otherwise)")
-	network := fs.String("network", "", "network the gateway serves, as the registry scopes it (default: mainnet for "+mainnetDomain+", testnet otherwise)")
+	environment := fs.String("environment", "", "registry environment the gateway belongs to: mainnet, testnet or staging (default: from -domain for the known domains; required otherwise)")
 	rpcURL := fs.String("rpc-url", "", "JSON-RPC endpoint for the registry's chain (default: the chain's public endpoint)")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
 	fs.Usage = func() {
@@ -124,7 +124,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 
 	cfg, err := certConfig(ctx, out, *online, *pccsURL, *releaseRepo, *releaseAsset, *osImages, *timeout)
 	if err == nil {
-		err = registryConfig(out, &cfg, d, *chain, *network, *rpcURL, *timeout)
+		err = registryConfig(out, &cfg, d, *environment, *rpcURL, *timeout)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "pcverify cert: %v\n", err)
@@ -238,50 +238,54 @@ func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string,
 	return cfg, nil
 }
 
-// mainnetDomain is the production gateway: its registry is on 0G mainnet (§8).
-const mainnetDomain = "router-api.0g.ai"
+// domainEnvironments are the gateways whose registry environment is known (§8). The
+// production domain is pinned: its certificates are never judged by another
+// environment's registry, whose publisher may hold a weaker key.
+var domainEnvironments = map[string]string{
+	"router-api.0g.ai":         registry.EnvMainnet,
+	"router-api-staging.0g.ai": registry.EnvStaging,
+}
 
 var defaultRPC = map[uint64]string{
 	registry.ChainMainnet: "https://evmrpc.0g.ai",
 	registry.ChainTestnet: "https://evmrpc-testnet.0g.ai",
 }
 
-// registryConfig points V6 and V7 at the approval registry (§8). A chain with no pinned
-// deployment covers no certificate, so the stand-in decides everything and no RPC is
-// made.
-func registryConfig(out io.Writer, cfg *evidence.ArchiveConfig, domain string, chain uint64, network, rpcURL string, timeout time.Duration) error {
-	if chain == 0 {
-		chain = registry.ChainTestnet
-		if domain == mainnetDomain {
-			chain = registry.ChainMainnet
-		}
+// registryConfig points V6 and V7 at the domain's environment's registry (§8). An
+// environment with no pinned deployment covers no certificate, so the stand-in decides
+// everything and no RPC is made.
+func registryConfig(out io.Writer, cfg *evidence.ArchiveConfig, domain, env, rpcURL string, timeout time.Duration) error {
+	known, isKnown := domainEnvironments[domain]
+	switch {
+	case env == "" && !isKnown:
+		return fmt.Errorf("no registry environment is known for %s: pass -environment (mainnet, testnet or staging)", domain)
+	case env == "":
+		env = known
+	case isKnown && env != known:
+		return fmt.Errorf("%s belongs to the %s registry, not %s", domain, known, env)
+	case !isKnown && env == registry.EnvMainnet:
+		return fmt.Errorf("only %s is judged by the mainnet registry", "router-api.0g.ai")
 	}
-	if network == "" {
-		network = "testnet"
-		if domain == mainnetDomain {
-			network = "mainnet"
-		}
-	}
-	if rpcURL == "" {
-		rpcURL = defaultRPC[chain]
-	}
-	if rpcURL == "" {
-		return fmt.Errorf("no default RPC endpoint for chain %d: pass -rpc-url", chain)
-	}
-	reg, err := registry.New(chain, rpcURL)
+	reg, err := registry.New(env, rpcURL)
 	if err != nil {
 		return err
 	}
-	scope := registry.NetworkScope(network)
+	if rpcURL == "" {
+		reg.RPC.URL = defaultRPC[reg.ChainID]
+	}
+	if reg.RPC.URL == "" {
+		return fmt.Errorf("no default RPC endpoint for chain %d: pass -rpc-url", reg.ChainID)
+	}
 	cfg.Registry = func(kind uint8, digest [32]byte, issued time.Time) registry.Verdict {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		return reg.Check(ctx, kind, digest, scope, issued)
+		// Gateway and OS image records have an empty scope (§8).
+		return reg.Check(ctx, kind, digest, nil, issued)
 	}
 	if len(reg.Deployments) == 0 {
-		fmt.Fprintf(out, "registry           none deployed on chain %d yet: the stand-in decides V6 and V7\n", chain)
+		fmt.Fprintf(out, "registry           %s: none deployed yet: the stand-in decides V6 and V7\n", env)
 	} else {
-		fmt.Fprintf(out, "registry           chain %d, network %q, %d deployment(s), read through %s\n", chain, network, len(reg.Deployments), rpcURL)
+		fmt.Fprintf(out, "registry           %s, chain %d, %d deployment(s), read through %s\n", env, reg.ChainID, len(reg.Deployments), reg.RPC.URL)
 	}
 	return nil
 }
@@ -292,9 +296,9 @@ func approvalSource(v *registry.Verdict) string {
 		return "stand-in"
 	}
 	if v.Deployment == nil {
-		return fmt.Sprintf("registry, chain %d", v.ChainID)
+		return fmt.Sprintf("%s registry, chain %d", v.Env, v.ChainID)
 	}
-	return fmt.Sprintf("registry %s, chain %d, read at block %d", v.Deployment.Address, v.ChainID, v.Finalized.Number)
+	return fmt.Sprintf("%s registry %s, chain %d, read at block %d", v.Env, v.Deployment.Address, v.ChainID, v.Finalized.Number)
 }
 
 func orUnknown(s string) string {

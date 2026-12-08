@@ -3,11 +3,12 @@
 Reads the 0G Private Computer approval registry (`PCRegistry`) and applies the rule of
 [GATEWAY-EVIDENCE.md §8](../../protocol/GATEWAY-EVIDENCE.md#8-approval-source).
 
-Pinned from `0gfoundation/0g-pc-trust` at commit `c495bff`
-(`refactor(contracts): kind is a number, scope opaque bytes`):
+Pinned from `0gfoundation/0g-pc-trust` at commit `bfa427b`
+(`docs(contracts): one contract per environment; scope holds no network`):
 
 - [`deployments.json`](deployments.json), copied from `contracts/deployments.json`.
-  Embedded in the build; never fetched. Empty for both chains until the first
+  Embedded in the build; never fetched. Keyed by environment (mainnet, testnet,
+  staging), each with its chain id. Every environment is empty until its first
   deployment, so today the registry covers no certificate and the §8 stand-in decides.
 - The ABI the package hand-decodes: `getRecord(bytes32)` returning eight static words,
   and the `UnknownRecord(bytes32)` revert. No Ethereum library is used.
@@ -20,7 +21,7 @@ TRUST=../0g-pc-trust FOUNDRY=~/.foundry/bin client/registry/testdata/record.sh
 ```
 
 `record.sh` deploys the contract twice on a local anvil (chain id 16602), drives
-records through every state the rule distinguishes (effective, timelocked, retired,
+records (empty scope) through every state the rule distinguishes (effective, timelocked, retired,
 revoked, compromised, replaced deployment, not yet finalized), runs each test case
 against it, and writes the JSON-RPC traffic to `testdata/rpc.json`. The unit tests
 replay that traffic, so they exercise the real contract's encoding without a node.
