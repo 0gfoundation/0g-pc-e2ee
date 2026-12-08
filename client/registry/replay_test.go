@@ -27,6 +27,8 @@ import (
 //	                             1100 publish a2 in reg2
 //	later, in reg2: publish 91 (os image), final but its eff is not; then publish 92,
 //	not final. "late" is the last block's time.
+//
+// A certificate issued before 100 is judged by reg1's records as backfilled ones.
 type scenario struct {
 	T0          int64        `json:"t0"`
 	Late        int64        `json:"late"`
@@ -49,7 +51,10 @@ var checkCases = []checkCase{
 	{"approved", ChainTestnet, KindGateway, "a1", nil, 250, Approved, "effective from block", 0},
 	{"issued before effective", ChainTestnet, KindGateway, "a1", nil, 150, Rejected, "after the certificate was issued", 0},
 	{"issued in the same second as eff", ChainTestnet, KindGateway, "a1", nil, 200, Approved, "", 0},
-	{"before the first deployment", ChainTestnet, KindGateway, "a1", nil, 50, NotCovered, "registry's first deployment", -1},
+	{"before the first deployment, backfilled", ChainTestnet, KindGateway, "a1", nil, 50, Approved, "backfilled record", 0},
+	{"before the first deployment, backfilled and retired", ChainTestnet, KindGateway, "b1", nil, 50, Approved, "backfilled record", 0},
+	{"before the first deployment, not backfilled", ChainTestnet, KindGateway, "ff", nil, 50, Rejected, "not backfilled", 0},
+	{"before the first deployment, backfilled and revoked", ChainTestnet, KindGateway, "c1", nil, 50, Rejected, "was revoked at block", 0},
 	{"retired, issued before", ChainTestnet, KindGateway, "b1", nil, 350, Approved, "still trusted", 0},
 	{"retired, issued after", ChainTestnet, KindGateway, "b1", nil, 650, Rejected, "was retired at block", 0},
 	{"revoked", ChainTestnet, KindGateway, "c1", nil, 450, Rejected, "was revoked at block", 0},
@@ -105,6 +110,9 @@ func (c checkCase) assert(t *testing.T, s scenario, v Verdict) {
 	t.Helper()
 	if v.Outcome != c.want || !strings.Contains(v.Detail, c.detail) {
 		t.Errorf("%s: %s %q, want %s containing %q", c.name, v.Outcome, v.Detail, c.want, c.detail)
+	}
+	if want := strings.HasPrefix(c.name, "before the first deployment"); v.Backfilled != want {
+		t.Errorf("%s: backfilled %v, want %v", c.name, v.Backfilled, want)
 	}
 	switch {
 	case c.dep < 0 && v.Deployment != nil:

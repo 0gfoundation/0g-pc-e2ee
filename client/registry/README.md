@@ -9,9 +9,9 @@ Pinned from `0gfoundation/0g-pc-trust`:
   `ad3eebc` on main (`chore(contracts): staging registry at 0xB6aE…C389 from block 69765842`).
   Embedded in the build; never fetched. Keyed by environment (mainnet,
   staging), each with its chain id. staging has one deployment, on Galileo from
-  block 69765842 (2026-12-08 08:54:38 UTC): it decides staging certificates issued from
-  then on. mainnet has none yet, so the §8 stand-in still decides every mainnet
-  certificate.
+  block 69765842 (2026-12-08 08:54:38 UTC): it decides every staging certificate,
+  those issued earlier by their backfilled records (§8). mainnet has none yet, so the
+  §8 stand-in still decides every mainnet certificate.
 - The ABI the package hand-decodes, as of `bfa427b`: `getRecord(bytes32)` returning eight static words,
   and the `UnknownRecord(bytes32)` revert. No Ethereum library is used.
 

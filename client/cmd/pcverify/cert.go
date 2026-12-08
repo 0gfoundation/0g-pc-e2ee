@@ -298,7 +298,11 @@ func approvalSource(v *registry.Verdict) string {
 	if v.Deployment == nil {
 		return fmt.Sprintf("%s registry, chain %d", v.Env, v.ChainID)
 	}
-	return fmt.Sprintf("%s registry %s, chain %d, read at block %d", v.Env, v.Deployment.Address, v.ChainID, v.Finalized.Number)
+	src := fmt.Sprintf("%s registry %s, chain %d, read at block %d", v.Env, v.Deployment.Address, v.ChainID, v.Finalized.Number)
+	if v.Backfilled {
+		src += ", by backfilled records (issued before its first deployment)"
+	}
+	return src
 }
 
 func orUnknown(s string) string {
