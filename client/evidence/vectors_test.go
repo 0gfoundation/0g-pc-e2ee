@@ -123,44 +123,7 @@ func TestGatewayEvidenceVectors(t *testing.T) {
 			if v.Online {
 				t.Skip("online vector")
 			}
-			fsys := fstest.MapFS{}
-			for _, r := range v.Records {
-				for p, val := range r.Files {
-					fsys[path.Join(r.Dir.CertSHA256, r.Dir.QuoteSHA256, p)] = &fstest.MapFile{Data: content(t, val)}
-				}
-			}
-			for h, val := range v.AppCompose {
-				fsys[path.Join("app-compose", h+".json")] = &fstest.MapFile{Data: content(t, val)}
-			}
-			cfg := evidence.ArchiveConfig{VerifyQuote: archiveVerifier()}
-			if v.SigstoreTrustedRoot == "" {
-				t.Fatal("the vector pins no Sigstore trust root")
-			}
-			pv, err := provenance.NewWithTrustedRoot(content(t, v.SigstoreTrustedRoot))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg.VerifyTimestamp = func(digest [32]byte, bundle []byte) (time.Time, string, error) {
-				ts, err := pv.VerifyTimestamp(digest, bundle)
-				return ts.Time, ts.Signer, err
-			}
-			for _, r := range v.Approval.Releases {
-				cfg.Releases = append(cfg.Releases, evidence.ExpectedCompose{Label: r.Tag, Content: content(t, r.Compose)})
-			}
-			for _, im := range v.Approval.OSImages {
-				var bc attest.BootChain
-				for _, reg := range []struct {
-					hex string
-					dst []byte
-				}{{im.MRTD, bc.MRTD[:]}, {im.RTMR1, bc.RTMR1[:]}, {im.RTMR2, bc.RTMR2[:]}} {
-					b, err := hex.DecodeString(reg.hex)
-					if err != nil || len(b) != len(reg.dst) {
-						t.Fatalf("os image %s: bad register", im.Name)
-					}
-					copy(reg.dst, b)
-				}
-				cfg.OSImages = append(cfg.OSImages, evidence.OSImage{Name: im.Name, BootChain: bc})
-			}
+			fsys, cfg := vectorInput(t, v)
 
 			res, err := evidence.VerifyArchivedCert(fsys, v.Domain, v.CertSHA256, cfg)
 			if err != nil {
@@ -212,4 +175,61 @@ func TestGatewayEvidenceVectors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// vectorInput builds the archive and the configuration a vector describes.
+func vectorInput(t *testing.T, v gatewayVector) (fstest.MapFS, evidence.ArchiveConfig) {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	for _, r := range v.Records {
+		for p, val := range r.Files {
+			fsys[path.Join(r.Dir.CertSHA256, r.Dir.QuoteSHA256, p)] = &fstest.MapFile{Data: content(t, val)}
+		}
+	}
+	for h, val := range v.AppCompose {
+		fsys[path.Join("app-compose", h+".json")] = &fstest.MapFile{Data: content(t, val)}
+	}
+	cfg := evidence.ArchiveConfig{VerifyQuote: archiveVerifier()}
+	if v.SigstoreTrustedRoot == "" {
+		t.Fatal("the vector pins no Sigstore trust root")
+	}
+	pv, err := provenance.NewWithTrustedRoot(content(t, v.SigstoreTrustedRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.VerifyTimestamp = func(digest [32]byte, bundle []byte) (time.Time, string, error) {
+		ts, err := pv.VerifyTimestamp(digest, bundle)
+		return ts.Time, ts.Signer, err
+	}
+	for _, r := range v.Approval.Releases {
+		cfg.Releases = append(cfg.Releases, evidence.ExpectedCompose{Label: r.Tag, Content: content(t, r.Compose)})
+	}
+	for _, im := range v.Approval.OSImages {
+		var bc attest.BootChain
+		for _, reg := range []struct {
+			hex string
+			dst []byte
+		}{{im.MRTD, bc.MRTD[:]}, {im.RTMR1, bc.RTMR1[:]}, {im.RTMR2, bc.RTMR2[:]}} {
+			b, err := hex.DecodeString(reg.hex)
+			if err != nil || len(b) != len(reg.dst) {
+				t.Fatalf("os image %s: bad register", im.Name)
+			}
+			copy(reg.dst, b)
+		}
+		cfg.OSImages = append(cfg.OSImages, evidence.OSImage{Name: im.Name, BootChain: bc})
+	}
+	return fsys, cfg
+}
+
+func loadVector(t *testing.T, name string) gatewayVector {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(vectorDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v gatewayVector
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

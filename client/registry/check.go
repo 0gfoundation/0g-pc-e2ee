@@ -1,0 +1,269 @@
+package registry
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// Outcome is the registry's answer for one record (GATEWAY-EVIDENCE.md §8).
+type Outcome string
+
+const (
+	// NotCovered: no deployment existed at the issuance time. The stand-in decides.
+	NotCovered Outcome = "not_covered"
+	// Approved: approved at issuance and still trusted.
+	Approved Outcome = "approved"
+	// Rejected: not approved at issuance, or no longer trusted. Detail says which.
+	Rejected Outcome = "rejected"
+	// Unknown: the chain could not be read, or answered something unusable.
+	Unknown Outcome = "unknown"
+)
+
+// Verdict is one record checked against the registry.
+type Verdict struct {
+	Outcome Outcome
+	Detail  string
+	// Set once the deployment is known.
+	ChainID    uint64
+	Deployment *Deployment
+	RecordID   [32]byte
+	// Finalized is the block the record was read at.
+	Finalized Block
+	// Record is set when the record exists.
+	Record *Record
+}
+
+// Registry checks records on one chain, for one scope.
+type Registry struct {
+	ChainID     uint64
+	Deployments []Deployment
+	RPC         *RPC
+
+	mu     sync.Mutex
+	chain  bool // the endpoint's chain id was checked
+	blocks map[uint64]Block
+	final  *Block
+}
+
+// New returns a registry for chainID with its pinned deployments, read through url.
+func New(chainID uint64, url string) (*Registry, error) {
+	ds, err := Deployments(chainID)
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{ChainID: chainID, Deployments: ds, RPC: &RPC{URL: url}}, nil
+}
+
+// Check applies §8 to the record (kind, PlatformDstack, digest, scope) for a
+// certificate issued at issued.
+func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope []byte, issued time.Time) Verdict {
+	v := Verdict{ChainID: g.ChainID, RecordID: RecordID(kind, PlatformDstack, digest, scope)}
+	if len(g.Deployments) == 0 {
+		v.Outcome, v.Detail = NotCovered, fmt.Sprintf("chain %d has no registry deployment", g.ChainID)
+		return v
+	}
+	unknown := func(format string, a ...any) Verdict {
+		v.Outcome, v.Detail = Unknown, fmt.Sprintf(format, a...)
+		return v
+	}
+	if issued.IsZero() {
+		return unknown("the certificate has no issuance time (no embedded SCT), so no deployment can be chosen")
+	}
+	if err := g.checkChain(ctx); err != nil {
+		return unknown("%v", err)
+	}
+	fin, err := g.finalized(ctx)
+	if err != nil {
+		return unknown("finalized block: %v", err)
+	}
+	v.Finalized = fin
+
+	// Which deployment: the last one that existed at the issuance time. A deployment
+	// starting after the finalized block does not exist yet.
+	var dep *Deployment
+	for i := range g.Deployments {
+		d := &g.Deployments[i]
+		if d.FromBlock > fin.Number {
+			break
+		}
+		b, err := g.block(ctx, d.FromBlock)
+		if err != nil {
+			return unknown("block %d: %v", d.FromBlock, err)
+		}
+		if !atOrBefore(b, issued) {
+			break
+		}
+		dep = d
+	}
+	if dep == nil {
+		v.Outcome = NotCovered
+		v.Detail = fmt.Sprintf("issued %s, before the first registry deployment on chain %d", issued.UTC().Format(time.RFC3339), g.ChainID)
+		return v
+	}
+	v.Deployment = dep
+
+	rec, found, err := g.getRecord(ctx, dep.Address, v.RecordID, fin.Number)
+	if err != nil {
+		return unknown("getRecord(%x) at %s, block %d: %v", v.RecordID, dep.Address, fin.Number, err)
+	}
+	if !found {
+		v.Outcome, v.Detail = Rejected, fmt.Sprintf("record %x is not in the registry", v.RecordID)
+		return v
+	}
+	v.Record = &rec
+	if rec.Kind != kind || rec.Platform != PlatformDstack || rec.Digest != digest || rec.ScopeHash != keccak(scope) {
+		return unknown("record %x does not hold the key it is filed under", v.RecordID)
+	}
+
+	reject := func(format string, a ...any) Verdict {
+		v.Outcome, v.Detail = Rejected, fmt.Sprintf(format, a...)
+		return v
+	}
+	at := func(n uint64) (string, error) {
+		b, err := g.block(ctx, n)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("block %d (%s)", n, blockTime(b).Format(time.RFC3339)), nil
+	}
+
+	// Still trusted: neither revoked nor compromised, whenever the certificate was
+	// issued. Checked first: it is the stronger statement.
+	if rec.CompromisedFrom != 0 {
+		s, err := at(rec.CompromisedFrom)
+		if err != nil {
+			return unknown("block %d: %v", rec.CompromisedFrom, err)
+		}
+		return reject("record %x was compromised from %s", v.RecordID, s)
+	}
+	if rec.Rev != 0 {
+		s, err := at(rec.Rev)
+		if err != nil {
+			return unknown("block %d: %v", rec.Rev, err)
+		}
+		return reject("record %x was revoked at %s", v.RecordID, s)
+	}
+
+	// Approved at issuance.
+	if rec.Eff > fin.Number {
+		return reject("record %x takes effect at block %d, after the finalized block %d", v.RecordID, rec.Eff, fin.Number)
+	}
+	eb, err := g.block(ctx, rec.Eff)
+	if err != nil {
+		return unknown("block %d: %v", rec.Eff, err)
+	}
+	if !atOrBefore(eb, issued) {
+		return reject("record %x took effect at block %d (%s), after the certificate was issued (%s)",
+			v.RecordID, rec.Eff, blockTime(eb).Format(time.RFC3339), issued.UTC().Format(time.RFC3339))
+	}
+	if rec.Ret != 0 {
+		rb, err := g.block(ctx, rec.Ret)
+		if err != nil {
+			return unknown("block %d: %v", rec.Ret, err)
+		}
+		if atOrBefore(rb, issued) {
+			return reject("record %x was retired at block %d (%s), before the certificate was issued (%s)",
+				v.RecordID, rec.Ret, blockTime(rb).Format(time.RFC3339), issued.UTC().Format(time.RFC3339))
+		}
+	}
+	v.Outcome = Approved
+	v.Detail = fmt.Sprintf("record %x, effective from block %d", v.RecordID, rec.Eff)
+	if rec.Ret != 0 {
+		v.Detail += fmt.Sprintf(", retired at block %d (after issuance; still trusted)", rec.Ret)
+	}
+	return v
+}
+
+// atOrBefore: block b is at or before t when its timestamp is. Block timestamps are
+// whole seconds; t keeps its sub-second part, so a block in the same second as t is
+// at or before it.
+func atOrBefore(b Block, t time.Time) bool {
+	return !blockTime(b).After(t)
+}
+
+func blockTime(b Block) time.Time { return time.Unix(int64(b.Timestamp), 0).UTC() }
+
+func (g *Registry) checkChain(ctx context.Context) error {
+	g.mu.Lock()
+	ok := g.chain
+	g.mu.Unlock()
+	if ok {
+		return nil
+	}
+	id, err := g.RPC.ChainID(ctx)
+	if err != nil {
+		return err
+	}
+	if id != g.ChainID {
+		return fmt.Errorf("the RPC endpoint serves chain %d, not %d", id, g.ChainID)
+	}
+	g.mu.Lock()
+	g.chain = true
+	g.mu.Unlock()
+	return nil
+}
+
+// finalized is read once per Registry, so every record of a run is read at the same
+// block.
+func (g *Registry) finalized(ctx context.Context) (Block, error) {
+	g.mu.Lock()
+	f := g.final
+	g.mu.Unlock()
+	if f != nil {
+		return *f, nil
+	}
+	b, err := g.RPC.BlockByTag(ctx, "finalized")
+	if err != nil {
+		return Block{}, err
+	}
+	g.mu.Lock()
+	g.final = &b
+	g.mu.Unlock()
+	return b, nil
+}
+
+func (g *Registry) block(ctx context.Context, n uint64) (Block, error) {
+	g.mu.Lock()
+	b, ok := g.blocks[n]
+	g.mu.Unlock()
+	if ok {
+		return b, nil
+	}
+	b, err := g.RPC.BlockByNumber(ctx, n)
+	if err != nil {
+		return Block{}, err
+	}
+	g.mu.Lock()
+	if g.blocks == nil {
+		g.blocks = map[uint64]Block{}
+	}
+	g.blocks[n] = b
+	g.mu.Unlock()
+	return b, nil
+}
+
+// getRecord calls getRecord(id). found is false when the contract reverts with
+// UnknownRecord(id); any other revert or failure is an error.
+func (g *Registry) getRecord(ctx context.Context, addr string, id [32]byte, at uint64) (Record, bool, error) {
+	data := append(selGetRecord[:], id[:]...)
+	out, err := g.RPC.Call(ctx, addr, data, at)
+	if err != nil {
+		if rd, ok := revertData(err); ok {
+			want := append(selUnknownRecord[:], id[:]...)
+			if bytes.Equal(rd, want) {
+				return Record{}, false, nil
+			}
+			return Record{}, false, fmt.Errorf("reverted with 0x%s", hex.EncodeToString(rd))
+		}
+		return Record{}, false, err
+	}
+	if len(out) == 0 {
+		return Record{}, false, fmt.Errorf("no code at %s at block %d", addr, at)
+	}
+	r, err := decodeRecord(out)
+	return r, true, err
+}

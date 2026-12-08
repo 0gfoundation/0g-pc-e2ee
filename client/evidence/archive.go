@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
 
@@ -89,8 +90,14 @@ type ArchiveConfig struct {
 	// when the list could not be obtained, which leaves V6 incomplete.
 	Releases    []ExpectedCompose
 	ReleasesErr error
-	// OSImages are the approved OS images (§8). Empty leaves V7 incomplete.
+	// OSImages are the approved OS images (§8 stand-in). Empty leaves V7 incomplete
+	// when the stand-in decides.
 	OSImages []OSImage
+	// Registry, when set, checks a record against the registry (§8) for a certificate
+	// issued at issued (zero: the leaf embeds no SCT). It decides V6 and V7 for every
+	// certificate it covers; the stand-in decides the rest. Nil: the stand-in decides
+	// everything, as before the registry existed (tests, and builds that pin no chain).
+	Registry func(kind uint8, digest [32]byte, issued time.Time) registry.Verdict
 }
 
 // RecordResult is one record's verification.
@@ -113,6 +120,12 @@ type RecordResult struct {
 	Release         string
 	OSImage         string
 	RTMR0           string
+	// Issued is the leaf's issuance time (§8): its earliest embedded SCT.
+	Issued time.Time
+	// ComposeApproval and OSImageApproval say which source decided V6 and V7 (§8):
+	// the registry's verdict, or nil for the stand-in.
+	ComposeApproval *registry.Verdict
+	OSImageApproval *registry.Verdict
 }
 
 // CertResult is the verification of one certificate (§6.3).
@@ -230,6 +243,7 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 		}
 		leaf = chain[0]
 		r.NotBefore = leaf.NotBefore.UTC()
+		r.Issued, _ = IssuanceTime(leaf)
 		certSum, quoteSum := sha256.Sum256(leaf.Raw), sha256.Sum256(quoteJSON)
 		switch c, q := hex.EncodeToString(certSum[:]), hex.EncodeToString(quoteSum[:]); {
 		case c != certDir:
@@ -312,15 +326,7 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 	}
 
 	// V7 — OS image.
-	switch img := CheckOSImage(cfg.OSImages, body.Measurement); {
-	case !img.Configured:
-		set(6, incompletef("no approved OS images to compare against"))
-	case img.Err != nil:
-		set(6, failf("%v (mrtd %x, rtmr1 %x, rtmr2 %x)", img.Err, img.Observed.MRTD, img.Observed.RTMR1, img.Observed.RTMR2))
-	default:
-		r.OSImage = img.Matched
-		set(6, pass("%s", img.Matched))
-	}
+	set(6, checkOSImageArchived(body.Measurement, cfg, &r))
 	return r
 }
 
@@ -468,13 +474,18 @@ func listJSON(fsys fs.FS, dir string) []string {
 }
 
 // checkCodeIdentityArchived is V6: recover the compose hash, then require it approved
-// (§8 stand-in: its manifest's docker_compose_file is a published release's).
+// (§8): by the registry when it covers the certificate, otherwise by the stand-in (its
+// manifest's docker_compose_file is a published release's).
 func checkCodeIdentityArchived(fsys fs.FS, quoteJSON []byte, body attest.QuoteBody, cfg ArchiveConfig, r *RecordResult) StepResult {
 	h, err := ComposeHashOf(body.MRConfigID, quoteJSON, body.Measurement.RTMR3)
 	if err != nil {
 		return incompletef("%v", err)
 	}
 	r.ComposeHash = hex.EncodeToString(h[:])
+	if v, decided := registryDecides(cfg, registry.KindGateway, h, r); decided {
+		r.ComposeApproval = &v
+		return registryStep("compose hash "+r.ComposeHash, v)
+	}
 	if cfg.ReleasesErr != nil {
 		return incompletef("compose hash %s: the release list could not be read: %v", r.ComposeHash, cfg.ReleasesErr)
 	}
@@ -500,6 +511,56 @@ func checkCodeIdentityArchived(fsys fs.FS, quoteJSON []byte, body attest.QuoteBo
 	}
 	r.Release = label
 	return pass("compose hash %s is release %s", r.ComposeHash, label)
+}
+
+// checkOSImageArchived is V7: the guest OS approved (§8), by the registry when it covers
+// the certificate, otherwise by the stand-in allowlist.
+func checkOSImageArchived(m attest.Measurement, cfg ArchiveConfig, r *RecordResult) StepResult {
+	if v, decided := registryDecides(cfg, registry.KindOSImage, OSImageDigest(attest.BootChainOf(m)), r); decided {
+		r.OSImageApproval = &v
+		return registryStep(fmt.Sprintf("OS image (mrtd %x, rtmr1 %x, rtmr2 %x)", m.MRTD, m.RTMR1, m.RTMR2), v)
+	}
+	switch img := CheckOSImage(cfg.OSImages, m); {
+	case !img.Configured:
+		return incompletef("no approved OS images to compare against")
+	case img.Err != nil:
+		return failf("%v (mrtd %x, rtmr1 %x, rtmr2 %x)", img.Err, img.Observed.MRTD, img.Observed.RTMR1, img.Observed.RTMR2)
+	default:
+		r.OSImage = img.Matched
+		return pass("%s (stand-in allowlist)", img.Matched)
+	}
+}
+
+// OSImageDigest is the registry digest of an OS image (§8): SHA-256(MRTD ‖ RTMR1 ‖
+// RTMR2), 144 bytes in.
+func OSImageDigest(bc attest.BootChain) [32]byte {
+	b := make([]byte, 0, 144)
+	b = append(b, bc.MRTD[:]...)
+	b = append(b, bc.RTMR1[:]...)
+	b = append(b, bc.RTMR2[:]...)
+	return sha256.Sum256(b)
+}
+
+// registryDecides asks the registry about one record. decided is false when there is
+// no registry or it does not cover the certificate: the stand-in decides.
+func registryDecides(cfg ArchiveConfig, kind uint8, digest [32]byte, r *RecordResult) (registry.Verdict, bool) {
+	if cfg.Registry == nil {
+		return registry.Verdict{}, false
+	}
+	v := cfg.Registry(kind, digest, r.Issued)
+	return v, v.Outcome != registry.NotCovered
+}
+
+func registryStep(what string, v registry.Verdict) StepResult {
+	src := fmt.Sprintf("registry %s on chain %d", v.Deployment.Address, v.ChainID)
+	switch v.Outcome {
+	case registry.Approved:
+		return pass("%s approved: %s (%s)", what, v.Detail, src)
+	case registry.Rejected:
+		return failf("%s not approved: %s (%s)", what, v.Detail, src)
+	default:
+		return incompletef("%s: the registry could not be read: %s", what, v.Detail)
+	}
 }
 
 func firstLine(err error) string {
