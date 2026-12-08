@@ -27,8 +27,9 @@ const (
 type Verdict struct {
 	Outcome Outcome
 	Detail  string
+	Env     string
+	ChainID uint64
 	// Set once the deployment is known.
-	ChainID    uint64
 	Deployment *Deployment
 	RecordID   [32]byte
 	// Finalized is the block the record was read at.
@@ -37,8 +38,9 @@ type Verdict struct {
 	Record *Record
 }
 
-// Registry checks records on one chain, for one scope.
+// Registry checks records in one environment's registry.
 type Registry struct {
+	Env         string
 	ChainID     uint64
 	Deployments []Deployment
 	RPC         *RPC
@@ -49,21 +51,21 @@ type Registry struct {
 	final  *Block
 }
 
-// New returns a registry for chainID with its pinned deployments, read through url.
-func New(chainID uint64, url string) (*Registry, error) {
-	ds, err := Deployments(chainID)
+// New returns env's registry with its pinned deployments, read through url.
+func New(env, url string) (*Registry, error) {
+	e, err := Deployments(env)
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{ChainID: chainID, Deployments: ds, RPC: &RPC{URL: url}}, nil
+	return &Registry{Env: env, ChainID: e.ChainID, Deployments: e.Deployments, RPC: &RPC{URL: url}}, nil
 }
 
 // Check applies §8 to the record (kind, PlatformDstack, digest, scope) for a
 // certificate issued at issued.
 func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope []byte, issued time.Time) Verdict {
-	v := Verdict{ChainID: g.ChainID, RecordID: RecordID(kind, PlatformDstack, digest, scope)}
+	v := Verdict{Env: g.Env, ChainID: g.ChainID, RecordID: RecordID(kind, PlatformDstack, digest, scope)}
 	if len(g.Deployments) == 0 {
-		v.Outcome, v.Detail = NotCovered, fmt.Sprintf("chain %d has no registry deployment", g.ChainID)
+		v.Outcome, v.Detail = NotCovered, fmt.Sprintf("the %s registry has no deployment yet", g.Env)
 		return v
 	}
 	unknown := func(format string, a ...any) Verdict {
@@ -101,7 +103,7 @@ func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope
 	}
 	if dep == nil {
 		v.Outcome = NotCovered
-		v.Detail = fmt.Sprintf("issued %s, before the first registry deployment on chain %d", issued.UTC().Format(time.RFC3339), g.ChainID)
+		v.Detail = fmt.Sprintf("issued %s, before the %s registry's first deployment", issued.UTC().Format(time.RFC3339), g.Env)
 		return v
 	}
 	v.Deployment = dep

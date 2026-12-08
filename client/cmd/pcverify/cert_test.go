@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,24 +59,31 @@ func TestWorse(t *testing.T) {
 	}
 }
 
-func TestRegistryConfigDefaults(t *testing.T) {
+func TestRegistryConfigEnvironment(t *testing.T) {
 	for _, c := range []struct {
-		domain, want string
+		domain, env, want, err string
 	}{
-		{"router-api.0g.ai", `chain 16661`},
-		{"router-api-staging.0g.ai", `chain 16602`},
+		{"router-api.0g.ai", "", "mainnet", ""},
+		{"router-api-staging.0g.ai", "", "staging", ""},
+		{"router-api-staging.0g.ai", "staging", "staging", ""},
+		{"gateway.example", "testnet", "testnet", ""},
+		{"gateway.example", "", "", "pass -environment"},
+		{"router-api.0g.ai", "testnet", "", "belongs to the mainnet registry"},
+		{"router-api-staging.0g.ai", "mainnet", "", "belongs to the staging registry"},
+		{"gateway.example", "mainnet", "", "only router-api.0g.ai"},
+		{"gateway.example", "devnet", "", "names no environment"},
 	} {
 		var out strings.Builder
 		var cfg evidence.ArchiveConfig
-		if err := registryConfig(&out, &cfg, c.domain, 0, "", "", time.Second); err != nil {
-			t.Fatal(err)
+		err := registryConfig(&out, &cfg, c.domain, c.env, "", time.Second)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s -environment %q: err %v, want %q", c.domain, c.env, err, c.err)
+			}
+			continue
 		}
-		if !strings.Contains(out.String(), c.want) || cfg.Registry == nil {
-			t.Errorf("%s: %q, want %s", c.domain, out.String(), c.want)
+		if err != nil || cfg.Registry == nil || !strings.HasPrefix(out.String(), "registry           "+c.want+":") {
+			t.Errorf("%s -environment %q: %q, %v; want %s", c.domain, c.env, out.String(), err, c.want)
 		}
-	}
-	var cfg evidence.ArchiveConfig
-	if err := registryConfig(io.Discard, &cfg, "x", 31337, "", "", time.Second); err == nil {
-		t.Error("an unknown chain with no -rpc-url was accepted")
 	}
 }

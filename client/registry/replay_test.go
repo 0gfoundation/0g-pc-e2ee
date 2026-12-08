@@ -17,7 +17,7 @@ import (
 )
 
 // The scenario (testdata/record.sh): two real PCRegistry deployments on anvil, chain
-// 16602, scope "testnet". Times are seconds after t0.
+// 16602, every record with an empty scope. Times are seconds after t0.
 //
 //	100  deploy reg1             600  retire b1
 //	200  publish a1 (gateway)    700  revoke c1
@@ -38,7 +38,7 @@ type checkCase struct {
 	chainID uint64
 	kind    uint8
 	digest  string // hex, left-padded to 32 bytes
-	network string
+	scope   []byte
 	at      int64 // issuance, seconds after t0; -1: the late publication's time
 	want    Outcome
 	detail  string // substring of Detail
@@ -46,23 +46,23 @@ type checkCase struct {
 }
 
 var checkCases = []checkCase{
-	{"approved", ChainTestnet, KindGateway, "a1", "testnet", 250, Approved, "effective from block", 0},
-	{"issued before effective", ChainTestnet, KindGateway, "a1", "testnet", 150, Rejected, "after the certificate was issued", 0},
-	{"issued in the same second as eff", ChainTestnet, KindGateway, "a1", "testnet", 200, Approved, "", 0},
-	{"before the first deployment", ChainTestnet, KindGateway, "a1", "testnet", 50, NotCovered, "before the first registry deployment", -1},
-	{"retired, issued before", ChainTestnet, KindGateway, "b1", "testnet", 350, Approved, "still trusted", 0},
-	{"retired, issued after", ChainTestnet, KindGateway, "b1", "testnet", 650, Rejected, "was retired at block", 0},
-	{"revoked", ChainTestnet, KindGateway, "c1", "testnet", 450, Rejected, "was revoked at block", 0},
-	{"compromised", ChainTestnet, KindOSImage, "e1", "testnet", 550, Rejected, "was compromised from block", 0},
-	{"unknown digest", ChainTestnet, KindGateway, "ff", "testnet", 250, Rejected, "is not in the registry", 0},
-	{"wrong kind", ChainTestnet, KindOSImage, "a1", "testnet", 250, Rejected, "is not in the registry", 0},
-	{"wrong network", ChainTestnet, KindGateway, "a1", "mainnet", 250, Rejected, "is not in the registry", 0},
-	{"records are not carried over", ChainTestnet, KindGateway, "a1", "testnet", 1150, Rejected, "is not in the registry", 1},
-	{"second deployment", ChainTestnet, KindGateway, "a2", "testnet", 1150, Approved, "", 1},
-	{"second deployment's record, issued under the first", ChainTestnet, KindGateway, "a2", "testnet", 900, Rejected, "is not in the registry", 0},
-	{"effective after the finalized block", ChainTestnet, KindOSImage, "91", "testnet", -1, Rejected, "after the finalized block", 1},
-	{"published after the finalized block", ChainTestnet, KindGateway, "92", "testnet", -1, Rejected, "is not in the registry", 1},
-	{"wrong chain", ChainMainnet, KindGateway, "a1", "testnet", 250, Unknown, "serves chain 16602, not 16661", -1},
+	{"approved", ChainTestnet, KindGateway, "a1", nil, 250, Approved, "effective from block", 0},
+	{"issued before effective", ChainTestnet, KindGateway, "a1", nil, 150, Rejected, "after the certificate was issued", 0},
+	{"issued in the same second as eff", ChainTestnet, KindGateway, "a1", nil, 200, Approved, "", 0},
+	{"before the first deployment", ChainTestnet, KindGateway, "a1", nil, 50, NotCovered, "registry's first deployment", -1},
+	{"retired, issued before", ChainTestnet, KindGateway, "b1", nil, 350, Approved, "still trusted", 0},
+	{"retired, issued after", ChainTestnet, KindGateway, "b1", nil, 650, Rejected, "was retired at block", 0},
+	{"revoked", ChainTestnet, KindGateway, "c1", nil, 450, Rejected, "was revoked at block", 0},
+	{"compromised", ChainTestnet, KindOSImage, "e1", nil, 550, Rejected, "was compromised from block", 0},
+	{"unknown digest", ChainTestnet, KindGateway, "ff", nil, 250, Rejected, "is not in the registry", 0},
+	{"wrong kind", ChainTestnet, KindOSImage, "a1", nil, 250, Rejected, "is not in the registry", 0},
+	{"wrong scope", ChainTestnet, KindGateway, "a1", ProviderScope([20]byte{19: 0xaa}), 250, Rejected, "is not in the registry", 0},
+	{"records are not carried over", ChainTestnet, KindGateway, "a1", nil, 1150, Rejected, "is not in the registry", 1},
+	{"second deployment", ChainTestnet, KindGateway, "a2", nil, 1150, Approved, "", 1},
+	{"second deployment's record, issued under the first", ChainTestnet, KindGateway, "a2", nil, 900, Rejected, "is not in the registry", 0},
+	{"effective after the finalized block", ChainTestnet, KindOSImage, "91", nil, -1, Rejected, "after the finalized block", 1},
+	{"published after the finalized block", ChainTestnet, KindGateway, "92", nil, -1, Rejected, "is not in the registry", 1},
+	{"wrong chain", ChainMainnet, KindGateway, "a1", nil, 250, Unknown, "serves chain 16602, not 16661", -1},
 }
 
 func (s scenario) issued() time.Time { return time.Unix(s.T0+250, 0) }
@@ -91,14 +91,14 @@ func digest32(h string) [32]byte {
 }
 
 func (c checkCase) run(s scenario, url string, hc *http.Client) Verdict {
-	g := &Registry{ChainID: c.chainID, Deployments: s.Deployments, RPC: &RPC{URL: url, Client: hc}}
+	g := &Registry{Env: EnvTestnet, ChainID: c.chainID, Deployments: s.Deployments, RPC: &RPC{URL: url, Client: hc}}
 	at := c.at
 	if at < 0 {
 		at = s.Late - s.T0
 	}
 	// Half a second in, as an SCT has milliseconds a block timestamp does not.
 	issued := time.Unix(s.T0+at, 500e6)
-	return g.Check(context.Background(), c.kind, digest32(c.digest), NetworkScope(c.network), issued)
+	return g.Check(context.Background(), c.kind, digest32(c.digest), c.scope, issued)
 }
 
 func (c checkCase) assert(t *testing.T, s scenario, v Verdict) {

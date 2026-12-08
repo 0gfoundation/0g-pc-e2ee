@@ -470,11 +470,16 @@ The verifier needs two predicates: is a compose hash approved, and is an
 (`MRTD`, `RTMR1`, `RTMR2`) triple an approved OS image.
 
 **Registry.** The `0g-pc-trust` registry contract (`PCRegistry`) holds approvals as
-records. A network's registry is the list of its deployments in that repository's
-`contracts/deployments.json`, each covering a block range; the verifier pins that file
-and the ABI at a released version. The gateway's registry is on 0G mainnet (chain
-16661) for the production domain, and on the 0G Galileo testnet (chain 16602) for every
-other environment.
+records. Each environment has its own registry: mainnet on 0G mainnet (chain 16661),
+testnet and staging each on the 0G Galileo testnet (chain 16602). An environment's
+registry is its list of deployments in that repository's `contracts/deployments.json`,
+each covering a block range; the verifier pins that file and the ABI at a released
+version. A record's environment is the contract it is in, never a field of it.
+
+The gateway's environment comes from its domain: `router-api.0g.ai` is mainnet and
+`router-api-staging.0g.ai` is staging. The verifier MUST NOT judge the production
+domain by another environment's registry, and MUST NOT judge any other domain by
+mainnet's. For a domain not listed here the caller names the environment.
 
 *Record ids.* A record's id is
 `keccak256(abi.encode(uint8 kind, bytes32 platform, bytes32 digest, bytes32 scopeHash))`
@@ -485,13 +490,15 @@ with `scopeHash = keccak256(scope)`. For this section:
 | `kind` | 0 (`GATEWAY`) | 1 (`OS_IMAGE`) |
 | `platform` | `"dstack"`, left-aligned and zero-padded | same |
 | `digest` | the compose hash | `SHA-256(MRTD ‖ RTMR1 ‖ RTMR2)`, 144 bytes in |
-| `scope` | `abi.encode(string network, address[] providers)` with the network the gateway serves (`mainnet`, `testnet`) and no providers | same |
+| `scope` | empty | empty |
 
-A provider record (kind 2) names exactly one provider in its scope. The verifier
-computes the id and reads the record with `getRecord(id)`. A record that does not exist
-(the call reverts with `UnknownRecord(id)`) is not approved. A record whose stored kind,
-platform, digest or scope hash differs from the key it was read under is not a
-registry's answer: incomplete.
+A provider record (kind 2) has scope `abi.encode(address provider)`, exactly one
+provider: it approves a reviewed compose and admits that operator, so one operator's
+approval can be revoked alone. The verifier computes the id and reads the record with
+`getRecord(id)`. A record that does not exist (the call reverts with
+`UnknownRecord(id)`) is not approved. A record whose stored kind, platform, digest or
+scope hash differs from the key it was read under is not a registry's answer:
+incomplete.
 
 *Issuance time.* The rule is about when the certificate was issued, and `notBefore`
 does not say: CAs backdate it (Let's Encrypt by about an hour). The issuance time `I`
@@ -499,16 +506,17 @@ is the earliest timestamp among the version-1 Signed Certificate Timestamps embe
 the leaf (RFC 6962 §3.3, extension `1.3.6.1.4.1.11129.2.4.2`). The verifier does not
 verify the SCTs' signatures: they are part of what the CA signed, and a CA is already
 trusted not to misrepresent issuance (Certificate Transparency is how that trust is
-checked). A leaf with no embedded SCT has no issuance time: unless the network has no
-deployment, V6 and V7 are incomplete.
+checked). A leaf with no embedded SCT has no issuance time: unless the environment has
+no deployment, V6 and V7 are incomplete.
 
 *Time.* Times are compared through block timestamps, which are whole seconds: a block
 is at or before `I` when its timestamp is. The verifier reads the chain's latest
 finalized block `F` once per run and reads every record at `F`; a deployment whose
 `fromBlock` is after `F` does not exist yet.
 
-*Which deployment.* The last deployment whose `fromBlock` is at or before `I`. If there
-is none (`I` is before the first deployment, or the network has none), the registry
+*Which deployment.* The last deployment of the environment's registry whose
+`fromBlock` is at or before `I`. If there is none (`I` is before the first deployment,
+or the environment has none), the registry
 does not cover the certificate and the stand-in below applies. The verifier MUST report
 which source decided each of V6 and V7, and for the registry, which deployment and `F`.
 Records are not carried from one deployment to the next: a record published in a

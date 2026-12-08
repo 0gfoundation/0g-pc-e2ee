@@ -39,7 +39,7 @@ deploy() {
 		sed -n 's/^Deployed to: //p'
 }
 
-SCOPE=$(cast abi-encode 'f(string,address[])' testnet '[]')
+SCOPE=0x # gateway and OS image records have an empty scope
 DSTACK=$(cast format-bytes32-string dstack)
 INFO='("v","uri","review")'
 SIG='publish(uint8,bytes32,bytes32,bytes,(string,string,string))'

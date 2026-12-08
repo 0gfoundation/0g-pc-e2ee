@@ -34,7 +34,7 @@ func TestArchiveRegistryDecides(t *testing.T) {
 		v6Has, v7Has string
 		cert         evidence.Status
 	}{
-		{"approved", registry.Approved, true, evidence.Pass, evidence.Pass, "registry 0x5FbDB", "registry 0x5FbDB", evidence.Attested},
+		{"approved", registry.Approved, true, evidence.Pass, evidence.Pass, "mainnet registry 0x5FbDB", "mainnet registry 0x5FbDB", evidence.Attested},
 		{"rejected", registry.Rejected, false, evidence.Fail, evidence.Fail, "not approved: why", "not approved: why", evidence.AttestationFailed},
 		{"unknown", registry.Unknown, false, evidence.Incomplete, evidence.Incomplete, "could not be read: why", "could not be read: why", evidence.AttestationIncomplete},
 		{"not covered: the stand-in decides", registry.NotCovered, false, evidence.Pass, evidence.Pass, "is release", "dstack-0.6.5", evidence.Attested},
@@ -50,7 +50,7 @@ func TestArchiveRegistryDecides(t *testing.T) {
 					t.Errorf("asked about issuance %s, want %s", at, issued)
 				}
 				asked = append(asked, ask{kind, hex.EncodeToString(digest[:])})
-				vd := registry.Verdict{Outcome: c.outcome, Detail: "why", ChainID: registry.ChainMainnet}
+				vd := registry.Verdict{Outcome: c.outcome, Detail: "why", Env: registry.EnvMainnet, ChainID: registry.ChainMainnet}
 				if c.outcome != registry.NotCovered {
 					vd.Deployment = dep
 				}
