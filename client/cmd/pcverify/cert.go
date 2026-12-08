@@ -70,7 +70,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	releaseRepo := fs.String("repo", defaultReleaseRepo, "owner/name to read releases from")
 	releaseAsset := fs.String("release-asset", defaultReleaseAsset, "release asset holding the deployment manifest")
 	osImages := fs.String("os-image-allowlist", "", "read approved OS images from this file instead of the embedded client/evidence/osimages.json")
-	environment := fs.String("environment", "", "registry environment the gateway belongs to: mainnet, testnet or staging (default: from -domain for the known domains; required otherwise)")
+	environment := fs.String("environment", "", "registry environment the gateway belongs to: mainnet or staging (default: from -domain for the known domains; required otherwise)")
 	rpcURL := fs.String("rpc-url", "", "JSON-RPC endpoint for the registry's chain (default: the chain's public endpoint)")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
 	fs.Usage = func() {
@@ -258,7 +258,7 @@ func registryConfig(out io.Writer, cfg *evidence.ArchiveConfig, domain, env, rpc
 	known, isKnown := domainEnvironments[domain]
 	switch {
 	case env == "" && !isKnown:
-		return fmt.Errorf("no registry environment is known for %s: pass -environment (mainnet, testnet or staging)", domain)
+		return fmt.Errorf("no registry environment is known for %s: pass -environment (mainnet or staging)", domain)
 	case env == "":
 		env = known
 	case isKnown && env != known:

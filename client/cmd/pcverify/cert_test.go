@@ -66,12 +66,13 @@ func TestRegistryConfigEnvironment(t *testing.T) {
 		{"router-api.0g.ai", "", "mainnet", ""},
 		{"router-api-staging.0g.ai", "", "staging", ""},
 		{"router-api-staging.0g.ai", "staging", "staging", ""},
-		{"gateway.example", "testnet", "testnet", ""},
+		{"gateway.example", "staging", "staging", ""},
 		{"gateway.example", "", "", "pass -environment"},
-		{"router-api.0g.ai", "testnet", "", "belongs to the mainnet registry"},
+		{"router-api.0g.ai", "staging", "", "belongs to the mainnet registry"},
 		{"router-api-staging.0g.ai", "mainnet", "", "belongs to the staging registry"},
 		{"gateway.example", "mainnet", "", "only router-api.0g.ai"},
 		{"gateway.example", "devnet", "", "names no environment"},
+		{"gateway.example", "testnet", "", "names no environment"},
 	} {
 		var out strings.Builder
 		var cfg evidence.ArchiveConfig

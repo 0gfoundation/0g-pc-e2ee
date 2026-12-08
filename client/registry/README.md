@@ -3,14 +3,14 @@
 Reads the 0G Private Computer approval registry (`PCRegistry`) and applies the rule of
 [GATEWAY-EVIDENCE.md §8](../../protocol/GATEWAY-EVIDENCE.md#8-approval-source).
 
-Pinned from `0gfoundation/0g-pc-trust` at commit `bfa427b`
-(`docs(contracts): one contract per environment; scope holds no network`):
+Pinned from `0gfoundation/0g-pc-trust`:
 
-- [`deployments.json`](deployments.json), copied from `contracts/deployments.json`.
-  Embedded in the build; never fetched. Keyed by environment (mainnet, testnet,
+- [`deployments.json`](deployments.json), copied from `contracts/deployments.json` at
+  `d7f287b` (`chore(contracts): drop the testnet environment until it has a service`).
+  Embedded in the build; never fetched. Keyed by environment (mainnet,
   staging), each with its chain id. Every environment is empty until its first
   deployment, so today the registry covers no certificate and the §8 stand-in decides.
-- The ABI the package hand-decodes: `getRecord(bytes32)` returning eight static words,
+- The ABI the package hand-decodes, as of `bfa427b`: `getRecord(bytes32)` returning eight static words,
   and the `UnknownRecord(bytes32)` revert. No Ethereum library is used.
 
 When the contract or its deployments change, update both here in one commit that
