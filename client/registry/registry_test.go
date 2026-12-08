@@ -52,7 +52,7 @@ func TestDecodeRecordRejectsOutOfRange(t *testing.T) {
 
 func TestParseDeployments(t *testing.T) {
 	const a, b = `"0x5FbDB2315678afecb367f032d93F642f64180aa3"`, `"0x0165878A594ca255338adfa4d48449f69242Eb8F"`
-	env := func(ds string) string { return `{"testnet": {"chainId": 16602, "deployments": [` + ds + `]}}` }
+	env := func(ds string) string { return `{"staging": {"chainId": 16602, "deployments": [` + ds + `]}}` }
 	for _, c := range []struct {
 		name, json, err string
 	}{
@@ -60,14 +60,14 @@ func TestParseDeployments(t *testing.T) {
 		{"one", env(`{"address": ` + a + `, "fromBlock": 5, "toBlock": null}`), ""},
 		{"two", env(`{"address": ` + a + `, "fromBlock": 5, "toBlock": 9}, {"address": ` + b + `, "fromBlock": 9, "toBlock": null}`), ""},
 		{"absent environment", `{"mainnet": {"chainId": 16661, "deployments": []}}`, "names no environment"},
-		{"no chain id", `{"testnet": {"deployments": []}}`, "no chainId"},
+		{"no chain id", `{"staging": {"deployments": []}}`, "no chainId"},
 		{"gap", env(`{"address": ` + a + `, "fromBlock": 5, "toBlock": 8}, {"address": ` + b + `, "fromBlock": 9, "toBlock": null}`), "must end at"},
 		{"open middle", env(`{"address": ` + a + `, "fromBlock": 5, "toBlock": null}, {"address": ` + b + `, "fromBlock": 9, "toBlock": null}`), "must end at"},
 		{"closed last", env(`{"address": ` + a + `, "fromBlock": 5, "toBlock": 9}`), "must be the one in use"},
 		{"empty range", env(`{"address": ` + a + `, "fromBlock": 5, "toBlock": 5}`), "not after"},
 		{"bad address", env(`{"address": "0x12", "fromBlock": 5, "toBlock": null}`), "40 hex"},
 	} {
-		_, err := parseDeployments([]byte(c.json), EnvTestnet)
+		_, err := parseDeployments([]byte(c.json), EnvStaging)
 		if (c.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.err)) {
 			t.Errorf("%s: err %v, want %q", c.name, err, c.err)
 		}
@@ -76,13 +76,13 @@ func TestParseDeployments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(names, ",") != "mainnet,staging,testnet" {
+	if strings.Join(names, ",") != "mainnet,staging" {
 		t.Errorf("embedded environments %v", names)
 	}
 	for _, c := range []struct {
 		env   string
 		chain uint64
-	}{{EnvMainnet, ChainMainnet}, {EnvTestnet, ChainTestnet}, {EnvStaging, ChainTestnet}} {
+	}{{EnvMainnet, ChainMainnet}, {EnvStaging, ChainTestnet}} {
 		e, err := Deployments(c.env)
 		if err != nil || e.ChainID != c.chain {
 			t.Errorf("embedded %s: %+v, %v; want chain %d", c.env, e, err, c.chain)

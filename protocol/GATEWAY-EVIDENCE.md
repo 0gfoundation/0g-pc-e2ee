@@ -471,7 +471,7 @@ The verifier needs two predicates: is a compose hash approved, and is an
 
 **Registry.** The `0g-pc-trust` registry contract (`PCRegistry`) holds approvals as
 records. Each environment has its own registry: mainnet on 0G mainnet (chain 16661),
-testnet and staging each on the 0G Galileo testnet (chain 16602). An environment's
+staging on the 0G Galileo testnet (chain 16602). An environment's
 registry is its list of deployments in that repository's `contracts/deployments.json`,
 each covering a block range; the verifier pins that file and the ABI at a released
 version. A record's environment is the contract it is in, never a field of it.

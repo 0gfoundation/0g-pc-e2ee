@@ -26,14 +26,13 @@ import (
 // Chain ids the registry is deployed on (§8).
 const (
 	ChainMainnet uint64 = 16661 // 0G mainnet: the mainnet environment
-	ChainTestnet uint64 = 16602 // 0G Galileo: the testnet and staging environments
+	ChainTestnet uint64 = 16602 // 0G Galileo: the staging environment
 )
 
 // Environments, each with its own registry contract (§8): a record's environment is
 // the contract it is in.
 const (
 	EnvMainnet = "mainnet"
-	EnvTestnet = "testnet"
 	EnvStaging = "staging"
 )
 

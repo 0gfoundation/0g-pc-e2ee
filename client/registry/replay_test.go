@@ -91,7 +91,7 @@ func digest32(h string) [32]byte {
 }
 
 func (c checkCase) run(s scenario, url string, hc *http.Client) Verdict {
-	g := &Registry{Env: EnvTestnet, ChainID: c.chainID, Deployments: s.Deployments, RPC: &RPC{URL: url, Client: hc}}
+	g := &Registry{Env: EnvStaging, ChainID: c.chainID, Deployments: s.Deployments, RPC: &RPC{URL: url, Client: hc}}
 	at := c.at
 	if at < 0 {
 		at = s.Late - s.T0
