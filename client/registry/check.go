@@ -13,7 +13,8 @@ import (
 type Outcome string
 
 const (
-	// NotCovered: no deployment existed at the issuance time. The stand-in decides.
+	// NotCovered: the environment has no deployment at the finalized block. The
+	// stand-in decides.
 	NotCovered Outcome = "not_covered"
 	// Approved: approved at issuance and still trusted.
 	Approved Outcome = "approved"
@@ -36,6 +37,9 @@ type Verdict struct {
 	Finalized Block
 	// Record is set when the record exists.
 	Record *Record
+	// Backfilled: the certificate was issued before the first deployment, so it was
+	// judged by a record published after it (§8, Backfilled records).
+	Backfilled bool
 }
 
 // Registry checks records in one environment's registry.
@@ -85,7 +89,13 @@ func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope
 	v.Finalized = fin
 
 	// Which deployment: the last one that existed at the issuance time. A deployment
-	// starting after the finalized block does not exist yet.
+	// starting after the finalized block does not exist yet. Issued before the first:
+	// the first, by its backfilled records.
+	if g.Deployments[0].FromBlock > fin.Number {
+		v.Outcome = NotCovered
+		v.Detail = fmt.Sprintf("the %s registry's first deployment (block %d) is not final yet", g.Env, g.Deployments[0].FromBlock)
+		return v
+	}
 	var dep *Deployment
 	for i := range g.Deployments {
 		d := &g.Deployments[i]
@@ -102,9 +112,8 @@ func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope
 		dep = d
 	}
 	if dep == nil {
-		v.Outcome = NotCovered
-		v.Detail = fmt.Sprintf("issued %s, before the %s registry's first deployment", issued.UTC().Format(time.RFC3339), g.Env)
-		return v
+		dep = &g.Deployments[0]
+		v.Backfilled = true
 	}
 	v.Deployment = dep
 
@@ -114,6 +123,9 @@ func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope
 	}
 	if !found {
 		v.Outcome, v.Detail = Rejected, fmt.Sprintf("record %x is not in the registry", v.RecordID)
+		if v.Backfilled {
+			v.Detail += fmt.Sprintf(" (issued %s, before its first deployment, and not backfilled)", issued.UTC().Format(time.RFC3339))
+		}
 		return v
 	}
 	v.Record = &rec
@@ -153,6 +165,14 @@ func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope
 	// Approved at issuance.
 	if rec.Eff > fin.Number {
 		return reject("record %x takes effect at block %d, after the finalized block %d", v.RecordID, rec.Eff, fin.Number)
+	}
+	if v.Backfilled {
+		// No record could exist at issuance: the backfilled record approves, whatever
+		// its eff and ret.
+		v.Outcome = Approved
+		v.Detail = fmt.Sprintf("issued %s, before the %s registry's first deployment (block %d): backfilled record %x, effective from block %d",
+			issued.UTC().Format(time.RFC3339), g.Env, dep.FromBlock, v.RecordID, rec.Eff)
+		return v
 	}
 	eb, err := g.block(ctx, rec.Eff)
 	if err != nil {

@@ -515,9 +515,10 @@ finalized block `F` once per run and reads every record at `F`; a deployment who
 `fromBlock` is after `F` does not exist yet.
 
 *Which deployment.* The last deployment of the environment's registry whose
-`fromBlock` is at or before `I`. If there is none (`I` is before the first deployment,
-or the environment has none), the registry
-does not cover the certificate and the stand-in below applies. The verifier MUST report
+`fromBlock` is at or before `I`. If `I` is before the first deployment, the first
+deployment, by its **backfilled** records (below). If the environment has no
+deployment at `F`, the registry does not cover the certificate and the stand-in below
+applies. The verifier MUST report
 which source decided each of V6 and V7, and for the registry, which deployment and `F`.
 Records are not carried from one deployment to the next: a record published in a
 replaced deployment approves nothing issued after its `toBlock`.
@@ -532,6 +533,17 @@ replaced deployment approves nothing issued after its `toBlock`.
   `ret` is set, `I` is before it. Otherwise fail, naming which. (A record published
   after `F` does not exist at `F`; one whose timelock ends after `F` is not effective
   yet.)
+
+*Backfilled records.* A certificate issued before the environment's first deployment
+was issued when no record could exist, so "approved at issuance" cannot hold. It is
+judged by the first deployment's records that were published afterwards for what was
+already running: the record must be still trusted, and `eff` at or before `F`; `eff`
+and `ret` are not compared with `I`. The verifier MUST report that the record was
+backfilled. This is a transition, not a loophole: such certificates were issued
+under no approval at all, and they expire (90 days at most for the CAs in use), so
+from that long after the first deployment no certificate is judged this way. A
+version that was not in service at the first deployment is simply not backfilled, and
+its certificates fail.
 
 The RPC node cannot be verified by this check, and an unreachable one leaves V6 or V7
 incomplete, never failed. The registry answers only those two questions: the steps
@@ -549,8 +561,9 @@ before still decide that the quote is genuine and names these values.
   was built from.
 
 The stand-in has no notion of time and no withdrawal: any release ever published,
-and any listed image, counts. It is kept for the certificates issued before the
-registry's first deployment; a certificate the registry covers is never judged by it.
+and any listed image, counts. It is kept only for environments with no deployment yet;
+once an environment has one, every certificate of that environment is judged by the
+registry, and none by the stand-in.
 
 The stand-in approves `docker_compose_file` only (the registry approves the compose
 hash, so the whole manifest). No release covers the other members
