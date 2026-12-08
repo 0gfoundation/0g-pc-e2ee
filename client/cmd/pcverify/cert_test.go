@@ -4,10 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 )
 
 func TestCertArg(t *testing.T) {
@@ -53,5 +57,27 @@ func TestWorse(t *testing.T) {
 		if got := worse(c.a, c.b); got != c.want {
 			t.Errorf("worse(%d, %d) = %d, want %d", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestRegistryConfigDefaults(t *testing.T) {
+	for _, c := range []struct {
+		domain, want string
+	}{
+		{"router-api.0g.ai", `chain 16661`},
+		{"router-api-staging.0g.ai", `chain 16602`},
+	} {
+		var out strings.Builder
+		var cfg evidence.ArchiveConfig
+		if err := registryConfig(&out, &cfg, c.domain, 0, "", "", time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), c.want) || cfg.Registry == nil {
+			t.Errorf("%s: %q, want %s", c.domain, out.String(), c.want)
+		}
+	}
+	var cfg evidence.ArchiveConfig
+	if err := registryConfig(io.Discard, &cfg, "x", 31337, "", "", time.Second); err == nil {
+		t.Error("an unknown chain with no -rpc-url was accepted")
 	}
 }

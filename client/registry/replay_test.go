@@ -1,0 +1,221 @@
+package registry
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The scenario (testdata/record.sh): two real PCRegistry deployments on anvil, chain
+// 16602, scope "testnet". Times are seconds after t0.
+//
+//	100  deploy reg1             600  retire b1
+//	200  publish a1 (gateway)    700  revoke c1
+//	300  publish b1              800  markCompromised e1 from its eff
+//	400  publish c1              1000 deploy reg2 (reg1 ends)
+//	500  publish e1 (os image)   1050 reg2: os image timelock 200 blocks
+//	                             1100 publish a2 in reg2
+//	later, in reg2: publish 91 (os image), final but its eff is not; then publish 92,
+//	not final. "late" is the last block's time.
+type scenario struct {
+	T0          int64        `json:"t0"`
+	Late        int64        `json:"late"`
+	Deployments []Deployment `json:"deployments"`
+}
+
+type checkCase struct {
+	name    string
+	chainID uint64
+	kind    uint8
+	digest  string // hex, left-padded to 32 bytes
+	network string
+	at      int64 // issuance, seconds after t0; -1: the late publication's time
+	want    Outcome
+	detail  string // substring of Detail
+	dep     int    // index of the deciding deployment; -1 none
+}
+
+var checkCases = []checkCase{
+	{"approved", ChainTestnet, KindGateway, "a1", "testnet", 250, Approved, "effective from block", 0},
+	{"issued before effective", ChainTestnet, KindGateway, "a1", "testnet", 150, Rejected, "after the certificate was issued", 0},
+	{"issued in the same second as eff", ChainTestnet, KindGateway, "a1", "testnet", 200, Approved, "", 0},
+	{"before the first deployment", ChainTestnet, KindGateway, "a1", "testnet", 50, NotCovered, "before the first registry deployment", -1},
+	{"retired, issued before", ChainTestnet, KindGateway, "b1", "testnet", 350, Approved, "still trusted", 0},
+	{"retired, issued after", ChainTestnet, KindGateway, "b1", "testnet", 650, Rejected, "was retired at block", 0},
+	{"revoked", ChainTestnet, KindGateway, "c1", "testnet", 450, Rejected, "was revoked at block", 0},
+	{"compromised", ChainTestnet, KindOSImage, "e1", "testnet", 550, Rejected, "was compromised from block", 0},
+	{"unknown digest", ChainTestnet, KindGateway, "ff", "testnet", 250, Rejected, "is not in the registry", 0},
+	{"wrong kind", ChainTestnet, KindOSImage, "a1", "testnet", 250, Rejected, "is not in the registry", 0},
+	{"wrong network", ChainTestnet, KindGateway, "a1", "mainnet", 250, Rejected, "is not in the registry", 0},
+	{"records are not carried over", ChainTestnet, KindGateway, "a1", "testnet", 1150, Rejected, "is not in the registry", 1},
+	{"second deployment", ChainTestnet, KindGateway, "a2", "testnet", 1150, Approved, "", 1},
+	{"second deployment's record, issued under the first", ChainTestnet, KindGateway, "a2", "testnet", 900, Rejected, "is not in the registry", 0},
+	{"effective after the finalized block", ChainTestnet, KindOSImage, "91", "testnet", -1, Rejected, "after the finalized block", 1},
+	{"published after the finalized block", ChainTestnet, KindGateway, "92", "testnet", -1, Rejected, "is not in the registry", 1},
+	{"wrong chain", ChainMainnet, KindGateway, "a1", "testnet", 250, Unknown, "serves chain 16602, not 16661", -1},
+}
+
+func (s scenario) issued() time.Time { return time.Unix(s.T0+250, 0) }
+
+func loadScenario(t *testing.T) scenario {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/scenario.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s scenario
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func digest32(h string) [32]byte {
+	var d [32]byte
+	b, err := decodeHex("0x" + strings.Repeat("0", 64-len(h)) + h)
+	if err != nil {
+		panic(err)
+	}
+	copy(d[:], b)
+	return d
+}
+
+func (c checkCase) run(s scenario, url string, hc *http.Client) Verdict {
+	g := &Registry{ChainID: c.chainID, Deployments: s.Deployments, RPC: &RPC{URL: url, Client: hc}}
+	at := c.at
+	if at < 0 {
+		at = s.Late - s.T0
+	}
+	// Half a second in, as an SCT has milliseconds a block timestamp does not.
+	issued := time.Unix(s.T0+at, 500e6)
+	return g.Check(context.Background(), c.kind, digest32(c.digest), NetworkScope(c.network), issued)
+}
+
+func (c checkCase) assert(t *testing.T, s scenario, v Verdict) {
+	t.Helper()
+	if v.Outcome != c.want || !strings.Contains(v.Detail, c.detail) {
+		t.Errorf("%s: %s %q, want %s containing %q", c.name, v.Outcome, v.Detail, c.want, c.detail)
+	}
+	switch {
+	case c.dep < 0 && v.Deployment != nil:
+		t.Errorf("%s: decided by %s, want no deployment", c.name, v.Deployment.Address)
+	case c.dep >= 0 && (v.Deployment == nil || v.Deployment.Address != s.Deployments[c.dep].Address):
+		t.Errorf("%s: deployment %+v, want %s", c.name, v.Deployment, s.Deployments[c.dep].Address)
+	}
+}
+
+// rpcKey identifies a request by method and params, ignoring its id.
+func rpcKey(body []byte) (string, json.RawMessage, error) {
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return "", nil, err
+	}
+	p := strings.ReplaceAll(string(req.Params), " ", "")
+	if p == "" || p == "null" {
+		p = "[]"
+	}
+	return req.Method + " " + p, req.ID, nil
+}
+
+// TestCheckReplay runs every case against the RPC traffic record.sh captured.
+func TestCheckReplay(t *testing.T) {
+	s := loadScenario(t)
+	raw, err := os.ReadFile("testdata/rpc.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tape map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &tape); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		key, id, err := rpcKey(body)
+		resp, ok := tape[key]
+		if err != nil || !ok {
+			http.Error(w, "not recorded: "+key, http.StatusNotFound)
+			return
+		}
+		var env map[string]json.RawMessage
+		_ = json.Unmarshal(resp, &env)
+		env["jsonrpc"], env["id"] = json.RawMessage(`"2.0"`), id
+		_ = json.NewEncoder(w).Encode(env)
+	}))
+	defer srv.Close()
+	for _, c := range checkCases {
+		c.assert(t, s, c.run(s, srv.URL, nil))
+	}
+}
+
+// recorder is an http.RoundTripper that keeps each JSON-RPC answer by request.
+type recorder struct {
+	mu   sync.Mutex
+	tape map[string]json.RawMessage
+}
+
+func (rec *recorder) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	key, _, err := rpcKey(body)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	out, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(out))
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(out, &env); err != nil {
+		return nil, fmt.Errorf("%s: %w", key, err)
+	}
+	delete(env, "id")
+	delete(env, "jsonrpc")
+	b, _ := json.Marshal(env)
+	rec.mu.Lock()
+	rec.tape[key] = b
+	rec.mu.Unlock()
+	return resp, nil
+}
+
+func (rec *recorder) write(path string) error {
+	keys := make([]string, 0, len(rec.tape))
+	for k := range rec.tape {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var buf bytes.Buffer
+	buf.WriteString("{\n")
+	for i, k := range keys {
+		kj, _ := json.Marshal(k)
+		fmt.Fprintf(&buf, "  %s: %s", kj, rec.tape[k])
+		if i < len(keys)-1 {
+			buf.WriteString(",")
+		}
+		buf.WriteString("\n")
+	}
+	buf.WriteString("}\n")
+	return os.WriteFile(path, buf.Bytes(), 0o644)
+}

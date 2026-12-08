@@ -13,15 +13,20 @@ package main
 //
 // Every record is checked from its bytes: names (V1), bundle integrity (V2), the quote's
 // DCAP signature against the collateral captured when the record was filed (V3), the
-// quote's binding of the bundle (V4), the event log (V5), the compose hash against the
-// published releases (V6), and the OS image against the embedded allowlist (V7). V3
+// quote's binding of the bundle (V4), the event log (V5), the compose hash (V6) and the
+// OS image (V7) against the approval registry, or for a certificate it does not cover,
+// the published releases and the embedded allowlist (§8). V3
 // evaluates the collateral at the instant §7 derives from Intel-signed dates and from
 // the record's Sigstore timestamp, which bounds when the quote was made; a record with
 // no timestamp is at best incomplete. A certificate is attested when one of its records
 // passes; a failing record beside it is reported, since anyone can file one.
 //
+// The registry is read at the chain's latest finalized block through -rpc-url (by
+// default the public endpoint of 0G mainnet for router-api.0g.ai, of the Galileo testnet
+// for any other domain); an unreachable endpoint leaves V6 and V7 incomplete.
+//
 // Offline as far as Intel goes, by default: the network is used for the release list
-// from GitHub and for Sigstore's trust root over TUF (the snapshot embedded in this
+// from GitHub, the registry, and for Sigstore's trust root over TUF (the snapshot embedded in this
 // build when TUF cannot be reached). -online also checks each quote against collateral
 // as Intel serves it now, which fails a record whose PCK certificate has since been
 // revoked and reports the TCB status the platform has today.
@@ -48,6 +53,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 	"github.com/0gfoundation/0g-pc-e2ee/client/provenance"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 )
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -63,6 +69,9 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	releaseRepo := fs.String("repo", defaultReleaseRepo, "owner/name to read releases from")
 	releaseAsset := fs.String("release-asset", defaultReleaseAsset, "release asset holding the deployment manifest")
 	osImages := fs.String("os-image-allowlist", "", "read approved OS images from this file instead of the embedded client/evidence/osimages.json")
+	chain := fs.Uint64("chain", 0, "chain id of the approval registry (default: 16661 for "+mainnetDomain+", 16602 otherwise)")
+	network := fs.String("network", "", "network the gateway serves, as the registry scopes it (default: mainnet for "+mainnetDomain+", testnet otherwise)")
+	rpcURL := fs.String("rpc-url", "", "JSON-RPC endpoint for the registry's chain (default: the chain's public endpoint)")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
 	fs.Usage = func() {
 		fmt.Fprintln(out, "usage: pcverify cert -domain <domain> -archive <dir> (<cert_sha256> | <cert.pem> | -all) [flags]")
@@ -114,6 +123,9 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	}
 
 	cfg, err := certConfig(ctx, out, *online, *pccsURL, *releaseRepo, *releaseAsset, *osImages, *timeout)
+	if err == nil {
+		err = registryConfig(out, &cfg, d, *chain, *network, *rpcURL, *timeout)
+	}
 	if err != nil {
 		fmt.Fprintf(out, "pcverify cert: %v\n", err)
 		return 2
@@ -226,6 +238,65 @@ func certConfig(ctx context.Context, out io.Writer, online bool, pccsURL string,
 	return cfg, nil
 }
 
+// mainnetDomain is the production gateway: its registry is on 0G mainnet (§8).
+const mainnetDomain = "router-api.0g.ai"
+
+var defaultRPC = map[uint64]string{
+	registry.ChainMainnet: "https://evmrpc.0g.ai",
+	registry.ChainTestnet: "https://evmrpc-testnet.0g.ai",
+}
+
+// registryConfig points V6 and V7 at the approval registry (§8). A chain with no pinned
+// deployment covers no certificate, so the stand-in decides everything and no RPC is
+// made.
+func registryConfig(out io.Writer, cfg *evidence.ArchiveConfig, domain string, chain uint64, network, rpcURL string, timeout time.Duration) error {
+	if chain == 0 {
+		chain = registry.ChainTestnet
+		if domain == mainnetDomain {
+			chain = registry.ChainMainnet
+		}
+	}
+	if network == "" {
+		network = "testnet"
+		if domain == mainnetDomain {
+			network = "mainnet"
+		}
+	}
+	if rpcURL == "" {
+		rpcURL = defaultRPC[chain]
+	}
+	if rpcURL == "" {
+		return fmt.Errorf("no default RPC endpoint for chain %d: pass -rpc-url", chain)
+	}
+	reg, err := registry.New(chain, rpcURL)
+	if err != nil {
+		return err
+	}
+	scope := registry.NetworkScope(network)
+	cfg.Registry = func(kind uint8, digest [32]byte, issued time.Time) registry.Verdict {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		return reg.Check(ctx, kind, digest, scope, issued)
+	}
+	if len(reg.Deployments) == 0 {
+		fmt.Fprintf(out, "registry           none deployed on chain %d yet: the stand-in decides V6 and V7\n", chain)
+	} else {
+		fmt.Fprintf(out, "registry           chain %d, network %q, %d deployment(s), read through %s\n", chain, network, len(reg.Deployments), rpcURL)
+	}
+	return nil
+}
+
+// approvalSource says which §8 source decided a step.
+func approvalSource(v *registry.Verdict) string {
+	if v == nil {
+		return "stand-in"
+	}
+	if v.Deployment == nil {
+		return fmt.Sprintf("registry, chain %d", v.ChainID)
+	}
+	return fmt.Sprintf("registry %s, chain %d, read at block %d", v.Deployment.Address, v.ChainID, v.Finalized.Number)
+}
+
 func orUnknown(s string) string {
 	if s == "" {
 		return "an unnamed signer"
@@ -277,8 +348,18 @@ func reportCert(out io.Writer, res evidence.CertResult, online bool) {
 		if !r.NotBefore.IsZero() {
 			fmt.Fprintf(out, "  not before       %s\n", r.NotBefore.Format(time.RFC3339))
 		}
+		if !r.Issued.IsZero() {
+			fmt.Fprintf(out, "  issued           %s (earliest embedded SCT)\n", r.Issued.Format("2006-01-02T15:04:05.000Z07:00"))
+		}
 		for i, s := range r.Steps {
 			fmt.Fprintf(out, "%s %s %-14s %s\n", outcomeMark(s.Outcome), evidence.StepNames[i], stepLabels[i], alignAt(codeValueIndent, s.Detail))
+			if (i == 5 || i == 6) && s.Outcome != "" && !strings.HasPrefix(s.Detail, "not checked") {
+				v := r.ComposeApproval
+				if i == 6 {
+					v = r.OSImageApproval
+				}
+				fmt.Fprintf(out, "  decided by       %s\n", approvalSource(v))
+			}
 			if i == 2 {
 				if !r.Timestamp.IsZero() {
 					fmt.Fprintf(out, "  timestamp        quote.json existed by %s (timestamps/%s, obtained by %s)\n",

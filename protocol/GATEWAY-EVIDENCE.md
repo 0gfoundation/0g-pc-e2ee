@@ -469,14 +469,67 @@ claims to exist.
 The verifier needs two predicates: is a compose hash approved, and is an
 (`MRTD`, `RTMR1`, `RTMR2`) triple an approved OS image.
 
-**Registry (target).** The `0g-pc-trust` registry contract publishes approved gateway
-compose hashes and OS images. A value is approved for a certificate if it was a
-published, non-withdrawn record when the quote was made: at or before the record's
-timestamp (§5.4). A record withdrawn later
-does not undo the approval but MUST be reported. The exact rule (block vs timestamp,
-withdrawal semantics) is defined with the contract (§11).
+**Registry.** The `0g-pc-trust` registry contract (`PCRegistry`) holds approvals as
+records. A network's registry is the list of its deployments in that repository's
+`contracts/deployments.json`, each covering a block range; the verifier pins that file
+and the ABI at a released version. The gateway's registry is on 0G mainnet (chain
+16661) for the production domain, and on the 0G Galileo testnet (chain 16602) for every
+other environment.
 
-**Stand-in (until the registry exists).**
+*Record ids.* A record's id is
+`keccak256(abi.encode(uint8 kind, bytes32 platform, bytes32 digest, bytes32 scopeHash))`
+with `scopeHash = keccak256(scope)`. For this section:
+
+| Value | Compose hash (V6) | OS image (V7) |
+| --- | --- | --- |
+| `kind` | 0 (`GATEWAY`) | 1 (`OS_IMAGE`) |
+| `platform` | `"dstack"`, left-aligned and zero-padded | same |
+| `digest` | the compose hash | `SHA-256(MRTD ‖ RTMR1 ‖ RTMR2)`, 144 bytes in |
+| `scope` | `abi.encode(string network, address[] providers)` with the network the gateway serves (`mainnet`, `testnet`) and no providers | same |
+
+A provider record (kind 2) names exactly one provider in its scope. The verifier
+computes the id and reads the record with `getRecord(id)`. A record that does not exist
+(the call reverts with `UnknownRecord(id)`) is not approved. A record whose stored kind,
+platform, digest or scope hash differs from the key it was read under is not a
+registry's answer: incomplete.
+
+*Issuance time.* The rule is about when the certificate was issued, and `notBefore`
+does not say: CAs backdate it (Let's Encrypt by about an hour). The issuance time `I`
+is the earliest timestamp among the version-1 Signed Certificate Timestamps embedded in
+the leaf (RFC 6962 §3.3, extension `1.3.6.1.4.1.11129.2.4.2`). The verifier does not
+verify the SCTs' signatures: they are part of what the CA signed, and a CA is already
+trusted not to misrepresent issuance (Certificate Transparency is how that trust is
+checked). A leaf with no embedded SCT has no issuance time: unless the network has no
+deployment, V6 and V7 are incomplete.
+
+*Time.* Times are compared through block timestamps, which are whole seconds: a block
+is at or before `I` when its timestamp is. The verifier reads the chain's latest
+finalized block `F` once per run and reads every record at `F`; a deployment whose
+`fromBlock` is after `F` does not exist yet.
+
+*Which deployment.* The last deployment whose `fromBlock` is at or before `I`. If there
+is none (`I` is before the first deployment, or the network has none), the registry
+does not cover the certificate and the stand-in below applies. The verifier MUST report
+which source decided each of V6 and V7, and for the registry, which deployment and `F`.
+Records are not carried from one deployment to the next: a record published in a
+replaced deployment approves nothing issued after its `toBlock`.
+
+*The rule.* For each of the two records:
+
+- **still trusted**: `rev` is not set, and `compromisedFrom` is not set. Otherwise
+  fail, and report the block and its time: a revoked or compromised record fails every
+  certificate, whenever it was issued. A retired record is still trusted: retirement
+  ends approval for new certificates, not trust in old ones;
+- **approved at issuance**: `eff` is at or before `F` and at or before `I`; and if
+  `ret` is set, `I` is before it. Otherwise fail, naming which. (A record published
+  after `F` does not exist at `F`; one whose timelock ends after `F` is not effective
+  yet.)
+
+The RPC node cannot be verified by this check, and an unreachable one leaves V6 or V7
+incomplete, never failed. The registry answers only those two questions: the steps
+before still decide that the quote is genuine and names these values.
+
+**Stand-in (for certificates the registry does not cover).**
 
 - *Compose hash*: a manifest that hashes to the compose hash (§4), from the domain's
   `app-compose/<compose_hash>.json` or any other source, has a `docker_compose_file`
@@ -488,9 +541,11 @@ withdrawal semantics) is defined with the contract (§11).
   was built from.
 
 The stand-in has no notion of time and no withdrawal: any release ever published,
-and any listed image, counts.
+and any listed image, counts. It is kept for the certificates issued before the
+registry's first deployment; a certificate the registry covers is never judged by it.
 
-The stand-in approves `docker_compose_file` only. No release covers the other members
+The stand-in approves `docker_compose_file` only (the registry approves the compose
+hash, so the whole manifest). No release covers the other members
 of the manifest, and nothing checks them. Those members include:
 
 - `pre_launch_script`, which runs as root before the containers start;
@@ -553,7 +608,9 @@ without `.json`; a key that is not the content's SHA-256 is a deliberate mutatio
 `sigstore_trusted_root` is the Sigstore `trusted_root.json` the timestamps verify
 against, pinned so a vector does not depend on what Sigstore serves on the day it
 runs. Vectors are offline (`online: false`): the collateral comes from the record,
-and the current-revocation check is reported as not run.
+and the current-revocation check is reported as not run. No registry is consulted: the
+stand-in decides V6 and V7. The registry rule is tested by each implementation against
+the real contract on a local chain, since what it reads is chain state, not files.
 
 A release MUST ship at least:
 
@@ -617,18 +674,19 @@ directory says how the set is generated.
 
 ## 11. Open questions
 
-1. **Registry semantics** (§8): block number or timestamp; how a registry time is
-   compared with the record's timestamp (§5.4); whether a later withdrawal changes
-   the status or is only reported.
-2. **Quote version 5** (§3.3): add the version-5 body offsets with a KAT.
-3. **Replicas and short-lived CVMs**: a certificate whose CVM was never archived is
+1. **Quote version 5** (§3.3): add the version-5 body offsets with a KAT.
+2. **Replicas and short-lived CVMs**: a certificate whose CVM was never archived is
    `no_record`. That is correct but needs an operational answer (archive on deploy).
-4. **Current revocation offline**: whether an offline verifier should be able to load
+3. **Current revocation offline**: whether an offline verifier should be able to load
    a recent CRL capture instead of reporting the check as not run.
-5. **The rest of the manifest** (§8): the stand-in approves only `docker_compose_file`.
-   Approval should cover the whole manifest, starting with `pre_launch_script`. Two
-   ways to get there:
+4. **The rest of the manifest** (§8): the stand-in approves only `docker_compose_file`.
+   The registry approves the compose hash, so the whole manifest, but only as well as
+   the publisher reviews it; that starts with `pre_launch_script`, which the platform
+   adds today. Two ways to get there:
    - release a script of our own and compare it;
    - approve the platform's script version by version.
 
    Tracked in [#251](https://github.com/0gfoundation/0g-pc-e2ee/issues/251).
+5. **Several RPC views**: the registry is read from one node (§8). Cross-checking
+   independent nodes, and later a light client, is what `0g-pc-trust`'s trust model
+   asks of verifiers.
