@@ -83,7 +83,9 @@ func TestRegistryConfigEnvironment(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || cfg.Registry == nil || !strings.HasPrefix(out.String(), "registry           "+c.want+":") {
+		// "<env>:" when the environment has no deployment, "<env>, chain …" when it does.
+		head := "registry           " + c.want
+		if err != nil || cfg.Registry == nil || !(strings.HasPrefix(out.String(), head+":") || strings.HasPrefix(out.String(), head+",")) {
 			t.Errorf("%s -environment %q: %q, %v; want %s", c.domain, c.env, out.String(), err, c.want)
 		}
 	}
