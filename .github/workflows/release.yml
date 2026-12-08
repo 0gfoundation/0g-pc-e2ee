@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag, or commit SHA to release (default: main). Accepts revision exprs like main~1 if reachable from the dispatched ref."
+        description: "Branch, tag, or commit SHA to release (default: main). Accepts revision exprs like main~1 if reachable from the dispatched ref. A commit docker.yml never built (one that was not the head of a push to main) is built here only if it is the head of the branch or tag this run is dispatched on."
         type: string
         required: false
         default: main
@@ -98,6 +98,14 @@ jobs:
             echo "Image exists, reusing: $TAG"
             echo "built=false" >> "$GITHUB_OUTPUT"
           else
+            # The provenance attested below names the commit this run was dispatched
+            # on (github.sha, from the OIDC token), not the one built. Building any
+            # other commit would sign a permanent, public statement that this digest
+            # is github.sha's code.
+            if [[ "$SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::No image for ${SHA}, and building it here would attest it as ${GITHUB_SHA}, the head of ${GITHUB_REF} when this run was dispatched. Dispatch Release on a branch or tag whose head is ${SHA} (or dispatch docker.yml on one)."
+              exit 1
+            fi
             echo "No image for this commit; building from source at ${SHA}"
             docker buildx build \
               --file client/cmd/gateway/Dockerfile \
@@ -139,7 +147,13 @@ jobs:
           OUT="${RUNNER_TEMP}/provenance.json"
           if ! gh attestation verify "oci://${IMG}" --repo "$GITHUB_REPOSITORY" \
               --source-digest "$SHA" --deny-self-hosted-runners --format json >"$OUT"; then
-            echo "::error::${IMG} has no build provenance from ${SHA} that verifies. An image built before docker.yml attested its builds has none: release a commit built since."
+            # Say which: no provenance at all, or provenance for another commit.
+            if FROM=$(gh attestation verify "oci://${IMG}" --repo "$GITHUB_REPOSITORY" --format json 2>/dev/null \
+                | jq -r '[.[].verificationResult.signature.certificate | "\(.sourceRepositoryDigest) (\(.buildSignerURI))"] | unique | join(", ")'); then
+              echo "::error::${IMG} (tag sha-${SHA}) has build provenance from ${FROM}, not from ${SHA}: the tag does not name that commit's build."
+            else
+              echo "::error::${IMG} has no build provenance. An image built before docker.yml attested its builds has none: release a commit built since."
+            fi
             exit 1
           fi
           RE="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/(docker|release)\\.yml@refs/"

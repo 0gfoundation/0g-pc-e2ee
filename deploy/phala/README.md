@@ -1196,6 +1196,14 @@ or a garbage-collected build — the workflow builds and pushes it first
 (build-if-missing); an image that still exists is reused, never rebuilt (a rebuild
 is not guaranteed bit-identical, so reuse preserves the original digest).
 
+That covers every commit that was the head of a push to `main`, not every commit on
+it: `docker.yml` runs once per push, so the earlier commits of a multi-commit push
+(a rebase-merged PR) have no image. Build-if-missing then works **only for the head
+of the ref the run is dispatched on**: the provenance it attests takes its commit
+from the run (`github.sha`), not from the build, so building any other commit would
+publish a permanent statement naming the wrong code. The run refuses instead. To
+release such a commit, push a branch or tag at it and dispatch Release on that.
+
 **What it does:**
 
 1. Resolves `ref` to a full commit SHA and **checks the tree out at that commit**,
