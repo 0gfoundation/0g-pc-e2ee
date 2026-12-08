@@ -8,6 +8,12 @@ name: Release
 # the floating `:latest` gateway tag for development). The digest-pinned manifest
 # — the artifact Phala actually attests via app_id — lives only on the Release.
 #
+# The image is pinned only if its SLSA build provenance verifies: signed by Sigstore for
+# docker.yml or this workflow, on a GitHub-hosted runner, from the commit being
+# released. The `sha-<commit>` tag is only how the digest is found; anyone who can push
+# to the package can move a tag, and the image's revision label is whatever its builder
+# wrote. The provenance is what says which code a digest is.
+#
 # See deploy/phala/README.md "Release (automated)".
 
 on:
@@ -34,6 +40,10 @@ jobs:
     permissions:
       contents: write # create the tag + GitHub Release
       packages: write # build-if-missing push of the gateway image
+      # Build provenance for an image built here (docker.yml attests the others).
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - name: Checkout (full history + all branches)
         uses: actions/checkout@v4
@@ -107,6 +117,40 @@ jobs:
           esac
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "Gateway digest: ${DIGEST}"
+
+      - name: Attest build provenance (image built here)
+        if: steps.img.outputs.built == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.GATEWAY_IMAGE }}
+          subject-digest: ${{ steps.img.outputs.digest }}
+          push-to-registry: true
+
+      # `--signer-workflow` would not do: gh matches it as a prefix (".../bui" accepts
+      # build.yml), so the signer is compared exactly below, from the certificate.
+      - name: Verify build provenance
+        id: prov
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHA='${{ steps.ref.outputs.sha }}'
+          IMG="${GATEWAY_IMAGE}@${{ steps.img.outputs.digest }}"
+          OUT="${RUNNER_TEMP}/provenance.json"
+          if ! gh attestation verify "oci://${IMG}" --repo "$GITHUB_REPOSITORY" \
+              --source-digest "$SHA" --deny-self-hosted-runners --format json >"$OUT"; then
+            echo "::error::${IMG} has no build provenance from ${SHA} that verifies. An image built before docker.yml attested its builds has none: release a commit built since."
+            exit 1
+          fi
+          RE="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/(docker|release)\\.yml@refs/"
+          CERT=$(jq -c --arg re "$RE" '[.[].verificationResult.signature.certificate | select(.buildSignerURI | test($re))][0] // empty' "$OUT")
+          if [[ -z "$CERT" ]]; then
+            echo "::error::${IMG}: provenance from ${SHA} was signed by $(jq -r '[.[].verificationResult.signature.certificate.buildSignerURI] | join(", ")' "$OUT"), not by docker.yml or release.yml"
+            exit 1
+          fi
+          SIGNER=$(jq -r .buildSignerURI <<<"$CERT")
+          echo "signer=${SIGNER#"https://github.com/${GITHUB_REPOSITORY}/"}" >> "$GITHUB_OUTPUT"
+          echo "Provenance: ${IMG} built by ${SIGNER} from $(jq -r .sourceRepositoryDigest <<<"$CERT") ($(jq -r .runnerEnvironment <<<"$CERT"))"
 
       - name: Generate digest-pinned release compose
         id: compose
@@ -200,6 +244,7 @@ jobs:
           VERSION='${{ steps.ver.outputs.version }}'
           BUILT='${{ steps.img.outputs.built }}'
           COMPOSE_SHA='${{ steps.compose.outputs.compose_sha256 }}'
+          PROV_SIGNER='${{ steps.prov.outputs.signer }}'
 
           if [[ "$BUILT" == "true" ]]; then IMG_NOTE="built from source (no prior image for this commit)"; else IMG_NOTE="reused existing published image"; fi
 
@@ -212,9 +257,12 @@ jobs:
           | Commit | \`${SHA}\` |
           | Gateway image | \`${GATEWAY_IMAGE}@${DIGEST}\` |
           | Image origin | ${IMG_NOTE} |
+          | Build provenance | verified: built by \`${PROV_SIGNER}\` from \`${SHA}\` on a GitHub-hosted runner |
           | Release compose sha256 | \`${COMPOSE_SHA}\` |
 
           **Deploy:** upload the attached \`docker-compose.release.yml\` to Phala Cloud. Its exact bytes go into the CVM's app-compose, whose SHA-256 is the \`compose_hash\` the quote's \`mr_config_id\` commits to. (\`app_id\` is a separate value the platform assigns when the app is created and keeps across upgrades — do not derive one from the other.) Verify per \`deploy/phala/README.md\` — the CVM's \`app-compose.json\` \`docker_compose_file\` must be byte-identical to this asset.
+
+          **Provenance:** \`gh attestation verify oci://${GATEWAY_IMAGE}@${DIGEST} --repo ${GITHUB_REPOSITORY} --source-digest ${SHA} --format json\`, then check \`buildSignerURI\` names \`docker.yml\` or \`release.yml\` of this repository.
 
           The tag is intentionally not \`v*\`, so it does not retrigger the image build workflow.
           EOF
