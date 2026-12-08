@@ -542,6 +542,49 @@ case variant of `tools` or `tool_choice` always has. An upstream that decodes
 case-insensitively may act on it, and the parameter rules read it as the field
 itself, so a sender that wants such a value sealed spells the field exactly.
 
+**The signals, exactly.** A field gets a signal only on a profile whose
+default sealed set holds it, and only when its value counts as sent; the
+reference is `PreviewSignal` in `protocol/wire`, and §10 gives known answers.
+Below, a member's value "as a flag" is a JSON boolean or `null` as it is and
+`1` for anything else; a member is "ambiguous" when another member differs
+from its name only in case (Unicode simple case folding, so `ſtrict`
+counts for `strict`) and is not `null`, whether or not the member
+itself is there; where a name repeats, the last one counts. A member "when
+present" below means present or ambiguous, and an ambiguous one is `1`;
+every other value is read from the member spelled exactly.
+
+- `tools` (`chat`, `anthropic`): sent unless `null` or an empty array (any
+  other value, an array or not, is sent). Signal `[{"type":"function",
+  "function":{"name":"_"}}]` on `chat`, `[{"name":"_","input_schema":
+  {"type":"object"}}]` on `anthropic`, whatever the tools are.
+- `tool_choice` (`chat`, `anthropic`): sent unless `null`. On `chat`, the
+  strings `"none"`, `"auto"`, `"required"` as they are and any other string
+  `"_"`; an object whose `type` is `"function"` and not ambiguous
+  `{"type":"function","function":{"name":"_"}}`; anything else
+  `{"type":"_"}`. On `anthropic`, any string `"_"`; an object
+  `{"type":T}` with T its exactly spelled `type` when that is `"auto"`,
+  `"any"` or `"none"`, `"tool"` plus `"name":"_"` when it is `"tool"`, and
+  `"_"` otherwise or when `type` is ambiguous — plus
+  `disable_parallel_tool_use` as a flag when present; anything else
+  `{"type":"_"}`.
+- `response_format` (`chat`): sent unless `null`. A value that is not an
+  object is `{"type":"_"}`. Otherwise, with T its exactly spelled `type`
+  (none when that is absent): for `"json_schema"` the signal carries
+  `strict` as a flag when present and `json_schema` as `1` when ambiguous
+  or not an object, `null` when `null`, and otherwise `{"name":"_"}` plus
+  that object's `strict` as a flag when present; for `"text"` and
+  `"json_object"` nothing more. When `type` appears once, spelled exactly, the signal is
+  `{"type":T}` with those members, and an object whose T is none of the
+  three is `{"type":"_"}`. When `type` appears more than once or in another
+  case, the signal is an object that first repeats every member named `type`
+  in any case, in the caller's order and with the name as written, each
+  value reduced to `"text"`, `"json_object"` or `"json_schema"` as it is,
+  `null` as it is, `"_"` for another string and `1` for anything else — then
+  the members above, `json_schema` before `strict`. This is the one
+  signal whose member order and repeated names are significant.
+- `stop` (`chat`), `stop_sequences` (`anthropic`), `logit_bias` (`chat`):
+  as above.
+
 ### 5.2 AAD (integrity of the cleartext)
 
 Cleartext fields are **authenticated, not encrypted**, so the router can read but
@@ -1529,6 +1572,155 @@ envelope: it would bill the ciphertext's size rather than the input's.
 **What stays visible**: `model`, and through `usage.input_tokens` the length of
 the state and questions together — the same floor every profile has.
 
+### 7.8 Row refusal
+
+An enclave that opens a request its row cannot serve — one the operator's
+parameter rules for that row say to avoid rather than serve, with or
+without a change — MAY refuse it before the upstream call, so the sender can try its next candidate
+instead of receiving a `200` that silently did not do what was asked. The
+refusal is a sealed frame on a non-200 answer. Only the sender reads it, the
+router can neither forge it nor move it between attempts, and it tells the
+router nothing about the request that the router did not already see.
+
+- **Opt-in, on both sides.** The enclave advertises `"row-refusal"` in the
+  `e2ee_features` of its `/v1/quote` reply, read by the sender only over a
+  path the router cannot redirect (§7.6). Only to such an enclave, only on the
+  `chat` and `anthropic` profiles, and only on a request that also carries
+  `_bind` (§7.6), the sender MAY add the sealed protocol key `_accept`, a JSON
+  array of feature names, here `["row-refusal"]`.
+- **Not before the router relays.** A refusal only works through a router
+  that relays a sealed non-`2xx` body unchanged (below); one that rewrites
+  it turns a request the row would have served into a plain `400`. So an
+  enclave MUST NOT advertise `"row-refusal"` while a router that routes to
+  it may still rewrite such bodies. Likewise, before rolling an enclave
+  back to an image without the feature, its operator stops advertising it
+  and waits for senders to re-read its quote, or senders keep adding
+  `_accept`.
+- **`_accept` follows `_bind`'s rules.** It MUST be sealed: a request carrying
+  it in the clear MUST be refused by the sender at seal and by the enclave at
+  open. An `_accept` that is not a JSON array of strings MUST be refused at
+  open. On a request without `_bind`, or on another profile, the enclave
+  never refuses on its account. Either way the enclave MUST remove it before
+  the upstream call. A sender MUST NOT
+  send it to an enclave that did not advertise every feature it names: one
+  that predates this section forwards it upstream like any other field.
+- **When the enclave may refuse.** Only a request whose opened body carried
+  both `_bind` and an `_accept` naming `row-refusal`; every other request it
+  forwards as before. The router sees that an attempt was refused, so the
+  enclave decides only on what the router saw: the **reduced request**, which
+  is the routing preview §5.1 defines for this request — its cleartext
+  fields (bound or not; the router sent or saw them all) and, for each
+  sealed field §5.1 signals, that signal and nothing else. A sealed field
+  §5.1 does not signal is absent from it; so is one whose value §5.1 counts
+  as not sent (for `tools`, `stop`, `stop_sequences` and `logit_bias`: null
+  or an empty array, and for `logit_bias` an empty object; for `tool_choice`
+  and `response_format`: null), and so is any field a sender seals beyond
+  the default. The signals are
+  §5.1's placeholders: any `tools` is the one placeholder tool, never its
+  kinds, names or schemas; `tool_choice` and `response_format` keep their
+  form and lose their names and schema; `stop`, `stop_sequences` and
+  `logit_bias` keep their JSON type and that they were sent, never their
+  content. The enclave MUST derive the reduced request
+  exactly as §5.1 does, from the opened request without `_e2ee` and the
+  protocol keys (the reference is `ReducedRequest` in
+  `protocol/wire`, which the 0G gateway's preview is built on; §10 gives
+  known answers), and MUST give the same answer to any two
+  requests whose reduced requests are equal.
+
+  The derivation is the one in force when `row-refusal` was defined, and
+  the feature name fixes it: a later change to what §5.1 signals (a new
+  signalled field, or a signal that carries more) is a new feature name,
+  which a sender names in `_accept` only when its own preview signals that
+  way. An enclave derives the reduced request by the feature the request's
+  `_accept` names, never by a newer one (if it names several such
+  features, by the oldest): a sender that previewed less
+  would otherwise have a refusal tell the router what it withheld.
+
+  It refuses exactly when the parameter rules' plan for this row alone (a
+  plan over this one row, not over a candidate list), run on
+  the reduced request with the reduced request's
+  `provider.require_parameters` (false unless it is JSON `true`), avoids
+  the row — with two exceptions it serves instead: an avoid only because no
+  rule covers a value, and an avoid for a value the rules do not recognise.
+  So, for example, it refuses on a value the row refuses; on one the row
+  would ignore that the plan does not simply drop, or always when the
+  caller requires its parameters; on one served only through a translation
+  the plan does not accept; and on an output or thinking limit the row
+  cannot meet. A plan that serves with a value dropped, rewritten or capped
+  is not a refusal. Each case is told apart by the plan's decision
+  for the value, not by whether some rule exists. With the 0G parameter
+  library that is: refuse when a decision is Avoid, is not `NoRule`, and
+  is not for a value the catalog does not know (`ClassUnknown`, or a class
+  `CategoryOfValue` does not know). So a row's rule for function tools decides
+  for every request carrying tools, and its rules for other tool kinds
+  never apply here.
+
+  A sender that adds `_accept` MUST have sent the router the routing preview
+  of §5.1 for this request before the attempt, and a sender that does not
+  MUST NOT add `_accept`.
+- **Wire shape.** HTTP status `400`. The body is one response frame (§7) whose
+  only member is `_e2ee`, whose members are exactly `v: 1`, `enc`,
+  `final: true`, `sealed_fields` exactly `["error"]` and `ciphertext` — no
+  `unbound_fields` (a receiver also accepts an empty list), sealed in mode_psk under the request's binding value
+  (§7.6), in a fresh HPKE context with the `info` and PSK id of §7.6's
+  bound responses. The sealed object is
+  ```json
+  {"error": {"code": "row_unsupported_parameter", "param": "<name>",
+             "request": "<the refused envelope's _e2ee.enc>"}}
+  ```
+  serialised and followed by spaces (U+0020) to exactly 2048 bytes, so every
+  refusal's ciphertext has the same length whatever parameter it names; an
+  enclave whose refusal would not fit does not refuse (a receiver accepts
+  any JSON whitespace as the padding). There is no free text: the sender
+  words its caller's error itself, ignores any other member of `error`,
+  and shows `param` only when it is a parameter name — letters, digits,
+  `.`, `_` and `-`. `code` and `request` are
+  required, `param` is optional; each is at most 512 bytes. `request` is the refused envelope's
+  `_e2ee.enc` copied byte for byte as received (base64url without padding, §3, in the envelope of §5), not
+  decoded and re-encoded: the sender compares the strings. The frame belongs to no profile's response shape and is
+  valid only as this answer.
+- **Sender.** On a `400` to a request that carried `_bind` and `_accept`, the
+  sender tries to open the body as such a frame, in mode_psk with the binding
+  value it derives (§7.6), and checks that the plaintext is exactly 2048
+  bytes and that `request` equals the `_e2ee.enc` of the envelope it sent on
+  this attempt. If it opens, matches, and `code` is
+  `row_unsupported_parameter`, the sender moves to its next candidate.
+  Otherwise the `400` is handled as before (terminal). When no candidate
+  served and the walk's last attempt ended in such a refusal (a candidate
+  that could not be prepared was not attempted and does not count)
+  — whether or not every earlier candidate refused too — the
+  sender reports `400` with code `unsupported_parameter` and that refusal's
+  `param`, without claiming that no provider could serve the request.
+- **Why it holds.** The frame opens only under the PSK derived from
+  `eph_priv`, which the router never holds, so the router cannot forge a
+  refusal to steer traffic off a provider. A sender reuses `eph_priv` across
+  the attempts of one fallback walk, so the binding value alone does not say
+  which attempt a refusal answers; `request` does, since `enc` is fresh for
+  every seal, so a genuine refusal from one candidate cannot be replayed as
+  another's answer. One party besides the router does hold the binding value
+  of a walk: every enclave an earlier attempt of it reached, since each
+  received `_bind` (§7.6). Such an enclave, if it is not what its quote claims,
+  could seal a refusal naming a later attempt's `enc` once the router showed
+  it that `enc`. That is a little beyond §7.6's reach: such an enclave could
+  already answer a stream in the walk's name, and a refusal, unlike a
+  non-streaming answer, carries no §8 signature to check against the
+  attempt's signer. It stays bounded: the most it does is skip a candidate,
+  and the router already chooses which candidates are tried and in what
+  order.
+  What the router can still do is drop or replace the body,
+  which the sender then treats as an ordinary `400`: a denial, not a redirect.
+- **Why not `429` / `5xx`.** The router counts those toward circuit breaking
+  and rate limiting, and the sender retries them anyway; a parameter the row
+  does not take is neither a fault nor a capacity problem.
+- **What the router sees.** That a sealed request got a `400` whose body is a
+  sealed frame of the one fixed length — so, with the rule above, that this
+  row was not used for something the router could already see. It MUST relay that body unchanged: rewriting it into its own
+  error envelope or adding a field turns the refusal into a plain `400`.
+  The enclave's response headers on a refusal MUST NOT depend on anything
+  beyond the reduced request: no header names the refused parameter, and
+  nothing computed on the full request (a failure source, say) is
+  attached to a refusal.
+
 ## 8. Response signature
 
 Each response carries a TEE signature that authenticates it as the enclave's
@@ -1625,6 +1817,9 @@ broker signer and the client verifier) and locked by the §10 KATs.
   ignored by the router), `sealed_fields` is self-describing, and unbound fields
   are outside the signature anyway. Only the crypto/format envelope and the
   signature profile are versioned.
+- **Adding an `e2ee_features` value, a sealed protocol key gated on one
+  (`_accept`, §7.8), or a refusal code is NOT a version bump** either: each
+  side uses it only after the other advertised or sent it.
 - Consumers (broker, router, client) update in lockstep with a version bump.
 
 ## 10. Test vectors
@@ -1647,6 +1842,15 @@ other's output for many inputs, and the mistake surfaces as a corrupt payload
 inside the enclave rather than as a failed `Open`. The fixed bytes MUST therefore
 include at least one byte triple that encodes differently under the two
 alphabets (any input producing `+` / `/`) and a length requiring padding.
+
+**Reduced-request KATs (§5.1, §7.8):** `protocol/wire/testdata/row-refusal-reduced-request.json`
+lists requests with a profile and `sealed_fields`, and the reduced request an
+enclave derives from each: the routing preview's fields without the
+`service_type` and `api_format` the sender adds, except that a field left in
+the clear stays as it is (the router sees it on the attempt itself). An enclave that advertises `row-refusal` MUST reproduce every
+one; values compare as JSON, except the repeated-`type` form of
+`response_format`, whose members compare in order. The file is fixed by the
+feature name: a change to any answer is a new feature (§7.8), never an edit.
 
 **Signature KATs (§8):** for the fixed request and response above, pin every
 intermediate so the binding cannot drift between implementations — `aad`/`ct` per
@@ -1691,6 +1895,7 @@ other, that party's column is the load-bearing one.
 
 | Invariant | Sender must refuse to build | Receiver must refuse to accept |
 |---|---|---|
+| `_accept` is sealed, sent only with `_bind` and only to an enclave that advertised it, and removed before upstream; a refusal is acted on only when it opens bound and names this attempt's envelope (§7.8); an earlier enclave of the same walk holds the binding value too (§7.6's reach) | yes | **yes — both**: the enclave refuses a cleartext `_accept` and strips it; the client refuses a refusal that does not open in mode_psk or names another `enc` (otherwise the router could skip a provider with a forged or replayed refusal) |
 | sealed set covers the request payload field (§5.1) | yes | **yes — enclave** (a third-party client is not obliged to check) |
 | a conditionally required payload field present in the request is sealed — `tools` and `tool_choice` on chat and `/v1/messages` (§5.1), Anthropic's top-level `system` (§5.1), speech's `filename` / `language` / `prompt` (§5.3.2) | yes | **yes — enclave** (it is the half that sees a third-party client's envelope, and the field's presence in the cleartext half IS the violation). `tools` is the row's own cautionary case: it was a mere DEFAULT through most of v1, so a client that sealed only `messages` passed every check while the schemas went to the router — the failure this category exists to prevent, sitting in the category's own table |
 | a frame seals its shape's content field, and a shape with none seals nothing (§7.2) | yes | **yes — client** (otherwise the content rides in the clear and Open still succeeds) |

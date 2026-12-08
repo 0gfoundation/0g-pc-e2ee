@@ -170,6 +170,10 @@ const (
 	// the PSK the enclave seals the response with — see respbind.go. Optional on
 	// the synchronous profiles, mandatory on async-image (§7.5.1).
 	fieldBind = "_bind"
+	// fieldAccept lists the protocol features the sender handles in a response
+	// (SPEC §7.8): always sealed, never forwarded upstream, sent only with
+	// `_bind` and only to an enclave that advertised them — see refusal.go.
+	fieldAccept = "_accept"
 )
 
 // b64 is base64url without padding — the wire encoding for binary fields (§3).
@@ -1168,6 +1172,14 @@ func validatePayloadSealedFor(p Profile, fields []string, msg Request) error {
 			return fmt.Errorf("%s-profile request carries %q in cleartext: a binding value MUST be sealed", p, fieldBind)
 		}
 	}
+	// `_accept` likewise (§7.8): in the clear, the router could strip or
+	// rewrite it to keep refusals off. (Its name in sealed_fields is still
+	// visible; only the value is hidden.)
+	if _, present := msg[fieldAccept]; present {
+		if _, isSealed := sealed[fieldAccept]; !isSealed {
+			return fmt.Errorf("%s-profile request carries %q in cleartext: it MUST be sealed", p, fieldAccept)
+		}
+	}
 	return nil
 }
 
@@ -1538,6 +1550,9 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 		// so the default set does not name it; seal it when the request carries it.
 		if _, ok := req[fieldBind]; ok && !slices.Contains(sealedFields, fieldBind) {
 			sealedFields = append(sealedFields, fieldBind)
+		}
+		if _, ok := req[fieldAccept]; ok && !slices.Contains(sealedFields, fieldAccept) {
+			sealedFields = append(sealedFields, fieldAccept)
 		}
 	}
 	if err := validateSealInputs(profile, spec, sealedFields, unboundFields, signerAddr, clientEphPub); err != nil {

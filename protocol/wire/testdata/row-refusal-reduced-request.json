@@ -1,0 +1,473 @@
+[
+  {
+    "name": "chat: every signalled field, plus default-sealed fields with no signal",
+    "profile": "chat",
+    "reduced": {
+      "logit_bias": {
+        "_": 1
+      },
+      "max_tokens": 64,
+      "model": "m",
+      "provider": {
+        "require_parameters": true
+      },
+      "response_format": {
+        "json_schema": {
+          "name": "_",
+          "strict": true
+        },
+        "type": "json_schema"
+      },
+      "stop": [
+        "_"
+      ],
+      "temperature": 0.2,
+      "tool_choice": {
+        "type": "function",
+        "function": {
+          "name": "_"
+        }
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "_"
+          }
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "secret"
+        }
+      ],
+      "temperature": 0.2,
+      "max_tokens": 64,
+      "provider": {
+        "require_parameters": true
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "transfer_funds",
+            "parameters": {
+              "type": "object"
+            }
+          }
+        }
+      ],
+      "tool_choice": {
+        "type": "function",
+        "function": {
+          "name": "transfer_funds"
+        }
+      },
+      "response_format": {
+        "type": "json_schema",
+        "json_schema": {
+          "name": "invoice",
+          "strict": true,
+          "schema": {
+            "type": "object"
+          }
+        }
+      },
+      "metadata": {
+        "customer": "42"
+      },
+      "user": "customer-42",
+      "prompt_cache_key": "k",
+      "stop": [
+        "END",
+        "secret"
+      ],
+      "logit_bias": {
+        "50256": -100
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "tools",
+      "tool_choice",
+      "response_format",
+      "metadata",
+      "user",
+      "prompt_cache_key",
+      "stop",
+      "logit_bias"
+    ]
+  },
+  {
+    "name": "chat: values that are not sent carry no signal",
+    "profile": "chat",
+    "reduced": {
+      "model": "m"
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "tools": [],
+      "tool_choice": null,
+      "response_format": null,
+      "stop": [],
+      "logit_bias": {}
+    },
+    "sealed_fields": [
+      "messages",
+      "tools",
+      "tool_choice",
+      "response_format",
+      "stop",
+      "logit_bias"
+    ]
+  },
+  {
+    "name": "chat: tool_choice enum form",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "tool_choice": "required"
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "tool_choice": "required"
+    },
+    "sealed_fields": [
+      "messages",
+      "tool_choice"
+    ]
+  },
+  {
+    "name": "chat: tool_choice caller string",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "tool_choice": "_"
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "tool_choice": "transfer_funds"
+    },
+    "sealed_fields": [
+      "messages",
+      "tool_choice"
+    ]
+  },
+  {
+    "name": "chat: tool_choice unknown object form",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "tool_choice": {
+        "type": "_"
+      }
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "tool_choice": {
+        "type": "allowed_tools",
+        "allowed_tools": {
+          "tools": [
+            {
+              "name": "f"
+            }
+          ]
+        }
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "tool_choice"
+    ]
+  },
+  {
+    "name": "chat: response_format json_schema with a non-boolean strict",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "response_format": {
+        "json_schema": {
+          "name": "_",
+          "strict": 1
+        },
+        "type": "json_schema"
+      }
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "response_format": {
+        "type": "json_schema",
+        "json_schema": {
+          "name": "x",
+          "strict": "yes"
+        }
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "response_format"
+    ]
+  },
+  {
+    "name": "chat: response_format type repeated and in another case",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "response_format": {
+        "type": "json_schema",
+        "Type": "text",
+        "type": "_"
+      }
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "response_format": {
+        "type": "json_schema",
+        "Type": "text",
+        "type": "secret",
+        "json_schema": {
+          "name": "x"
+        }
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "response_format"
+    ]
+  },
+  {
+    "name": "chat: response_format unknown type",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "response_format": {
+        "type": "_"
+      }
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "response_format": {
+        "type": "secret"
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "response_format"
+    ]
+  },
+  {
+    "name": "chat: presence signals keep the JSON type, numbers beyond float64",
+    "profile": "chat",
+    "reduced": {
+      "logit_bias": {
+        "_": 1
+      },
+      "model": "m",
+      "stop": "_"
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "stop": "secret",
+      "logit_bias": {
+        "50256": 1e400
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "stop",
+      "logit_bias"
+    ]
+  },
+  {
+    "name": "chat: a field sealed beyond the default is left out, an unsealed default field kept",
+    "profile": "chat",
+    "reduced": {
+      "model": "m",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "_"
+          }
+        }
+      ],
+      "user": "in-the-clear"
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "n": 2,
+      "user": "in-the-clear",
+      "tools": {
+        "not": "an array"
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "tools",
+      "n"
+    ]
+  },
+  {
+    "name": "anthropic: tool_choice tool with disable_parallel_tool_use, stop_sequences",
+    "profile": "anthropic",
+    "reduced": {
+      "max_tokens": 64,
+      "model": "m",
+      "stop_sequences": [
+        "_"
+      ],
+      "tool_choice": {
+        "disable_parallel_tool_use": true,
+        "name": "_",
+        "type": "tool"
+      },
+      "tools": [
+        {
+          "name": "_",
+          "input_schema": {
+            "type": "object"
+          }
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "max_tokens": 64,
+      "system": "secret",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "tools": [
+        {
+          "name": "transfer_funds",
+          "input_schema": {
+            "type": "object"
+          }
+        }
+      ],
+      "tool_choice": {
+        "type": "tool",
+        "name": "transfer_funds",
+        "disable_parallel_tool_use": true
+      },
+      "metadata": {
+        "user_id": "customer-42"
+      },
+      "stop_sequences": [
+        "secret"
+      ]
+    },
+    "sealed_fields": [
+      "messages",
+      "system",
+      "tools",
+      "tool_choice",
+      "metadata",
+      "stop_sequences"
+    ]
+  },
+  {
+    "name": "anthropic: tool_choice with an ambiguous type and a non-boolean member",
+    "profile": "anthropic",
+    "reduced": {
+      "model": "m",
+      "tool_choice": {
+        "disable_parallel_tool_use": 1,
+        "type": "_"
+      }
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "tool_choice": {
+        "type": "any",
+        "Type": "tool",
+        "disable_parallel_tool_use": "x"
+      }
+    },
+    "sealed_fields": [
+      "messages",
+      "tool_choice"
+    ]
+  },
+  {
+    "name": "anthropic: tool_choice as a string",
+    "profile": "anthropic",
+    "reduced": {
+      "model": "m",
+      "tool_choice": "_"
+    },
+    "request": {
+      "model": "m",
+      "messages": [],
+      "tool_choice": "auto"
+    },
+    "sealed_fields": [
+      "messages",
+      "tool_choice"
+    ]
+  },
+  {
+    "name": "chat: strict only in another case is ambiguous",
+    "profile": "chat",
+    "reduced": {"model":"m","response_format":{"json_schema":{"name":"_"},"strict":1,"type":"json_schema"}},
+    "request": {"model":"m","messages":[],"response_format":{"type":"json_schema","Strict":true,"json_schema":{"name":"x"}}},
+    "sealed_fields": ["messages","response_format"]
+  },
+  {
+    "name": "anthropic: disable_parallel_tool_use only in another case is ambiguous",
+    "profile": "anthropic",
+    "reduced": {"model":"m","tool_choice":{"disable_parallel_tool_use":1,"type":"auto"}},
+    "request": {"model":"m","messages":[],"tool_choice":{"type":"auto","Disable_parallel_tool_use":true}},
+    "sealed_fields": ["messages","tool_choice"]
+  },
+  {
+    "name": "chat: response_format type only in another case",
+    "profile": "chat",
+    "reduced": {"model":"m","response_format":{"Type":"json_schema"}},
+    "request": {"model":"m","messages":[],"response_format":{"Type":"json_schema","strict":true,"json_schema":{"name":"x","strict":true}}},
+    "sealed_fields": ["messages","response_format"]
+  },
+  {
+    "name": "chat: response_format with no type",
+    "profile": "chat",
+    "reduced": {"model":"m","response_format":{"type":"_"}},
+    "request": {"model":"m","messages":[],"response_format":{"json_schema":{"name":"x"}}},
+    "sealed_fields": ["messages","response_format"]
+  },
+  {
+    "name": "chat: response_format type repeated, json_schema then strict after it",
+    "profile": "chat",
+    "reduced": {"model":"m","response_format":{"type":"json_schema","type":"json_schema","json_schema":{"name":"_","strict":true},"strict":false}},
+    "request": {"model":"m","messages":[],"response_format":{"type":"json_schema","type":"json_schema","strict":false,"json_schema":{"name":"x","strict":true}}},
+    "sealed_fields": ["messages","response_format"]
+  },
+  {
+    "name": "chat: a non-ASCII case variant of strict is ambiguous",
+    "profile": "chat",
+    "reduced": {"model":"m","response_format":{"strict":1,"type":"json_schema"}},
+    "request": {"model":"m","messages":[],"response_format":{"type":"json_schema","ſtrict":"x"}},
+    "sealed_fields": ["messages","response_format"]
+  }
+]

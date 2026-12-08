@@ -1,6 +1,11 @@
 package wire
 
-import "github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
+import (
+	"bytes"
+	"encoding/json"
+
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
+)
 
 // newNonConformingResponseSealer returns a sealer that skips the profile-level
 // checks SealFrame applies, so tests can build the frames a hostile or
@@ -62,4 +67,103 @@ func SealBoundResponseNonConforming(clientEphPub crypto.PublicKey, bind []byte, 
 	}
 	rs.nonConforming = true
 	return rs.SealFrame(resp, sealedFields, true)
+}
+
+// SealOddRefusalForTest seals a refusal under the genuine binding value but
+// lets the test alter the frame and its `_e2ee` BEFORE the AAD is computed, so
+// the result opens cryptographically and only OpenRefusal's shape checks can
+// refuse it — what a non-conforming enclave could send.
+func SealOddRefusalForTest(clientEphPub crypto.PublicKey, bind []byte, requestEnc string, r Refusal, alter func(frame Response, e *ResponseE2EE)) (Response, error) {
+	r.Request = requestEnc
+	errJSON, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	return SealRawRefusalForTest(clientEphPub, bind, map[string]json.RawMessage{fieldError: errJSON}, alter)
+}
+
+// SealRawRefusalForTest is SealOddRefusalForTest with the sealed object given
+// whole, so a test can seal content a conforming SealRefusal never would (extra
+// members, an invalid refusal) under the genuine binding value.
+func SealRawRefusalForTest(clientEphPub crypto.PublicKey, bind []byte, sealed map[string]json.RawMessage, alter func(frame Response, e *ResponseE2EE)) (Response, error) {
+	pt, err := json.Marshal(sealed)
+	if err != nil {
+		return nil, err
+	}
+	if len(pt) < RefusalPlaintextLen {
+		pt = append(pt, bytes.Repeat([]byte(" "), RefusalPlaintextLen-len(pt))...)
+	}
+	return sealRefusalPlaintextForTest(clientEphPub, bind, pt, alter)
+}
+
+// SealUnpaddedRefusalForTest seals a valid refusal object WITHOUT the padding,
+// under the genuine binding value: what an enclave that skipped §7.8's fixed
+// length would send. OpenRefusal must refuse it.
+func SealUnpaddedRefusalForTest(clientEphPub crypto.PublicKey, bind []byte, requestEnc string, r Refusal) (Response, error) {
+	r.Request = requestEnc
+	errJSON, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := json.Marshal(map[string]json.RawMessage{fieldError: errJSON})
+	if err != nil {
+		return nil, err
+	}
+	return sealRefusalPlaintextForTest(clientEphPub, bind, pt, func(Response, *ResponseE2EE) {})
+}
+
+func sealRefusalPlaintextForTest(clientEphPub crypto.PublicKey, bind []byte, pt []byte, alter func(frame Response, e *ResponseE2EE)) (Response, error) {
+	enc, s, err := crypto.SetupSenderPSK(clientEphPub, []byte(RespInfo), bind, []byte(RespBindPSKID))
+	if err != nil {
+		return nil, err
+	}
+	out := Response{}
+	e2ee := ResponseE2EE{V: Version, Enc: b64.EncodeToString(enc), SealedFields: []string{fieldError}, Final: true}
+	alter(out, &e2ee)
+	if err := setResponseE2EE(out, e2ee); err != nil {
+		return nil, err
+	}
+	aad, err := aadFromEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	ct, err := s.Seal(pt, aad)
+	if err != nil {
+		return nil, err
+	}
+	e2ee.Ciphertext = b64.EncodeToString(ct)
+	return out, setResponseE2EE(out, e2ee)
+}
+
+// SealBaseModeRefusalForTest builds what a party holding only the request's
+// cleartext could: the §7.8 refusal shape, sealed in base mode to
+// client_eph_pub. OpenRefusal must refuse it.
+func SealBaseModeRefusalForTest(clientEphPub crypto.PublicKey, r Refusal) (Response, error) {
+	errJSON, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := json.Marshal(map[string]json.RawMessage{fieldError: errJSON})
+	if err != nil {
+		return nil, err
+	}
+	enc, s, err := crypto.SetupSender(clientEphPub, []byte(RespInfo))
+	if err != nil {
+		return nil, err
+	}
+	out := Response{}
+	e2ee := ResponseE2EE{V: Version, Enc: b64.EncodeToString(enc), SealedFields: []string{fieldError}, Final: true}
+	if err := setResponseE2EE(out, e2ee); err != nil {
+		return nil, err
+	}
+	aad, err := aadFromEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	ct, err := s.Seal(pt, aad)
+	if err != nil {
+		return nil, err
+	}
+	e2ee.Ciphertext = b64.EncodeToString(ct)
+	return out, setResponseE2EE(out, e2ee)
 }
