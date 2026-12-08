@@ -3,6 +3,11 @@ name: Docker
 # Build the sidecar, gateway and tls-init images. On pull requests we build only (to
 # catch breakage); on pushes to main and on version tags we also publish to GHCR.
 # tls-init is deploy/tapp's key-fetching sidecar (deploy/tapp/tls-init/Dockerfile).
+#
+# Every pushed image gets SLSA build provenance (last step): a statement, signed with a
+# Sigstore certificate naming this workflow, the ref and the commit, that this digest
+# was built from that commit. It is what ties a digest-pinned release to its source;
+# release.yml refuses to pin a gateway image without it.
 on:
   push:
     branches: [main]
@@ -19,6 +24,11 @@ jobs:
     permissions:
       contents: read
       packages: write # required to push to GHCR with GITHUB_TOKEN
+      # Build provenance: mint the OIDC token the Sigstore certificate is issued
+      # for, store the attestation, and record where the image is kept.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +79,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -78,3 +89,16 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+      # Signed with the public-good Sigstore instance (this repository is public) and
+      # pushed next to the image on GHCR. Anyone can check it:
+      #   gh attestation verify oci://ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:… \
+      #     --repo 0gfoundation/0g-pc-e2ee --format json
+      # and read buildSignerURI (workflow and ref) and sourceRepositoryDigest (commit).
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.service }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

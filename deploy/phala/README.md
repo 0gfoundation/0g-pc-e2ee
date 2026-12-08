@@ -1202,7 +1202,9 @@ is not guaranteed bit-identical, so reuse preserves the original digest).
    so the pinned image and the compose come from the same commit (an old image
    paired with today's compose could carry mismatched env vars).
 2. Resolves that commit's gateway image digest (`sha-<full-sha>` tag →
-   `@sha256:…`).
+   `@sha256:…`), and **refuses to pin it unless its build provenance verifies**
+   (below): built from that commit by `docker.yml` or `release.yml`, on a
+   GitHub-hosted runner.
 3. Generates `docker-compose.release.yml` by replacing **only** the gateway
    `image:` lines — both of them, `gateway` and `cvm-identity`, in one substitution
    so they cannot disagree — with the `@sha256:` pin; every other byte (env, ingress,
@@ -1217,6 +1219,37 @@ is intentionally **not** `v*`, so it does not retrigger `docker.yml`'s build
 (which would produce a divergent digest). The per-commit `sha-` tag uses the full
 40-char SHA (`type=sha,format=long` in `docker.yml`) so any input commit maps to
 its image tag deterministically.
+
+### Build provenance
+
+The tag is only how the workflow finds a digest. A tag can be moved by anyone who
+can push to the package, and the image's `org.opencontainers.image.revision` label is
+whatever its builder wrote, so neither says which code an image is. What does is the
+image's **SLSA build provenance**: `docker.yml` (every pushed image) and `release.yml`
+(an image it builds) attest each digest with
+[`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance).
+The statement is signed with a short-lived certificate from the public-good Sigstore
+instance, issued for the workflow run, logged in Rekor, and pushed next to the image
+on GHCR. Check one:
+
+```sh
+gh attestation verify oci://ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:… \
+  --repo 0gfoundation/0g-pc-e2ee --source-digest <commit> \
+  --deny-self-hosted-runners --format json \
+  | jq -r '.[].verificationResult.signature.certificate.buildSignerURI'
+# https://github.com/0gfoundation/0g-pc-e2ee/.github/workflows/docker.yml@refs/heads/main
+```
+
+Read the signer from the certificate rather than passing `--signer-workflow`: gh
+matches that flag as a prefix, so `…/workflows/doc` would accept `docker.yml` and
+anything else that starts the same way.
+
+What this proves: the digest was built by this repository's workflow, from that
+commit, on a GitHub-hosted runner. What it still trusts: GitHub Actions to have run
+the build it signed (the image is not reproducible, so nobody can rebuild it to the
+same digest), and whoever can push to a branch to have pushed only reviewed code.
+Images built before provenance was added (the gateway in `release-2026.12.03.1`,
+`sha256:4f957153…`, among them) have none, and the release workflow will not pin one.
 
 ## Metrics (Prometheus)
 
