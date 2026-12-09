@@ -1,16 +1,22 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 )
 
 func TestCertArg(t *testing.T) {
@@ -76,7 +82,7 @@ func TestRegistryConfigEnvironment(t *testing.T) {
 	} {
 		var out strings.Builder
 		var cfg evidence.ArchiveConfig
-		err := registryConfig(&out, &cfg, c.domain, c.env, "", time.Second)
+		err := registryConfig(context.Background(), &out, &cfg, c.domain, c.env, "")
 		if c.err != "" {
 			if err == nil || !strings.Contains(err.Error(), c.err) {
 				t.Errorf("%s -environment %q: err %v, want %q", c.domain, c.env, err, c.err)
@@ -88,5 +94,49 @@ func TestRegistryConfigEnvironment(t *testing.T) {
 		if err != nil || cfg.Registry == nil || !(strings.HasPrefix(out.String(), head+":") || strings.HasPrefix(out.String(), head+",")) {
 			t.Errorf("%s -environment %q: %q, %v; want %s", c.domain, c.env, out.String(), err, c.want)
 		}
+	}
+}
+
+// Registry reads share the run's deadline (-timeout is overall), and a node that does
+// not answer is waited on once, not once per record.
+func TestRegistryReadsShareTheRunDeadline(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		_, _ = io.Copy(io.Discard, r.Body) // lets the server notice the client hang up
+		select {                           // never answers
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+
+	const deadline = 300 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	defer cancel()
+	var out strings.Builder
+	var cfg evidence.ArchiveConfig
+	if err := registryConfig(ctx, &out, &cfg, "router-api-staging.0g.ai", "", srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	issued := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 6; i++ { // three certificates' V6 and V7
+		if v := cfg.Registry(uint8(i%2), [32]byte{1}, issued); v.Outcome != registry.Unknown {
+			t.Fatalf("read %d: %s %q, want unknown", i, v.Outcome, v.Detail)
+		}
+	}
+	if took := time.Since(start); took > deadline+2*time.Second {
+		t.Errorf("six reads took %s with a %s deadline", took, deadline)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 1 {
+		t.Errorf("%d requests to a node that never answers, want 1", requests)
 	}
 }

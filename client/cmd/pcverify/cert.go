@@ -122,9 +122,12 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 		certs = []string{c}
 	}
 
+	// One deadline for the whole run: the release list and every registry read share it.
+	ctx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
 	cfg, err := certConfig(ctx, out, *online, *pccsURL, *releaseRepo, *releaseAsset, *osImages, *timeout)
 	if err == nil {
-		err = registryConfig(out, &cfg, d, *environment, *rpcURL, *timeout)
+		err = registryConfig(ctx, out, &cfg, d, *environment, *rpcURL)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "pcverify cert: %v\n", err)
@@ -254,7 +257,7 @@ var defaultRPC = map[uint64]string{
 // registryConfig points V6 and V7 at the domain's environment's registry (§8). An
 // environment with no pinned deployment covers no certificate, so the stand-in decides
 // everything and no RPC is made.
-func registryConfig(out io.Writer, cfg *evidence.ArchiveConfig, domain, env, rpcURL string, timeout time.Duration) error {
+func registryConfig(ctx context.Context, out io.Writer, cfg *evidence.ArchiveConfig, domain, env, rpcURL string) error {
 	known, isKnown := domainEnvironments[domain]
 	switch {
 	case env == "" && !isKnown:
@@ -277,9 +280,8 @@ func registryConfig(out io.Writer, cfg *evidence.ArchiveConfig, domain, env, rpc
 		return fmt.Errorf("no default RPC endpoint for chain %d: pass -rpc-url", reg.ChainID)
 	}
 	cfg.Registry = func(kind uint8, digest [32]byte, issued time.Time) registry.Verdict {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		// Gateway and OS image records have an empty scope (§8).
+		// Bounded by the run's deadline, not a fresh one per read. Gateway and OS image
+		// records have an empty scope (§8).
 		return reg.Check(ctx, kind, digest, nil, issued)
 	}
 	if len(reg.Deployments) == 0 {
