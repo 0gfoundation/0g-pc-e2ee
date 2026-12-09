@@ -46,22 +46,6 @@ func fetchReleaseComposeFiles(ctx context.Context, hc *http.Client, repo, asset 
 	return out, nil
 }
 
-// fetchAllReleaseComposeFiles is fetchReleaseComposeFiles over every published
-// release, for the certificate check, which accepts any release ever published.
-func fetchAllReleaseComposeFiles(ctx context.Context, hc *http.Client, repo, asset string, warn io.Writer) ([]evidence.ExpectedCompose, error) {
-	assets, err := release.FetchAllComposeAssets(ctx, release.Config{
-		HTTP: hc, Repo: repo, Asset: asset, APIBase: githubAPI,
-	}, warn)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]evidence.ExpectedCompose, 0, len(assets))
-	for _, a := range assets {
-		out = append(out, evidence.ExpectedCompose{Label: a.Tag, Content: a.Content})
-	}
-	return out, nil
-}
-
 // newGitHubClient is the HTTP client for the release lookups — separate from the
 // evidence checker's, so -allow-untrusted-cert can never loosen TLS against GitHub.
 func newGitHubClient(timeout time.Duration) *http.Client {

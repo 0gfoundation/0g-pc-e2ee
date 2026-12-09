@@ -90,6 +90,11 @@ type ArchiveConfig struct {
 	// when the list could not be obtained, which leaves V6 incomplete.
 	Releases    []ExpectedCompose
 	ReleasesErr error
+	// LoadReleases, when set and Releases and ReleasesErr are not, obtains them the
+	// first time the stand-in decides a compose hash, so a run the registry decides
+	// entirely never reads the list. It is called once per record that needs it, so it
+	// should remember its answer.
+	LoadReleases func() ([]ExpectedCompose, error)
 	// OSImages are the approved OS images (§8 stand-in). Empty leaves V7 incomplete
 	// when the stand-in decides.
 	OSImages []OSImage
@@ -485,6 +490,9 @@ func checkCodeIdentityArchived(fsys fs.FS, quoteJSON []byte, body attest.QuoteBo
 	if v, decided := registryDecides(cfg, registry.KindGateway, h, r); decided {
 		r.ComposeApproval = &v
 		return registryStep("compose hash "+r.ComposeHash, v)
+	}
+	if cfg.Releases == nil && cfg.ReleasesErr == nil && cfg.LoadReleases != nil {
+		cfg.Releases, cfg.ReleasesErr = cfg.LoadReleases()
 	}
 	if cfg.ReleasesErr != nil {
 		return incompletef("compose hash %s: the release list could not be read: %v", r.ComposeHash, cfg.ReleasesErr)

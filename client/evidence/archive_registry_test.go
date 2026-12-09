@@ -52,6 +52,13 @@ func TestArchiveRegistryDecides(t *testing.T) {
 			if c.standIn {
 				cfg.Releases, cfg.OSImages = nil, nil
 			}
+			// The release list is read only when the stand-in decides a compose hash.
+			releases, loads := cfg.Releases, 0
+			cfg.Releases = nil
+			cfg.LoadReleases = func() ([]evidence.ExpectedCompose, error) {
+				loads++
+				return releases, nil
+			}
 			var asked []ask
 			cfg.Registry = func(kind uint8, digest [32]byte, at time.Time) registry.Verdict {
 				if !at.Equal(issued) {
@@ -90,6 +97,9 @@ func TestArchiveRegistryDecides(t *testing.T) {
 				t.Errorf("os image digest %s, want %s", asked[1].digest, osImageDigest)
 			}
 			decidedByRegistry := c.outcome != registry.NotCovered
+			if (loads > 0) == decidedByRegistry {
+				t.Errorf("release list read %d time(s); want it read only when the stand-in decides", loads)
+			}
 			if (r.ComposeApproval != nil) != decidedByRegistry || (r.OSImageApproval != nil) != decidedByRegistry {
 				t.Errorf("approval sources %v %v, want registry=%v", r.ComposeApproval, r.OSImageApproval, decidedByRegistry)
 			}
