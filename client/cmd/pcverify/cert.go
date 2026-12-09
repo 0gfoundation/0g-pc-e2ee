@@ -4,7 +4,7 @@ package main
 // (protocol/GATEWAY-EVIDENCE.md §6), long after the CVM that obtained it is gone.
 //
 //	pcverify cert -domain router-api.0g.ai -archive <dir> (<cert_sha256> | <cert.pem> | -all)
-//	              [-online] [-pccs-url https://...] [-os-image-allowlist file]
+//	              [-online] [-pccs-url https://...] [-os-image-allowlist file] [-json]
 //
 // -archive is a checkout of the records (0g-pc-records' evidence branch): the run reads
 // evidence/dstack/<domain>/ under it and nothing else from it. The certificate is named
@@ -29,18 +29,23 @@ package main
 // Offline as far as Intel goes, by default: the network is used for the registry, for
 // Sigstore's trust root over TUF (the snapshot embedded in this build when TUF cannot be
 // reached), and for the release list from GitHub, read only when the stand-in decides a
-// compose hash. The configuration is client/certcheck's, which the browser build
-// (cmd/pcverify-wasm) shares. -online also checks each quote against collateral
+// compose hash. The configuration is client/certcheck's. -online also checks each quote against collateral
 // as Intel serves it now, which fails a record whose PCK certificate has since been
 // revoked and reports the TCB status the platform has today.
 //
-// Exit codes: 0 every certificate attested; 1 a certificate failed or has no record;
+// -json prints one document (client/certcheck.Document: the pcverify that ran, the time,
+// each certificate's report with its steps and approvals, the CVM's app and instance
+// ids) and nothing else on stdout; progress and caller mistakes go to stderr. The trust
+// website republishes it.
+//
+// Exit codes, with or without -json: 0 every certificate attested; 1 a certificate failed or has no record;
 // 2 caller mistake; 3 nothing failed, but a certificate is attestation_incomplete.
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"fmt"
@@ -48,6 +53,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -57,6 +64,41 @@ import (
 )
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// certStderr is where -json sends everything but the document; a test replaces it.
+var certStderr io.Writer = os.Stderr
+
+// buildInfo names this binary for a -json document.
+func buildInfo() certcheck.Build {
+	b := certcheck.Build{Version: "(unknown)", Go: runtime.Version()}
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return b
+	}
+	b.Version, b.Go = bi.Main.Version, bi.GoVersion
+	for _, kv := range bi.Settings {
+		switch kv.Key {
+		case "vcs.revision":
+			b.Revision = kv.Value
+		case "vcs.modified":
+			b.Modified = kv.Value == "true"
+		}
+	}
+	return b
+}
+
+// worstStatus is a run's status, in the order of the exit code: failed or unrecorded
+// (the first such) over incomplete over attested.
+func worstStatus(reps []certcheck.Report) string {
+	rank := map[int]int{0: 0, 3: 1, 1: 2}
+	worst, at := string(evidence.Attested), 0
+	for _, r := range reps {
+		if k := rank[statusCode(evidence.Status(r.Status))]; k > at {
+			worst, at = r.Status, k
+		}
+	}
+	return worst
+}
 
 func runCert(ctx context.Context, out io.Writer, args []string) int {
 	fs := flag.NewFlagSet("pcverify cert", flag.ContinueOnError)
@@ -72,6 +114,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	environment := fs.String("environment", "", "registry environment the gateway belongs to: mainnet or staging (default: from -domain for the known domains; required otherwise)")
 	rpcURL := fs.String("rpc-url", "", "JSON-RPC endpoint for the registry's chain (default: the chain's public endpoint)")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
+	jsonOut := fs.Bool("json", false, "print one JSON document (client/certcheck.Document) instead of the report; everything else goes to stderr")
 	fs.Usage = func() {
 		fmt.Fprintln(out, "usage: pcverify cert -domain <domain> -archive <dir> (<cert_sha256> | <cert.pem> | -all) [flags]")
 		fs.PrintDefaults()
@@ -79,19 +122,25 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	// With -json, stdout carries the document and nothing else.
+	diag := out
+	if *jsonOut {
+		diag = certStderr
+		fs.SetOutput(diag)
+	}
 	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*domain), "."))
 	if d == "" || strings.ContainsAny(d, "/\\") || *archive == "" {
-		fmt.Fprintln(out, "pcverify cert: -domain and -archive are required")
+		fmt.Fprintln(diag, "pcverify cert: -domain and -archive are required")
 		fs.Usage()
 		return 2
 	}
 	if *all == (fs.NArg() == 1) || fs.NArg() > 1 {
-		fmt.Fprintln(out, "pcverify cert: name one certificate (its SHA-256 or a certificate file), or pass -all")
+		fmt.Fprintln(diag, "pcverify cert: name one certificate (its SHA-256 or a certificate file), or pass -all")
 		return 2
 	}
 	root := filepath.Join(*archive, "evidence", "dstack", d)
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
-		fmt.Fprintf(out, "pcverify cert: %s is not a directory: is -archive a checkout of the evidence branch?\n", root)
+		fmt.Fprintf(diag, "pcverify cert: %s is not a directory: is -archive a checkout of the evidence branch?\n", root)
 		return 2
 	}
 	fsys := os.DirFS(root)
@@ -100,7 +149,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	if *all {
 		ents, err := os.ReadDir(root)
 		if err != nil {
-			fmt.Fprintf(out, "pcverify cert: %v\n", err)
+			fmt.Fprintf(diag, "pcverify cert: %v\n", err)
 			return 2
 		}
 		for _, e := range ents {
@@ -109,13 +158,13 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 			}
 		}
 		if len(certs) == 0 {
-			fmt.Fprintf(out, "pcverify cert: no certificates on file under %s\n", root)
+			fmt.Fprintf(diag, "pcverify cert: no certificates on file under %s\n", root)
 			return 1
 		}
 	} else {
 		c, err := certArg(fs.Arg(0))
 		if err != nil {
-			fmt.Fprintf(out, "pcverify cert: %v\n", err)
+			fmt.Fprintf(diag, "pcverify cert: %v\n", err)
 			return 2
 		}
 		certs = []string{c}
@@ -134,7 +183,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 			err = fmt.Errorf("%s contains no images", p)
 		}
 		if err != nil {
-			fmt.Fprintf(out, "pcverify cert: OS-image allowlist: %v\n", err)
+			fmt.Fprintf(diag, "pcverify cert: OS-image allowlist: %v\n", err)
 			return 2
 		}
 	}
@@ -142,25 +191,47 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 		Domain: d, Environment: *environment, RPCURL: *rpcURL,
 		Online: *online, PCCSURL: *pccsURL,
 		ReleaseRepo: *releaseRepo, ReleaseAsset: *releaseAsset, ReleaseAPI: githubAPI,
-		OSImages: imgs, Timeout: *timeout, Log: out,
+		OSImages: imgs, Timeout: *timeout, Log: diag,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "pcverify cert: %v\n", err)
+		fmt.Fprintf(diag, "pcverify cert: %v\n", err)
 		return 2
 	}
 
 	worst := 0
+	doc := certcheck.Document{
+		Pcverify: buildInfo(), Domain: d, Environment: *environment,
+		Online: *online, Certificates: []certcheck.Report{},
+	}
+	if doc.Environment == "" {
+		doc.Environment, _ = certcheck.DomainEnvironment(d)
+	}
 	for i, c := range certs {
+		res, err := evidence.VerifyArchivedCert(fsys, d, c, cfg)
+		if err != nil {
+			fmt.Fprintf(diag, "pcverify cert: %v\n", err)
+			return 2
+		}
+		worst = worse(worst, statusCode(res.Status))
+		if *jsonOut {
+			doc.Certificates = append(doc.Certificates, certcheck.NewReport(res))
+			continue
+		}
 		if i > 0 {
 			fmt.Fprintln(out)
 		}
-		res, err := evidence.VerifyArchivedCert(fsys, d, c, cfg)
-		if err != nil {
-			fmt.Fprintf(out, "pcverify cert: %v\n", err)
+		reportCert(out, res, *online)
+	}
+	if *jsonOut {
+		doc.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
+		doc.Status = worstStatus(doc.Certificates)
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(doc); err != nil {
+			fmt.Fprintf(diag, "pcverify cert: %v\n", err)
 			return 2
 		}
-		reportCert(out, res, *online)
-		worst = worse(worst, statusCode(res.Status))
+		return worst
 	}
 	switch worst {
 	case 0:

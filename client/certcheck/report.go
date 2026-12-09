@@ -13,8 +13,8 @@ import (
 // StepTitles name the steps of protocol/GATEWAY-EVIDENCE.md §6.2, V1 to V7.
 var StepTitles = [len(evidence.StepNames)]string{"names", "bundle", "quote", "binding", "event log", "code identity", "os image"}
 
-// Report is a certificate's result in a form that serializes plainly to JSON: what the
-// browser build returns, and what pcverify prints. Times are RFC 3339 in UTC, digests
+// Report is a certificate's result in a form that serializes plainly to JSON: what
+// `pcverify cert -json` prints for each certificate. Times are RFC 3339 in UTC, digests
 // lowercase hex; an empty field was not established.
 type Report struct {
 	Domain     string         `json:"domain"`
@@ -23,12 +23,35 @@ type Report struct {
 	Records    []RecordReport `json:"records"` // passing records first: the status rests on them
 }
 
+// Document is the whole output of `pcverify cert -json`: the reports and what produced
+// them. A reader that republishes it (the trust website) keeps it whole, so that each
+// conclusion carries the version that reached it and the time it was reached.
+type Document struct {
+	Pcverify     Build    `json:"pcverify"`
+	Domain       string   `json:"domain"`
+	Environment  string   `json:"environment,omitempty"` // the registry's environment, when known
+	GeneratedAt  string   `json:"generated_at"`
+	Online       bool     `json:"online"` // whether quotes were also checked against today's collateral
+	Status       string   `json:"status"` // the worst certificate's
+	Certificates []Report `json:"certificates"`
+}
+
+// Build names the pcverify that produced a Document: its module version, the commit it
+// was built from when the build recorded one, and the Go toolchain.
+type Build struct {
+	Version  string `json:"version"`
+	Revision string `json:"revision,omitempty"`
+	Modified bool   `json:"modified,omitempty"` // built from a tree with uncommitted changes
+	Go       string `json:"go"`
+}
+
 // RecordReport is one record (one quote filed for the certificate).
 type RecordReport struct {
 	QuoteSHA256     string          `json:"quote_sha256"`
 	Outcome         string          `json:"outcome"` // pass, fail, incomplete
 	Steps           []StepReport    `json:"steps"`
 	NotBefore       string          `json:"not_before,omitempty"`
+	NotAfter        string          `json:"not_after,omitempty"`
 	Issued          string          `json:"issued,omitempty"` // the earliest embedded SCT (§8)
 	Timestamp       string          `json:"timestamp,omitempty"`
 	TimestampFile   string          `json:"timestamp_file,omitempty"`
@@ -41,6 +64,8 @@ type RecordReport struct {
 	Release         string          `json:"release,omitempty"`
 	OSImage         string          `json:"os_image,omitempty"`
 	RTMR0           string          `json:"rtmr0,omitempty"`
+	AppID           string          `json:"app_id,omitempty"`      // the CVM, from the event log once it replays (V5)
+	InstanceID      string          `json:"instance_id,omitempty"` // likewise
 	ComposeApproval *ApprovalReport `json:"compose_approval,omitempty"`
 	OSImageApproval *ApprovalReport `json:"os_image_approval,omitempty"`
 }
@@ -75,11 +100,11 @@ func NewReport(res evidence.CertResult) Report {
 	for _, r := range recs {
 		rr := RecordReport{
 			QuoteSHA256: r.QuoteSHA256, Outcome: string(r.Outcome),
-			NotBefore: rfc3339(r.NotBefore), Issued: rfc3339(r.Issued),
+			NotBefore: rfc3339(r.NotBefore), NotAfter: rfc3339(r.NotAfter), Issued: rfc3339(r.Issued),
 			Timestamp: rfc3339(r.Timestamp), TimestampFile: r.TimestampFile, TimestampSigner: r.TimestampSigner,
 			DCAPTime: rfc3339(r.DCAPTime), Capture: r.Capture,
 			MRConfigVersion: r.MRConfigVersion, ComposeHash: r.ComposeHash, Release: r.Release,
-			OSImage: r.OSImage, RTMR0: r.RTMR0,
+			OSImage: r.OSImage, RTMR0: r.RTMR0, AppID: r.AppID, InstanceID: r.InstanceID,
 			ComposeApproval: approval(r.ComposeApproval), OSImageApproval: approval(r.OSImageApproval),
 		}
 		for i, s := range r.Steps {
