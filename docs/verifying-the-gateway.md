@@ -94,6 +94,8 @@ gateway            router-api.0g.ai
 ✓ chain trust        validates for router-api.0g.ai
 ✓ compose_hash       55d872aa…
   app_id           08f84bbaee1e78db04d3623eb564ad486b41f7fe (_dstack-app-address TXT)
+  key provider     kms, which holds this app's keys (not judged)
+  kms root key     3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a4…f844ee
 ✓ app-compose        sha256 == compose_hash (authenticated)
   source           https://cloud-api.phala.com/api/v1/apps/08f84bba…/attestations (instance 1 of 2)
   app name         0g-pc-gateway-a-1
@@ -565,6 +567,22 @@ authenticated. You can substitute your own copy with `-expect-compose-file`.
 
 **Public CAs.** Step 5 is ordinary web PKI, the same assumption you make visiting any
 HTTPS site.
+
+**The key provider (KMS).** A dstack app with `kms_enabled` gets its keys from a KMS at
+boot: the disk key, the key that decrypts its encrypted environment, and every key it
+derives with `GetKey`. Whoever holds that KMS's root keys can derive the same keys, so
+the KMS is in the trust base whatever the compose says. The compose does not say *which*
+KMS; the quote does: the guest logs the KMS's root public key in RTMR3's `key-provider`
+event, and `pcverify` prints it as `kms root key` (and, on dstack 0.5, the measurement
+of the KMS node that served the keys as `kms node`). Today both gateways name Phala
+Cloud's `phala` KMS, whose root key is the `ca_pubkey` listed at
+`https://cloud-api.phala.com/api/v1/kms`. The root key stays the same when the KMS is
+upgraded (new nodes are onboarded with the existing root keys); the node measurement
+does not. Nothing compares the root key to an approved list yet, so it is reported, not
+judged. The gateway derives no key from the KMS (it never calls `GetKey`); its TLS key
+is generated inside the CVM by certbot. That key is kept on the `cert-data` volume,
+though, on the CVM's encrypted disk, and the disk key comes from the KMS. So whoever
+holds the KMS root keys and a copy of that disk could read it.
 
 ### What you do *not* have to trust
 

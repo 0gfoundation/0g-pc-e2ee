@@ -498,6 +498,11 @@ type CodeIdentity struct {
 	AppID       string
 	AppIDSource string
 	AppIDErr    error
+	// Boot is what the guest logged about the CVM before system-ready, from the quote's
+	// event log once it replays to the verified RTMR3: above all where its keys come
+	// from (BootFacts). Reported, not judged; BootErr says why it is empty.
+	Boot    BootFacts
+	BootErr error
 	// HashErr is set when mr_config_id does not expose a compose hash (an
 	// unsupported dstack layout, or no quote to read it from). Everything below is
 	// then unavailable.
@@ -806,6 +811,7 @@ func (c *Checker) checkCodeIdentity(ctx context.Context, rep *Report, sess *sess
 	code.ComposeHash = composeHash
 	// Read once, used by both paths below; "" when the log does not replay or names none.
 	logged, _ := LoggedAppID(rep.quoteReply, rep.Measurement.RTMR3)
+	code.Boot, code.BootErr = BootFactsOf(rep.quoteReply, rep.Measurement.RTMR3)
 
 	// Obtain the app-compose. A caller-supplied copy wins over fetching: it is what
 	// an operator uses to assert "this is the release I deployed", and it works when

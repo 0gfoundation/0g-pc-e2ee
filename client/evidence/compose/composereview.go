@@ -426,11 +426,13 @@ func (r *ComposeReview) reviewAppComposeFields(fields map[string]json.RawMessage
 		}
 	}
 
-	// The key provider is in the TCB whether or not the manifest is honest about it,
-	// and a V1 mr_config_id (the layout this fleet reports) exposes only compose_hash —
-	// it does NOT fold key_provider_kind/id the way V2/V3 do. So which KMS holds the
-	// app's keys cannot be read out of the quote here, and has to be established some
-	// other way. That gap is the finding.
+	// The key provider is in the TCB whether or not the manifest is honest about it:
+	// it holds the root of every key dstack derives for the app, a broker's signing key
+	// among them. The manifest cannot say WHICH one (a V1 mr_config_id, the layout this
+	// fleet reports, does not fold key_provider_id either), and this review reads only
+	// the manifest. The quote can: the guest logs the KMS's root public key in RTMR3's
+	// key-provider event (evidence.BootFacts), which pcverify prints. Naming it is left
+	// to the review, and that is the finding.
 	if r.flag(fields, "kms_enabled", SeverityJustify) {
 		kp, kpOK := jsonString(fields["key_provider"])
 		id, idOK := jsonString(fields["key_provider_id"])
@@ -447,9 +449,9 @@ func (r *ComposeReview) reviewAppComposeFields(fields map[string]json.RawMessage
 		case id != "":
 			detail += ", id " + id
 		}
-		detail += "), which is therefore in the TCB. This manifest's mr_config_id layout " +
-			"carries compose_hash alone, so WHICH provider that is cannot be read from the quote — " +
-			"pin it out of band or the chain has an unmeasured hop"
+		detail += "), which is therefore in the TCB: it holds the root of the app's keys. " +
+			"The manifest does not say which KMS; the quote's RTMR3 key-provider event does " +
+			"(pcverify prints it as kms root key), and the review must name it"
 		r.add(SeverityJustify, "", "kms_enabled", detail)
 	}
 	if r.flag(fields, "local_key_provider_enabled", SeverityNote) {

@@ -35,7 +35,7 @@ package main
 //
 // -json prints one document (client/certcheck.Document: the pcverify that ran, the time,
 // each certificate's report with its steps and approvals, the CVM's app and instance
-// ids) and nothing else on stdout; progress and caller mistakes go to stderr. The trust
+// ids and its key provider) and nothing else on stdout; progress and caller mistakes go to stderr. The trust
 // website republishes it.
 //
 // Exit codes, with or without -json: 0 every certificate attested; 1 a certificate failed or has no record;
@@ -346,6 +346,9 @@ func reportCert(out io.Writer, res evidence.CertResult, online bool) {
 		}
 		if r.RTMR0 != "" {
 			fmt.Fprintf(out, "  rtmr0 (vm shape, not pinned) %s\n", r.RTMR0)
+		}
+		if r.KeyProvider.Kind != "" {
+			reportKeyProvider(out, evidence.BootFacts{KeyProvider: r.KeyProvider, KMSNode: r.KMSNode})
 		}
 		fmt.Fprintf(out, "  record           %s\n", r.Outcome)
 	}

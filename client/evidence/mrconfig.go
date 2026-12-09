@@ -154,21 +154,11 @@ func bootEvents(log []rtmr3Entry) (bootLog, error) {
 		case evInitScriptHash:
 			b.initScriptHashes = append(b.initScriptHashes, e.payload)
 		case evKeyProvider:
-			var kp struct {
-				Name string `json:"name"`
-				ID   string `json:"id"`
+			kp, err := parseKeyProvider(e.payload)
+			if err != nil {
+				return b, err
 			}
-			if err := json.Unmarshal(e.payload, &kp); err != nil {
-				return b, fmt.Errorf("the key-provider event is not JSON: %v", err)
-			}
-			kind, ok := keyProviderKinds[kp.Name]
-			if !ok {
-				return b, fmt.Errorf("the key-provider event names %q, a provider this reader does not know", kp.Name)
-			}
-			if _, err := hex.DecodeString(kp.ID); err != nil {
-				return b, fmt.Errorf("the key-provider event's id is not hex: %v", err)
-			}
-			b.keyProvider, b.keyProviderID = kind, kp.ID
+			b.keyProvider, b.keyProviderID = kp.Kind, kp.ID
 		}
 	}
 	switch {
