@@ -1,18 +1,21 @@
 package compose
 
-// composeblock.go reduces each compose service to a CANONICAL FORM — the shape a
-// per-service baseline can be written against, and compared with.
+// composeblock.go reduces each compose service to a CANONICAL FORM and a fingerprint of
+// it, which pcverify prints beside each service so a reviewer can see what is identical
+// across providers.
 //
-// WHY A CANONICAL FORM AT ALL. Hop 3 pins the OS; composereview.go reads what runs
-// inside it and reports, adjudicating nothing. The check that will adjudicate has to be
-// byte-exact against a recorded baseline, and "byte-exact" cannot mean the raw bytes:
+// HISTORY. It was written for a per-service baseline (brokercompose.json) that the
+// gateway compared every provider's manifest against; the 0G Private Computer registry
+// replaced that with a record per compose hash, reviewed by a human. The canonical form
+// stayed because a review still wants to compare services rather than whole files, and
+// "the same service" cannot mean the same raw bytes:
 // re-indenting the compose file, moving a comment, or changing `'x'` to `"x"` are not
 // changes to what runs, and a check that failed on them would be abandoned within a
 // month. So the comparison needs a form that keeps every difference that matters and
 // drops every one that does not. That form is what this file produces.
 //
-// THE BASELINE STORES TEXT, NOT DIGESTS, and the canonicalizer is why it can. Both
-// sides — the stored baseline and the manifest being checked — go through the SAME
+// TEXT, NOT DIGESTS, is what a reviewer compares, and the canonicalizer is why they can.
+// Both sides — a block written down and the manifest being checked — go through the SAME
 // loader and renderer at comparison time (composeload.go, renderCanonical), so which
 // version of gopkg.in/yaml.v3 is linked in cancels out entirely. Storing a precomputed digest instead would bake the library's formatting
 // preferences into the file, and a minor-version bump that changed the default indent
@@ -370,15 +373,6 @@ func digestOf(s string) string {
 // (loadServiceBlock).
 func CanonicalizeServiceBlock(name string, blockText []byte) (string, error) {
 	n, err := loadServiceBlock(name, blockText)
-	if err != nil {
-		return "", err
-	}
-	return renderCanonical(n)
-}
-
-// canonicalizeTopLevel is CanonicalizeServiceBlock for a recorded top-level section.
-func canonicalizeTopLevel(key string, text []byte) (string, error) {
-	n, err := loadTopLevelBlock(key, text)
 	if err != nil {
 		return "", err
 	}

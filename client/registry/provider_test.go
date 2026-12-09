@@ -1,0 +1,40 @@
+package registry
+
+import (
+	"testing"
+)
+
+// NewProviders reads the environment's chain from the embedded deployments and defaults
+// the endpoint to that chain's public one.
+func TestNewProviders(t *testing.T) {
+	p, err := NewProviders("staging", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ChainID != ChainTestnet || p.URL != DefaultRPC[ChainTestnet] {
+		t.Errorf("staging: chain %d at %s", p.ChainID, p.URL)
+	}
+	if p, err := NewProviders("staging", "http://node:8545"); err != nil || p.URL != "http://node:8545" {
+		t.Errorf("an endpoint given: %v %v", p, err)
+	}
+	if _, err := NewProviders("galileo", ""); err == nil {
+		t.Error("an environment with no deployments entry was accepted")
+	}
+}
+
+// A registry that cannot be read is Unknown — not Rejected, which would be a finding
+// against the provider — and is labelled with the environment asked.
+func TestCheckProviderUnreachable(t *testing.T) {
+	p, err := NewProviders("staging", "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := p.CheckProvider(t.Context(), digest32("a1"), [20]byte{1})
+	if v.Outcome != Unknown || v.Env != "staging" || v.ChainID != ChainTestnet {
+		t.Fatalf("got %s in %s/%d: %s", v.Outcome, v.Env, v.ChainID, v.Detail)
+	}
+	want := RecordID(KindProviderCompose, PlatformDstack, digest32("a1"), ProviderScope([20]byte{1}))
+	if v.RecordID != want {
+		t.Errorf("record id %x, want %x", v.RecordID, want)
+	}
+}

@@ -75,10 +75,10 @@ type quoteFacts struct {
 	// reply. Its verdict is NOT cached here — it is judged when a record is read, since the
 	// release check behind it completes in the background.
 	runtime runtimeFacts
-	// manifest is the authenticated manifest, loaded for the baseline comparison
-	// (composebaseline.go). The comparison itself needs the provider's address, which this
-	// cache, keyed by endpoint, does not have; it runs where the record is written and read.
-	manifest manifestFacts
+	// record is what the registry record check judges (providerrecord.go). The check
+	// itself needs the provider's address, which this cache, keyed by endpoint, does not
+	// have; it runs where the identity record is written and read.
+	record recordFacts
 	// respBind is whether the reply advertised the response binding (SPEC §7.6). The
 	// reply is unauthenticated and, on the request path, came from a URL the router
 	// chose, so only the warmer acts on it (respbind.go).

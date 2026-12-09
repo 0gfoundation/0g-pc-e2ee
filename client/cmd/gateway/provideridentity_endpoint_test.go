@@ -52,7 +52,7 @@ func pidFullRecord() route.ProviderIdentity {
 		// No runtime image record: the broker the compose pins runs.
 		RuntimeRelease: route.VerdictNotChecked,
 		// Nobody recorded this provider's deployment.
-		ComposeBaseline: route.VerdictNoBaseline,
+		ProviderRecord: route.VerdictNoBaseline,
 	}
 }
 
@@ -213,20 +213,20 @@ func TestProviderIdentityRoute_ReportsTheRunningBroker(t *testing.T) {
 	}
 }
 
-// The baseline verdict reaches the wire with the recorded deployment it was compared
-// against as a label, null when none is recorded — and the compose review's findings do
-// not reach it at all: they are advice, and a verdicts block is read as verdicts.
-func TestProviderIdentityRoute_ReportsTheBaseline(t *testing.T) {
+// The registry verdict reaches the wire with the id of the record it looked up, null when
+// none could be computed — and no compose review reaches it: a verdicts block is read as
+// verdicts.
+func TestProviderIdentityRoute_ReportsTheProviderRecord(t *testing.T) {
 	recorded := pidFullRecord()
-	recorded.ComposeBaseline, recorded.BaselineDeployment = route.VerdictNoMatch, "mainnet compute-network-20"
+	recorded.ProviderRecord, recorded.ProviderRecordID = route.VerdictNoMatch, "0xabababababababababababababababababababababababababababababababab"
 	for _, tc := range []struct {
 		name       string
 		record     route.ProviderIdentity
 		verdict    route.Verdict
 		deployment string
 	}{
-		{"a recorded deployment", recorded, route.VerdictNoMatch, `"baseline_deployment": "mainnet compute-network-20"`},
-		{"none recorded", pidFullRecord(), route.VerdictNoBaseline, `"baseline_deployment": null`},
+		{"a record looked up", recorded, route.VerdictNoMatch, `"provider_record_id": "0xabababababababababababababababababababababababababababababababab"`},
+		{"no record id", pidFullRecord(), route.VerdictNoBaseline, `"provider_record_id": null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gw, _ := pidGateway(t, &stubIdentities{record: tc.record, have: true})
@@ -235,8 +235,8 @@ func TestProviderIdentityRoute_ReportsTheBaseline(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &doc); err != nil {
 				t.Fatalf("decode: %v\n%s", err, body)
 			}
-			if doc.Verdicts.ComposeBaseline != tc.verdict || !strings.Contains(body, tc.deployment) {
-				t.Errorf("compose_baseline = %q, want %q with %s in:\n%s", doc.Verdicts.ComposeBaseline, tc.verdict,
+			if doc.Verdicts.ProviderRecord != tc.verdict || !strings.Contains(body, tc.deployment) {
+				t.Errorf("provider_record = %q, want %q with %s in:\n%s", doc.Verdicts.ProviderRecord, tc.verdict,
 					tc.deployment, body)
 			}
 			for _, absent := range []string{"finding", "blocking", "justify", "severity"} {

@@ -32,7 +32,7 @@
 #                 response" is this machine's network or the client timeout.
 #   7. identity   GET /v1/providers/<X-Provider>/identity for the provider check 3
 #                 used: quote_dcap pass, and the other verdicts printed
-#                 (measurement, onchain_signer, runtime_release, compose_baseline).
+#                 (measurement, onchain_signer, runtime_release, provider_record).
 #   8. pcverify   `pcverify -gateway <host>` when --pcverify names the binary: the
 #                 independent check of the gateway itself — evidence bundle, quote,
 #                 served certificate, code identity, OS image. Run it from an
@@ -352,7 +352,7 @@ else
 		bad "identity: status $st, quote_dcap '${dcap:-<none>}'"
 		note "$(excerpt "$WORK/pi.json")"
 	fi
-	for v in measurement onchain_signer runtime_release compose_baseline; do
+	for v in measurement onchain_signer runtime_release provider_record; do
 		note "$(printf '%-17s %s' "$v" "$(jqr ".verdicts.$v // \"<absent>\"" "$WORK/pi.json")")"
 	done
 	note "$(printf '%-17s %s' running_broker "$(jqr '.running_broker // "null"' "$WORK/pi.json")")"

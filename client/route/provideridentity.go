@@ -268,7 +268,7 @@ type ProviderIdentity struct {
 	// from the RTMR3 runtime records the quote reply's event log carries, after the log
 	// replayed to the verified quote's RTMR3 (runtimerelease.go, judgeRuntime, has what
 	// each value means here). Observed, unless provider enforce is on (enforce.go): then a
-	// candidate this and ComposeBaseline do not both pass is refused, and its record —
+	// candidate this and ProviderRecord do not both pass is refused, and its record —
 	// written before the refusal, as on-chain enforce's is — carries the verdict that
 	// refused it. Without enforce, a no_match here did not stop the gateway from sealing.
 	//
@@ -284,21 +284,20 @@ type ProviderIdentity struct {
 	// RuntimeRelease is VerdictPass; "" otherwise.
 	RunningRelease string
 
-	// ComposeBaseline is the verdict on the manifest the CVM booted (the app-compose
-	// ComposeHash commits to) against the deployment recorded for this provider in
-	// client/evidence/compose/brokercompose.json (composebaseline.go, judgeBaseline, has
-	// what each value means here). Observed or enforced as RuntimeRelease is. Judged when
-	// the record is read, for the reason RuntimeRelease is.
-	ComposeBaseline Verdict
-	// BaselineDeployment names the recorded deployment the manifest was compared against,
-	// e.g. "mainnet compute-network-20", or "" when none is recorded for the provider. A
-	// label, like OSImage: what this repository called the record, not evidence.
-	BaselineDeployment string
+	// ProviderRecord is the verdict on what the CVM booted: whether the registry has a
+	// PROVIDER_COMPOSE record in force for ComposeHash run by this address
+	// (providerrecord.go, judgeRecord, has what each value means here). Observed or
+	// enforced as RuntimeRelease is. Judged when the record is read, for the reason
+	// RuntimeRelease is: the registry is read in the background.
+	ProviderRecord Verdict
+	// ProviderRecordID is the id of the registry record that was looked up, 0x-hex, or
+	// "" when none could be (no compose hash, or no registry).
+	ProviderRecordID string
 
 	// runtime is what RuntimeRelease and the two fields after it are judged from, and
-	// manifest what ComposeBaseline is.
-	runtime  runtimeFacts
-	manifest manifestFacts
+	// record what ProviderRecord is.
+	runtime runtimeFacts
+	record  recordFacts
 }
 
 // ProviderIdentitySource is the read side of the record store — the seam the
@@ -529,7 +528,7 @@ func (s *identityStore) get(address string) (ProviderIdentity, bool) {
 // It only ever reads: an address this Router has not verified returns false, and
 // nothing here starts a verification to change that.
 //
-// The runtime release and baseline verdicts are judged here, on the read, from what the verification
+// The runtime release and provider record verdicts are judged here, on the read, from what the verification
 // recorded and the verdicts the release check holds now; a read never starts a check.
 func (r *Router) ProviderIdentity(address string) (ProviderIdentity, bool) {
 	id, ok := r.identities.get(address)
@@ -538,8 +537,8 @@ func (r *Router) ProviderIdentity(address string) (ProviderIdentity, bool) {
 	}
 	v := r.judgeRuntime(id.runtime, lookup{})
 	id.RuntimeRelease, id.RunningBroker, id.RunningRelease = v.verdict, v.running, v.release
-	b := r.judgeBaseline(id.Address, id.manifest, lookup{})
-	id.ComposeBaseline, id.BaselineDeployment = b.verdict, b.deployment
+	rec := r.judgeRecord(id.Address, id.record, false)
+	id.ProviderRecord, id.ProviderRecordID = rec.verdict, rec.recordID
 	return id, true
 }
 
@@ -567,7 +566,7 @@ func providerIdentityOf(address, endpoint string, res quoteResult, onchain Verdi
 		ComposeHash:   res.facts.composeHash,
 		Containers:    res.facts.containers,
 		runtime:       res.facts.runtime,
-		manifest:      res.facts.manifest,
+		record:        res.facts.record,
 	}
 	// A verdict must never reach the wire empty. Every path that builds a quoteResult
 	// records what the boot-chain check concluded, so an unset value would mean a

@@ -184,14 +184,14 @@ is ours or upstream, and a structural review of the manifest (unpinned images,
 `privileged`, host mounts, `allowed_envs` that hand the host a way in, and every field
 the review has no rule for). A manifest that does not match the hash fails the run; a
 provider that publishes none makes the run incomplete (exit 3). The review itself
-**gates nothing** — it exists so a per-service baseline can be written from a real
-deployment, and that baseline, compared byte-exact, is what adjudicates.
+**gates nothing** — it is what a human reads before the registry admits a compose, and
+the registry record, looked up by the exact compose hash, is what adjudicates (below).
 
 Each service also carries its **canonical block** fingerprint, and `-blocks` prints the
-canonical text. That is the form the baseline is written and compared in:
+canonical text. That is the form services are compared in:
 comments, indentation and quoting are dropped, everything that changes what runs is kept,
-and the image **identity** is held out separately so a broker release does not force a
-gateway release.
+and the image **identity** is held out separately so a broker release does not move the
+rest of the fingerprint.
 
 Both the review and the blocks read the compose text **with docker compose's own
 loader**: compose-go v2.0.2, the version dstack's docker compose v2.26.0 links, held at
@@ -201,7 +201,7 @@ document is merged as docker compose merges them, compose's `!reset` / `!overrid
 and anchors are applied, interpolation's type casts run (`privileged: "true"` is the
 boolean docker compose sees), and its short syntax is rewritten long. Whatever docker
 compose refuses — a duplicate key, a wrong shape, a key its schema does not know — is
-refused as a whole file, and a recorded deployment cannot be compared against it (exit 1).
+refused as a whole file and reported as blocking.
 Three stages are deliberately not run: `${VAR}` substitution, since the values are in the
 CVM's encrypted environment (every `$` is reported as provider-controlled instead), and
 `include` and `extends`, which compose-go resolves by reading files on whatever machine
@@ -216,8 +216,7 @@ block has no canonical form. The loading runs docker compose's own per-document 
 compose-go's functions — validation before the transforms, as docker compose does, so a
 malformed manifest is refused rather than crashing the verifier — and is held to
 compose-go's loader by a differential test. A manifest past 16 YAML documents (docker
-compose re-validates after each one) is not read, and a recorded deployment then reports
-the comparison as not run (exit 3). Every reviewed key whose value holds a template is
+compose re-validates after each one) is not read, and is reported as such. Every reviewed key whose value holds a template is
 reported at the worst its rule can find. The loader lives in its own package, which
 only pcverify imports: the gateway's and sidecar's linked dependencies do not change.
 
@@ -229,29 +228,30 @@ wherever they appear in the block — and no further: a value that merely looks 
 digest is left alone, because erasing too much hides a real change while erasing too
 little only churns. See `evidence/compose/composeblock.go`.
 
-Those blocks are then compared against the **deployment the per-service baseline records
-for this provider** (`evidence/compose/brokercompose.json`, keyed by contract and provider
-address) — the check that adjudicates, and the only part of the manifest section that can
-fail a run. Every direction: a recorded service the manifest does not declare, a declared
-service the deployment does not record (an unlisted container runs in the same guest as
-the reviewed ones), a service declared twice, a differing block, an image outside its
-rule. A mismatch carries no severity — it is not a review finding; either the deployment
-is the one we recorded or it is not.
+What **adjudicates** the manifest is the 0G Private Computer registry, not the review.
+`pcverify -provider` looks up the `compose_hash` the verified quote binds as a
+`PROVIDER_COMPOSE` record for the provider's address, in the registry `-registry` names
+(an environment, `mainnet` by default, or a gateway domain pinned to one, for the registry
+that gateway reads; `none` skips it). A record is written when a provider's compose is
+merged into 0g-pc-trust after a human review (`registry/README.md` there) — the review
+this section prints is what that human reads. The lookup needs only the hash, so it runs
+whether or not the provider serves its app-compose text, and nothing the provider wrote
+is parsed to decide it. A record in force passes; a record that is revoked, marked
+compromised, retired or still in its timelock fails the run; **no record is not a
+finding** — nobody admitted the compose, which is unverified, not refuted — and the run
+says so and exits 3, as it does when the registry has no deployment or cannot be read.
+The gateway makes the same lookup (`route/providerrecord.go`).
 
-**A provider with no recorded deployment is not compared**, and the run says so and exits
-3. It is never held against some other provider's record: an earlier version did that, and
-on the 2026-10-10 sweep six healthy providers out of seven exited 1 for the sole reason
-that nobody had recorded them. Not recorded is unverified, not refuted.
+The block fingerprints are for that review: a reviewer sees which services of a new
+compose are identical to ones already admitted, and a fleet sweep which services are
+identical across providers. They replaced a per-service baseline
+(`brokercompose.json`) that compared every provider's services against a deployment
+recorded in this repository; the registry records a whole compose per provider instead,
+reviewed once, so nothing here has to be released when a provider is admitted.
 
-Two deployments are recorded: mainnet **compute-network-20** and testnet
-**compute-network-20-dev**, each taken from that provider's own `-blocks` output and
-checked back against the live provider. The other mainnet providers are deliberately not
-recorded yet — their broker builds are not ones the release policy accepts, and the v0.5.4
-rollout will change their manifests anyway.
-
-0G's broker image is the one image allowed to move without a new record, and only between
-**released builds, judged by their signed provenance at run time**
-(`provenance`). pcverify — and the gateway and the sidecar, for the build a provider runs
+0G's broker builds are **judged by their signed provenance at run time**
+(`provenance`): the build a provider runs now (below), and the build the controller
+exception names. pcverify — and the gateway and the sidecar, for the build a provider runs
 now — fetches the Sigstore bundle attached to the digest
 in the registry and accepts the build only when its SLSA provenance verifies against
 Sigstore's trust root and was signed by the broker repository's release workflow
@@ -259,10 +259,9 @@ Sigstore's trust root and was signed by the broker repository's release workflow
 release carrying the controller's container-creation limits (#759) and the change that
 lets broker-ingress drop `dstack.sock` (#763). No list is edited when the broker ships.
 v0.5.1 and v0.5.2 are signed by the same workflow and refused by the version floor;
-manual branch builds (`docker-publish.yml`) are refused by the workflow check. So cn-20,
-on v0.5.1, matches nine of its twelve recorded services and fails on the three that run
-the broker image. When the registry cannot be read, those services are reported as not
-checked and the run exits 3, never 0.
+manual branch builds (`docker-publish.yml`) are refused by the workflow check. When the
+image registry cannot be read, the build is reported as not checked and the run exits 3,
+never 0.
 
 Sigstore's trust root is fetched each run over TUF (`tuf-repo-cdn.sigstore.dev`, as
 cosign does), so a Sigstore key rotation needs no pcverify release either. If TUF cannot
@@ -277,8 +276,8 @@ pcverify is its own Go module (`cmd/pcverify/go.mod`), so that Sigstore's verifi
 the dependency versions it requires never enter the gateway's build. Build it from that
 directory: `cd client/cmd/pcverify && go build .`
 
-**Recording is not approval.** The review reports on every run whatever it finds; a
-record only means the services cannot change unseen. The one finding the review relaxes
+**Admission does not silence the review.** It reports on every run whatever it finds,
+whether the registry admits the compose or not. The one finding the review relaxes
 is `0g-controller`'s `docker.sock`, reported as *justify* rather than *blocking* when the
 controller runs a verified release as the `0g-controller` program, using only the service
 keys, environment variables and healthcheck every controller on the fleet uses, with
@@ -298,25 +297,22 @@ specifies them (`doc/rtmr3-records.md`). This is an independent implementation i
 `evidence/rtmr3.go`, tested against the broker's own vector and two live replies, not an
 import of the broker's code. The last `zg-image-update` names the build broker and event
 run now. That build must be an accepted release by the same provenance policy, for every
-provider whether a deployment is recorded or not, and its signer and enc_pub must equal
+provider whether its compose is admitted or not, and its signer and enc_pub must equal
 the quote's report_data. A `zg-engine-set` record fails the run. Several things leave the
 run incomplete (exit 3): a reply without an event log, a record name this reader does not
 know, an upstream set the controller marked `invalidated`, an aborted instance change,
 and a release check that could not run. The upstream set (where plaintext may go, inside
 or outside the CVM) and the config hash are printed, not judged. The records are only as
-trustworthy as the confinement of `dstack.sock`, which only a matching recorded deployment
-establishes, and the report says so when there is none. On 2026-10-16 this check found
+trustworthy as the confinement of `dstack.sock`, which only a reviewed compose — one the
+registry admits — establishes, and the report says so when there is none. On 2026-10-16 this check found
 cn-19, cn-20 and cn-41 running manual branch builds swapped in after boot, behind
 manifests pinning v0.5.2, v0.5.1 and a branch build.
 
-The baseline also records each deployment's **top-level sections** — `volumes`,
-`networks`, and anything else besides `services` and `x-` extensions — and compares them
-the same way. A service block names a volume; the declaration says what it is, and
-changing only the declaration (to an `nfs` driver, `external: true`, another device)
-would move the data behind the name while every service block still matched.
-
-`-app-baseline <file>` reads a candidate instead of the embedded one, which is how a
-deployment gets checked against a live provider before it is committed.
+The **top-level sections** — `volumes`, `networks`, and anything else besides `services`
+and `x-` extensions — are fingerprinted the same way. A service block names a volume; the
+declaration says what it is, and changing only the declaration (to an `nfs` driver,
+`external: true`, another device) moves the data behind the name while every service
+block stays identical — so a reviewer compares these too.
 
 The gateway mode matters for the third form above, which adds one attested trust
 party: it verifies the dstack-ingress cert-binding quote, confirms the certificate

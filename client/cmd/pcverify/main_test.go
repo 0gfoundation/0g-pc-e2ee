@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
-	"github.com/0gfoundation/0g-pc-e2ee/client/evidence/compose"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
 
@@ -114,57 +115,35 @@ func (s stubQuote) withManifest(t *testing.T, composeText string, extra map[stri
 const cleanCompose = "services:\n  broker:\n    image: ghcr.io/0gfoundation/broker@sha256:" +
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    restart: always\n"
 
-// baselineFor records a compose text as a baseline, by running the real reduction over it
-// and writing the result out as the file format.
-//
-// DERIVED, which is fine here and would not be in evidence's own tests: these cases are
-// about the report's exit codes and wording, and whether a hand-written text matches an
-// emitted one is settled in composebaseline_test.go against baselines a human wrote. A
-// derived baseline here would be tautological only if it were the sole test of matching,
-// which it is not.
-func baselineFor(t *testing.T, composeText string) compose.ComposeBaseline {
-	t.Helper()
-	raw, err := json.Marshal(map[string]any{
-		"manifest_version": 2, "runner": "docker-compose", "docker_compose_file": composeText,
-	})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	review, err := compose.ReviewCompose(raw, sha256.Sum256(raw), nil)
-	if err != nil {
-		t.Fatalf("ReviewCompose: %v", err)
-	}
-	svcs := make([]map[string]any, 0, len(review.Blocks))
-	for _, b := range review.Blocks {
-		if !b.Pinnable() {
-			t.Fatalf("%s: %v", b.Name, b.Err)
-		}
-		e := map[string]any{
-			"name":  b.Name,
-			"block": strings.Split(strings.TrimRight(b.Canonical, "\n"), "\n"),
-		}
-		// No image rule: the recorded block contains the image line and pins the reference,
-		// which is how every service is recorded except one whose image is meant to move
-		// between releases.
-		svcs = append(svcs, e)
-	}
-	// Recorded for prov on contract, the provider every report in this file verifies.
-	doc, err := json.Marshal(map[string]any{"deployments": []any{map[string]any{
-		"name": "test", "contract": contract, "providers": []string{prov}, "services": svcs,
-	}}})
-	if err != nil {
-		t.Fatalf("marshal baseline: %v", err)
-	}
-	out, err := compose.ParseComposeBaseline(doc)
-	if err != nil {
-		t.Fatalf("ParseComposeBaseline: %v", err)
-	}
-	return out
+// stubRecords is a registry answering v for every lookup, and keeping what it was asked.
+type stubRecords struct {
+	v     registry.Verdict
+	asked *[]recordAsk
 }
 
+type recordAsk struct {
+	hash     [32]byte
+	provider [20]byte
+}
+
+func (s stubRecords) CheckProvider(_ context.Context, hash [32]byte, provider [20]byte) registry.Verdict {
+	if s.asked != nil {
+		*s.asked = append(*s.asked, recordAsk{hash, provider})
+	}
+	return s.v
+}
+
+// The registry's answers, as registry.Check gives them.
+var (
+	admitted   = stubRecords{v: registry.Verdict{Outcome: registry.Approved, Record: &registry.Record{}}}
+	noRecord   = stubRecords{v: registry.Verdict{Outcome: registry.Rejected, Detail: "record is not in the registry"}}
+	revoked    = stubRecords{v: registry.Verdict{Outcome: registry.Rejected, Detail: "record 0xab was revoked at block 7", Record: &registry.Record{}}}
+	notCovered = stubRecords{v: registry.Verdict{Outcome: registry.NotCovered, Detail: "no deployment"}}
+	unreadable = stubRecords{v: registry.Verdict{Outcome: registry.Unknown, Detail: "eth_call: connection refused"}}
+)
+
 const (
-	// contract is a well-formed address because the baseline file refuses anything
-	// else; it names no real deployment.
+	// contract is a well-formed address; it names no real deployment.
 	contract = "0x00000000000000000000000000000000c0c0c0c0"
 	prov     = "0xaabbccddeeff00112233445566778899aabbccdd"
 	signer   = "0x99887766554433221100ffeeddccbbaa99887766"
@@ -305,13 +284,13 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 
 	t.Run("allowlist populated and matched is a clean 0", func(t *testing.T) {
 		var out bytes.Buffer
-		// A manifest AND a baseline: the run is only complete when the provider's
-		// app-compose was read, gated, and compared against a recorded baseline. A stub
+		// A manifest AND a record: the run is only complete when the provider's
+		// app-compose was read and gated, and the registry admits its compose. A stub
 		// missing either belongs in the skip cases below.
 		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
 			withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
 		if code := report(context.Background(), &out, stubService{info: acked}, trusted,
-			prov, contract, "", "", providerOpts{baseline: baselineFor(t, cleanCompose)}); code != 0 {
+			prov, contract, "", "", providerOpts{records: admitted, registry: "test"}); code != 0 {
 			t.Errorf("code = %d, want 0 — every hop ran and passed\n%s", code, out.String())
 		}
 		if strings.Contains(out.String(), "INCOMPLETE") {
@@ -319,10 +298,10 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 		}
 	})
 
-	// An empty baseline makes every run incomplete. That is the honest answer — the
-	// containers were not compared against anything — and pinned rather than left to be
+	// No registry makes every run incomplete. That is the honest answer — nobody's
+	// admission of the compose was looked up — and pinned rather than left to be
 	// discovered by someone using this as a gate.
-	t.Run("no baseline recorded makes the run incomplete", func(t *testing.T) {
+	t.Run("no registry makes the run incomplete", func(t *testing.T) {
 		var out bytes.Buffer
 		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
 			withManifest(t, cleanCompose, nil)
@@ -331,7 +310,7 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 		if code != 3 {
 			t.Fatalf("code = %d, want 3\n%s", code, out.String())
 		}
-		for _, want := range []string{"- baseline", "no per-service baseline recorded", "not compared against a per-service baseline"} {
+		for _, want := range []string{"- registry", "-registry none", "not looked up in the registry"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("output missing %q:\n%s", want, out.String())
 			}
@@ -344,90 +323,31 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 		}
 	})
 
-	// A baseline that records OTHER providers did not compare this one, and says so the
-	// same way: exit 3, not exit 1. This is the case that made six healthy providers out
-	// of seven exit 1 on the 2026-10-10 sweep — their manifests were compared against
-	// cn-20's record and every difference reported as a mismatch, when the truth was that
-	// nobody had reviewed them.
-	t.Run("a provider with no recorded deployment is not compared", func(t *testing.T) {
+	// What the registry answers maps onto the exit codes the way the gateway maps it onto
+	// its verdicts: in force passes; a record that is not in force fails; no record, no
+	// registry deployed, or a registry nobody could read leave the run incomplete — a
+	// compose nobody admitted is unverified, not refuted. -strict turns each of those
+	// into a failure.
+	t.Run("the registry's answer decides", func(t *testing.T) {
 		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
-			withManifest(t, cleanCompose, nil)
-		someoneElse := baselineFor(t, cleanCompose)
-		someoneElse.Deployments[0].Providers = []string{"0x" + strings.Repeat("7", 40)}
-
-		var out bytes.Buffer
-		code := report(context.Background(), &out, stubService{info: acked}, trusted,
-			prov, contract, "", "", providerOpts{baseline: someoneElse})
-		if code != 3 {
-			t.Fatalf("code = %d, want 3 — an unrecorded provider was not compared, not refuted\n%s", code, out.String())
-		}
-		got := out.String()
-		for _, want := range []string{"- baseline", "no deployment is recorded for this provider", contract} {
-			if !strings.Contains(got, want) {
-				t.Errorf("output missing %q:\n%s", want, got)
-			}
-		}
-		if strings.Contains(got, "✗ baseline") || strings.Contains(got, "mismatch") {
-			t.Errorf("an unrecorded provider was reported as differing:\n%s", got)
-		}
-
-		var strictOut bytes.Buffer
-		if code := report(context.Background(), &strictOut, stubService{info: acked}, trusted,
-			prov, contract, "", "", providerOpts{strict: true, baseline: someoneElse}); code != 1 {
-			t.Errorf("-strict: code = %d, want 1\n%s", code, strictOut.String())
-		}
-	})
-
-	// The recorded deployment is named on the verdict line, so a reader knows which
-	// record the manifest was held to.
-	t.Run("a match names the deployment", func(t *testing.T) {
-		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
-			withManifest(t, cleanCompose, nil)
-		var out bytes.Buffer
-		report(context.Background(), &out, stubService{info: acked}, trusted,
-			prov, contract, "", "", providerOpts{baseline: baselineFor(t, cleanCompose)})
-		if !strings.Contains(out.String(), `match the recorded deployment "test"`) {
-			t.Errorf("the verdict does not name the deployment:\n%s", out.String())
-		}
-	})
-
-	// A broker service under the repository rule is judged by the release verifier, and the
-	// three verdicts map onto the three exit codes: accepted passes, rejected fails, and a
-	// build nobody could check (the registry did not answer) leaves the run incomplete —
-	// exit 3, never a pass, and 1 under -strict.
-	t.Run("the release verdict decides a broker service", func(t *testing.T) {
-		const repo = "ghcr.io/0gfoundation/0g-serving-broker"
-		digest := "sha256:" + strings.Repeat("e", 64)
-		manifest := "services:\n  0g-serving-provider-broker:\n    image: " + repo + "@" + digest + "\n    restart: always\n"
-		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
-			withManifest(t, manifest, nil).withRuntime(evidence.RuntimeState{})
-		doc, _ := json.Marshal(map[string]any{"deployments": []any{map[string]any{
-			"name": "test", "contract": contract, "providers": []string{prov},
-			"services": []any{map[string]any{"name": "0g-serving-provider-broker", "image": map[string]any{"repository": repo},
-				"block": []string{"restart: always"}}},
-		}}})
-		baseline, err := compose.ParseComposeBaseline(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
+			withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
 		for _, tc := range []struct {
-			name   string
-			status evidence.ReleaseStatus
-			code   int
-			strict int
-			says   string
+			name         string
+			records      stubRecords
+			code, strict int
+			says         string
 		}{
-			{"accepted", evidence.ReleaseAccepted, 0, 0, "✓ baseline"},
-			{"rejected", evidence.ReleaseRejected, 1, 1, "not an accepted release of " + repo + ": stub reason"},
-			{"could not be checked", evidence.ReleaseUnavailable, 3, 1, "not checked — whether " + repo},
+			{"in force", admitted, 0, 0, "✓ registry         admitted: its PROVIDER_COMPOSE record is in force in test"},
+			{"revoked", revoked, 1, 1, "✗ registry         its record in test is not in force: record 0xab was revoked at block 7"},
+			{"no record", noRecord, 3, 1, "- registry         not admitted: test has no record for this compose and provider"},
+			{"no registry deployed", notCovered, 3, 1, "- registry         not checked: test has no registry deployed"},
+			{"unreadable", unreadable, 3, 1, "- registry         could not be read: eth_call: connection refused"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				rels := stubVerifier{repo: repo, verdict: evidence.ReleaseVerdict{Status: tc.status, Reason: "stub reason",
-					Release: evidence.BrokerRelease{Version: "v9.9.9", Digest: digest}}}
 				for _, strict := range []bool{false, true} {
 					var out bytes.Buffer
 					code := report(context.Background(), &out, stubService{info: acked}, trusted, prov, contract, "", "",
-						providerOpts{strict: strict, baseline: baseline, releases: rels})
+						providerOpts{strict: strict, records: tc.records, registry: "test"})
 					want := tc.code
 					if strict {
 						want = tc.strict
@@ -443,32 +363,41 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 		}
 	})
 
-	// A mismatch is the one part of the manifest section that FAILS. The review beside it
-	// still gates nothing, which is the distinction the two files exist to keep.
-	t.Run("a baseline mismatch fails the run", func(t *testing.T) {
-		var out bytes.Buffer
-		other := "services:\n  broker:\n    image: ghcr.io/0gfoundation/broker@sha256:" +
-			strings.Repeat("b", 64) + "\n    restart: always\n"
+	// The lookup is the compose hash the quote binds, under this provider's address, and
+	// the report names the record it looked up whatever the answer.
+	t.Run("the record looked up", func(t *testing.T) {
 		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
 			withManifest(t, cleanCompose, nil)
-		code := report(context.Background(), &out, stubService{info: acked}, trusted,
-			prov, contract, "", "", providerOpts{baseline: baselineFor(t, other)})
-		if code != 1 {
-			t.Fatalf("code = %d, want 1\n%s", code, out.String())
+		var asked []recordAsk
+		var out bytes.Buffer
+		report(context.Background(), &out, stubService{info: acked}, trusted, prov, contract, "", "",
+			providerOpts{records: stubRecords{v: noRecord.v, asked: &asked}, registry: "test"})
+		want, err := parseAddress(prov)
+		if err != nil {
+			t.Fatal(err)
 		}
-		got := out.String()
-		if !strings.Contains(got, "✗ baseline") {
-			t.Errorf("the mismatch is not marked as a failure:\n%s", got)
+		if len(asked) != 1 || asked[0].hash != trusted.composeHash || asked[0].provider != want {
+			t.Fatalf("asked %+v, want the quote's compose hash under %s", asked, prov)
 		}
-		if !strings.Contains(got, "mismatch(es)") {
-			t.Errorf("the report does not say what failed:\n%s", got)
+		id := registry.RecordID(registry.KindProviderCompose, registry.PlatformDstack, trusted.composeHash,
+			registry.ProviderScope(want))
+		if !strings.Contains(out.String(), fmt.Sprintf("record id        0x%x", id)) {
+			t.Errorf("the record id is not named:\n%s", out.String())
 		}
-		// A mismatch carries no severity — it is not a review finding, and printing it as
-		// one would blur the only distinction that matters here.
-		for _, line := range strings.Split(got, "\n") {
-			if strings.Contains(line, "baseline") && (strings.Contains(line, "[blocking]") ||
+	})
+
+	// A record that is not in force carries no review severity — it is not a review
+	// finding, and printing it as one would blur the only distinction that matters here.
+	t.Run("a refusal is not a review finding", func(t *testing.T) {
+		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
+			withManifest(t, cleanCompose, nil)
+		var out bytes.Buffer
+		report(context.Background(), &out, stubService{info: acked}, trusted, prov, contract, "", "",
+			providerOpts{records: revoked, registry: "test"})
+		for _, line := range strings.Split(out.String(), "\n") {
+			if strings.Contains(line, "registry") && (strings.Contains(line, "[blocking]") ||
 				strings.Contains(line, "[justify]")) {
-				t.Errorf("a baseline mismatch was printed with a review severity: %q", line)
+				t.Errorf("a registry refusal was printed with a review severity: %q", line)
 			}
 		}
 	})
@@ -520,18 +449,18 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 func TestReport_Manifest(t *testing.T) {
 	acked := chain.ServiceInfo{URL: "https://prov.example/v1", Signer: signer, Acknowledged: true}
 	base := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}
-	// baseline nil means "none recorded", which is now a skip — so a subtest asserting
-	// exit 0 has to supply one, and one asserting the skip must not.
-	runReport := func(t *testing.T, qc stubQuote, strict bool, baseline compose.ComposeBaseline) (int, string) {
+	// records nil means no registry, which is a skip — so a subtest asserting exit 0 has
+	// to supply one, and one asserting the skip must not.
+	runReport := func(t *testing.T, qc stubQuote, strict bool, records providerRecords) (int, string) {
 		t.Helper()
 		var out bytes.Buffer
 		code := report(context.Background(), &out, stubService{info: acked}, qc,
-			prov, contract, "", "", providerOpts{strict: strict, baseline: baseline})
+			prov, contract, "", "", providerOpts{strict: strict, records: records, registry: "test"})
 		return code, out.String()
 	}
 
 	t.Run("authenticated manifest is read and reviewed", func(t *testing.T) {
-		code, got := runReport(t, base.withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{}), false, baselineFor(t, cleanCompose))
+		code, got := runReport(t, base.withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{}), false, admitted)
 		if code != 0 {
 			t.Fatalf("code = %d, want 0\n%s", code, got)
 		}
@@ -557,7 +486,7 @@ func TestReport_Manifest(t *testing.T) {
 	t.Run("a manifest the quote does not bind fails the run", func(t *testing.T) {
 		qc := base.withManifest(t, cleanCompose, nil)
 		qc.composeHash[0] ^= 0xff
-		code, got := runReport(t, qc, false, compose.ComposeBaseline{})
+		code, got := runReport(t, qc, false, nil)
 		if code != 1 {
 			t.Fatalf("code = %d, want 1\n%s", code, got)
 		}
@@ -589,7 +518,7 @@ func TestReport_Manifest(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				code, got := runReport(t, tc.qc, false, compose.ComposeBaseline{})
+				code, got := runReport(t, tc.qc, false, nil)
 				if code != 3 {
 					t.Fatalf("code = %d, want 3\n%s", code, got)
 				}
@@ -599,25 +528,37 @@ func TestReport_Manifest(t *testing.T) {
 				if !strings.Contains(got, tc.says) {
 					t.Errorf("output does not say why it was skipped (%q):\n%s", tc.says, got)
 				}
-				if code, got := runReport(t, tc.qc, true, compose.ComposeBaseline{}); code != 1 {
+				if code, got := runReport(t, tc.qc, true, nil); code != 1 {
 					t.Errorf("-strict: code = %d, want 1\n%s", code, got)
 				}
 			})
 		}
 	})
 
-	// The block fingerprints are what a per-service baseline will be written from, so
-	// the report has to carry them — and has to carry BOTH, because a baseline pins the
-	// block and the image separately (a broker release moves the image and nothing else).
+	// The registry lookup needs only the hash the quote binds, so a provider that serves no
+	// app-compose text is still looked up — the run stays incomplete for the text it did
+	// not serve.
+	t.Run("no app_compose is still looked up", func(t *testing.T) {
+		q := base.withManifest(t, cleanCompose, nil)
+		q.appCompose = nil
+		code, got := runReport(t, q, false, admitted)
+		if code != 3 || !strings.Contains(got, "✓ registry") {
+			t.Fatalf("code = %d, want 3 with the record found\n%s", code, got)
+		}
+	})
+
+	// The block fingerprints are how a reviewer compares services across providers, so the
+	// report has to carry them — and BOTH, because a broker release moves the image and
+	// nothing else.
 	t.Run("block fingerprints", func(t *testing.T) {
-		_, got := runReport(t, base.withManifest(t, cleanCompose, nil), false, compose.ComposeBaseline{})
+		_, got := runReport(t, base.withManifest(t, cleanCompose, nil), false, nil)
 		if !strings.Contains(got, "block          ") {
 			t.Errorf("no block fingerprint in the report:\n%s", got)
 		}
 		if !strings.Contains(got, "block-no-image ") {
 			t.Errorf("no image-held-out fingerprint in the report:\n%s", got)
 		}
-		// Off by default: the canonical text is long, and only a baseline author needs it.
+		// Off by default: the canonical text is long, and only a reviewer comparing needs it.
 		if strings.Contains(got, "      | ") {
 			t.Errorf("canonical block text printed without -blocks:\n%s", got)
 		}
@@ -627,7 +568,7 @@ func TestReport_Manifest(t *testing.T) {
 		var out bytes.Buffer
 		code := report(context.Background(), &out, stubService{info: acked},
 			base.withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{}), prov, contract, "", "",
-			providerOpts{blocks: true, baseline: baselineFor(t, cleanCompose)})
+			providerOpts{blocks: true, records: admitted, registry: "test"})
 		if code != 0 {
 			t.Fatalf("code = %d, want 0\n%s", code, out.String())
 		}
@@ -642,10 +583,8 @@ func TestReport_Manifest(t *testing.T) {
 		// the label appearing when the forms are identical (asserted below).
 	})
 
-	// The image-held-out form is the one a broker service's baseline entry holds — that is
-	// the whole reason the split exists. Printing only the full form left exactly those
-	// entries unobtainable from the tool, and deriving them by hand is the transcription
-	// CanonicalizeServiceBlock exists to prevent.
+	// The image-held-out form is what stays put across broker releases — the reason the
+	// split exists — so -blocks prints it too.
 	t.Run("-blocks prints the image-held-out form too", func(t *testing.T) {
 		// The cn-20 shape: the digest is copied into an environment variable, so the two
 		// forms differ in more than the image line.
@@ -682,7 +621,7 @@ func TestReport_Manifest(t *testing.T) {
 		// The one block docker compose loads that has no canonical form: it carries the
 		// image hold-out's placeholder (client/evidence/compose/composeblock.go).
 		doc := "services:\n  broker:\n    image: mysql:8.0\n    environment:\n      - X=<image-held-out>\n"
-		_, got := runReport(t, base.withManifest(t, doc, nil), false, compose.ComposeBaseline{})
+		_, got := runReport(t, base.withManifest(t, doc, nil), false, nil)
 		if !strings.Contains(got, "cannot be pinned") {
 			t.Errorf("an unpinnable block printed no reason:\n%s", got)
 		}
@@ -691,16 +630,15 @@ func TestReport_Manifest(t *testing.T) {
 	// The review reports and does not adjudicate. A manifest full of blocking findings
 	// still exits 0 — deliberately: these rules are heuristics about a manifest we did
 	// not write, and wiring them to an exit code refuses a provider for being unusual.
-	// The byte-exact baseline comparison is what will decide; this is how it gets
-	// written.
+	// The registry record is what decides; this is what its reviewer reads.
 	t.Run("findings are printed and gate nothing", func(t *testing.T) {
-		// A manifest with three blocking findings that MATCHES its recorded baseline. Exit
-		// 0 is then a strong statement of the split: this deployment is the one we
-		// approved, and the review's opinion of it — however dim — does not change that.
+		// A manifest with three blocking findings that the registry ADMITS. Exit 0 is then a
+		// strong statement of the split: this deployment is the one we approved, and the
+		// review's opinion of it — however dim — does not change that.
 		dirty := "services:\n  broker:\n    image: mysql:8.0\n    privileged: true\n"
 		code, got := runReport(t, base.withManifest(t, dirty, map[string]any{
 			"allowed_envs": []string{"DSTACK_AUTHORIZED_KEYS"},
-		}).withRuntime(evidence.RuntimeState{}), false, baselineFor(t, dirty))
+		}).withRuntime(evidence.RuntimeState{}), false, admitted)
 		if code != 0 {
 			t.Fatalf("code = %d, want 0 — the review must not gate\n%s", code, got)
 		}
@@ -854,7 +792,7 @@ func TestReport_Runtime(t *testing.T) {
 			for _, strict := range []bool{false, true} {
 				var out bytes.Buffer
 				code := report(context.Background(), &out, stubService{info: acked}, qc, prov, contract, "", "",
-					providerOpts{strict: strict, baseline: baselineFor(t, cleanCompose), releases: tc.rels})
+					providerOpts{strict: strict, records: admitted, registry: "test", releases: tc.rels})
 				want := tc.code
 				if strict {
 					want = tc.strict
@@ -867,7 +805,7 @@ func TestReport_Runtime(t *testing.T) {
 						t.Fatalf("output missing %q:\n%s", s, out.String())
 					}
 				}
-				// The baseline matched here, so no confinement caveat.
+				// The registry admits the compose here, so no confinement caveat.
 				if strings.Contains(out.String(), "caveat") {
 					t.Fatalf("a caveat on a confined deployment:\n%s", out.String())
 				}
@@ -875,15 +813,15 @@ func TestReport_Runtime(t *testing.T) {
 		})
 	}
 
-	// Without a matching recorded deployment, an image record is reported with the
-	// caveat that only the baseline establishes who can write records.
-	t.Run("an unrecorded deployment carries the caveat", func(t *testing.T) {
+	// Without a compose the registry admits, an image record is reported with the caveat
+	// that only a reviewed compose establishes who can write records.
+	t.Run("a compose not admitted carries the caveat", func(t *testing.T) {
 		qc := stubQuote{v: attest.Verified{SignerAddr: signer, EncPub: encPub, MeasurementTrusted: true}}.
 			withManifest(t, cleanCompose, nil).withRuntime(image(signer))
 		var out bytes.Buffer
 		if code := report(context.Background(), &out, stubService{info: acked}, qc, prov, contract, "", "",
 			providerOpts{releases: rejects}); code != 1 {
-			t.Fatalf("code = %d, want 1: the running build is judged recorded or not\n%s", code, out.String())
+			t.Fatalf("code = %d, want 1: the running build is judged admitted or not\n%s", code, out.String())
 		}
 		if !strings.Contains(out.String(), "caveat           the records are as trustworthy as the confinement of dstack.sock") {
 			t.Fatalf("no caveat:\n%s", out.String())
@@ -892,3 +830,26 @@ func TestReport_Runtime(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// -registry takes an environment, a gateway domain pinned to one (the registry that
+// gateway reads), or none; anything else is a caller mistake, not a silent default.
+func TestRegistryEnv(t *testing.T) {
+	for _, tc := range []struct{ in, want, err string }{
+		{"mainnet", "mainnet", ""},
+		{" Staging ", "staging", ""},
+		{"router-api.0g.ai", "mainnet", ""},
+		{"router-api-staging.0g.ai", "staging", ""},
+		{"none", "", ""},
+		{"", "", ""},
+		{"galileo", "", "neither an environment"},
+		{"example.com", "", "no environment is pinned"},
+	} {
+		got, err := registryEnv(tc.in)
+		switch {
+		case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+			t.Errorf("%q: err %v, want %q", tc.in, err, tc.err)
+		case tc.err == "" && (err != nil || got != tc.want):
+			t.Errorf("%q: %q %v, want %q", tc.in, got, err, tc.want)
+		}
+	}
+}

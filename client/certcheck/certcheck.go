@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -60,11 +61,18 @@ func DomainEnvironment(domain string) (string, bool) {
 	return env, ok
 }
 
-// DefaultRPC is the public JSON-RPC endpoint of each registry chain.
-var DefaultRPC = map[uint64]string{
-	registry.ChainMainnet: "https://evmrpc.0g.ai",
-	registry.ChainTestnet: "https://evmrpc-testnet.0g.ai",
+// PinnedDomains lists the domains DomainEnvironment knows, sorted.
+func PinnedDomains() []string {
+	out := make([]string, 0, len(domainEnvironments))
+	for d := range domainEnvironments {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
 }
+
+// DefaultRPC is the public JSON-RPC endpoint of each registry chain.
+var DefaultRPC = registry.DefaultRPC
 
 // Config assembles the verifier. Registry reads are bounded by ctx, which should carry
 // the run's deadline. An error is a caller mistake (an environment the domain may not

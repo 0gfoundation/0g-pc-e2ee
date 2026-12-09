@@ -3,8 +3,8 @@ package evidence
 // rtmr3.go reads what a provider's CVM says it is running NOW, from the records the 0G
 // controller appends to RTMR3, and judges it.
 //
-// WHY. The compose checks (composereview.go, composebaseline.go) judge the manifest the
-// CVM BOOTED. The controller can change two things after boot: the image the broker and
+// WHY. The compose hash — and the registry record it is looked up by — pins the manifest
+// the CVM BOOTED. The controller can change two things after boot: the image the broker and
 // event services run on, swapped to repo@digest with the repository taken from the
 // controller's config file (which the provider writes), and the broker's config. It
 // records each change in RTMR3 before making it. Without reading those records, a

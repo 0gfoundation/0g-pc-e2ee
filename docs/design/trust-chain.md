@@ -14,12 +14,12 @@ see there are no gaps — and where the gaps still are.
 > - **hop 3** (the *code root*) — the allowlist is populated
 >   (`client/evidence/brokerimages.json`, one entry per audited OS image) and enforce is
 >   **on**: an unlisted image is refused, not warned about. Its OS half is closed. The
->   container half below it is read and adjudicated *in the verifier* — the per-service
->   baseline records reviewed deployments — and judged in the gateway's sealing path
->   too, together with the build a provider runs NOW (its RTMR3 runtime records)
->   (`compose_baseline`, `runtime_release`). The two are a gate under
->   `-provider-enforce`, which is **off** in the deployed gateway: no mainnet provider
->   passes yet.
+>   container half below it is adjudicated by the 0G Private Computer registry — a
+>   `PROVIDER_COMPOSE` record admits one compose hash for one provider after a human
+>   review — in `pcverify -provider` and in the gateway's sealing path, together with the
+>   build a provider runs NOW (its RTMR3 runtime records) (`provider_record`,
+>   `runtime_release`). The two are a gate under `-provider-enforce`, which is **off** in
+>   the deployed gateway: no provider's compose is admitted yet.
 > - **hop 5** — wired, observed, and enforce is **on**: a provider the registry does not
 >   vouch for is skipped, not warned about.
 > - **hop 11** — enforced, but only because `-verify-responses` is on; it is off by default.
@@ -275,18 +275,19 @@ beside it, the deployment no longer merely seals to "an attested enclave" but to
 **expected** attested enclave" — the audited image *and* the registered operator.
 
 The code root's OTHER half — hop 3 pins the guest OS and says nothing about the
-containers inside it — is now **read and adjudicated** in `pcverify -provider`: the
-per-service baseline records reviewed deployments by contract and provider, a recorded
-provider whose manifest has moved is a mismatch, and a provider nobody recorded is
-reported as not compared (see below). What runs AFTER boot is read too: the RTMR3 event
+containers inside it — is now **adjudicated by the registry**: the compose hash the
+verified quote binds is looked up as a `PROVIDER_COMPOSE` record for the provider's
+address; a record in force admits it, a record revoked, compromised, retired or still in
+its timelock refuses it, and a compose with no record is reported as not admitted (see
+below). What runs AFTER boot is read too: the RTMR3 event
 log is replayed into the verified quote, and the build the controller last swapped to
 must be an accepted release whose keys are the quote's (`evidence/rtmr3.go`). The gateway
 and the sidecar make that runtime judgement too, on every quote they verify, and report it
-as `runtime_release`, and hold the manifest against its recorded deployment and report it
-as `compose_baseline` (`route/runtimerelease.go`, `route/composebaseline.go`), and
+as `runtime_release`, and look the compose up in the registry and report it as
+`provider_record` (`route/runtimerelease.go`, `route/providerrecord.go`), and
 `-provider-enforce` makes the two a gate together (`route/enforce.go`). What is not done
-is turning that gate on: the fleet is neither on a release the policy accepts nor
-recorded, and the upstream set the records carry has no rules to judge it by.
+is turning that gate on: no provider's compose is admitted yet, and the upstream set the
+records carry has no rules to judge it by.
 
 Hop 3 is no longer blocked on either of the two things that used to hold it — the shape
 of an allowlist entry, and having no published source for its values. Its allowlist takes one entry per OS image
@@ -333,92 +334,75 @@ precondition for flipping a switch.
 > is reported: the container list on the identity endpoint, and in `pcverify -provider`
 > a structural review of the manifest as well. The review deliberately gates nothing (see
 > `client/evidence/compose/composereview.go`) — its rules are heuristics about a manifest we do
-> not write, and the adjudicating comparison has to be byte-exact against a baseline,
-> which is what the review exists to help write.
+> not write, and the adjudicating check has to be exact: the compose hash against a
+> registry record, which the review exists to help a human decide to write.
 >
-> That comparison now exists: `client/evidence/compose/composebaseline.go` checks an
-> authenticated manifest against the DEPLOYMENT `brokercompose.json` records for that
-> provider on that contract, in every direction — a recorded service the manifest does
-> not declare, a declared service the deployment does not record, a service declared
-> twice, a differing block, an image outside its rule. A mismatch is not a review finding
-> and carries no severity: either the deployment is the one that was reviewed and
-> recorded, or it is not. A provider with no recorded deployment is a third state — not
-> compared, exit 3 — because holding it against someone else's record would only say
-> that nobody reviewed it, at length, as if it were a failure.
+> That check is the 0G Private Computer registry (0g-pc-trust `registry/README.md`). A
+> provider's operator proposes its compose in a pull request; a reviewer reads this
+> review and `pcverify -provider`'s output, and merging writes a `PROVIDER_COMPOSE` record
+> keyed by (compose hash, provider address). `pcverify -provider` and the gateway look the
+> verified quote's compose hash up under the provider's address: in force admits it; a
+> record revoked, marked compromised, retired or still in its timelock refuses it; no
+> record is a third state — not admitted, exit 3 in pcverify and `no_baseline` in the
+> gateway — because a compose nobody reviewed is unverified, not refuted. Nothing the
+> provider wrote is parsed to decide it, only the hash its quote binds. It replaced a
+> per-service baseline (`brokercompose.json`) shipped inside the verifier, which compared
+> each provider's services against a deployment recorded in this repository and let the
+> broker image move between releases without a new record; the registry records a whole
+> compose instead, so a broker upgrade is a new record, and admitting a provider needs no
+> release of this repository.
 >
-> Two deployments are recorded: mainnet compute-network-20 and testnet
-> compute-network-20-dev, each taken from that provider's own `-blocks` output and
-> checked back against it live. Their broker-image services may move without a new
-> record, but only between released builds, judged at run time by their signed
-> provenance: the Sigstore bundle attached in the registry must carry SLSA provenance
-> signed by the broker repository's release workflow on a release tag at or above v0.5.4.
-> The first version of that rule accepted any digest-pinned image in the repository, and
-> two broker builds running on mainnet are manual branch builds from `docker-publish.yml`,
-> validly signed but not releases. v0.5.1 and v0.5.2 are signed releases refused by the
-> version floor, as predating the controller and ingress fixes v0.5.4 carries, so cn-20 —
-> on v0.5.1 — matches nine of its twelve recorded services and fails on the other three.
-> Sigstore's own trust root is fetched each run over TUF, with an embedded snapshot as
-> the fallback; against the snapshot, a bundle that does not verify is reported as not
-> checked rather than refused. A daily workflow verifies the broker's newest release the
-> same way, so drift on either side is seen before a provider check reports it.
+> Broker builds are judged at run time by their signed provenance: the Sigstore bundle
+> attached in the image registry must carry SLSA provenance signed by the broker
+> repository's release workflow on a release tag at or above v0.5.4. Two broker builds
+> running on mainnet were manual branch builds from `docker-publish.yml`, validly signed
+> but not releases; v0.5.1 and v0.5.2 are signed releases refused by the version floor, as
+> predating the controller and ingress fixes v0.5.4 carries. Sigstore's own trust root is
+> fetched each run over TUF, with an embedded snapshot as the fallback; against the
+> snapshot, a bundle that does not verify is reported as not checked rather than refused.
+> A daily workflow verifies the broker's newest release the same way, so drift on either
+> side is seen before a provider check reports it.
 >
-> Recording is not approval, and the distinction is the whole reason the review and the
-> baseline are separate mechanisms. The review reports what it finds on every run; a
-> record only means the services cannot change unseen. Its one exception is
-> 0g-controller's `docker.sock`, every provider's, which the broker team accounts for as
-> #759 — the controller may create no container unless `ZG_CONTROLLER_ENGINES=on`, and
-> swaps an image only as repo@digest after recording the swap in RTMR3. The review
-> reports it as justify rather than blocking only on a verified release, run as the
-> controller program, with nothing beyond the keys, variables and healthcheck the fleet's
-> controllers use, nothing interpolated in its service, no extra host paths and the
-> engine flag absent; anywhere else it stays blocking and names the condition that
-> failed. Those limits are the controller's code, which a manifest review cannot see, so
-> the finding stays — relaxed, not removed. And "repo@digest" is a repository the
-> provider names: `controller.imageRepo` comes from the controller's config file, which
-> the provider supplies and can rewrite, so only an RTMR3 replay against the release policy
-> bounds what broker and event run after boot. pcverify runs that replay: the event log
-> must replay to the verified quote's RTMR3, the last `zg-image-update` must name an
-> accepted release, and its signer and enc_pub must be report_data's.
+> Admission does not silence the review: it reports what it finds on every run. Its one
+> exception is 0g-controller's `docker.sock`, every provider's, which the broker team
+> accounts for as #759 — the controller may create no container unless
+> `ZG_CONTROLLER_ENGINES=on`, and swaps an image only as repo@digest after recording the
+> swap in RTMR3. The review reports it as justify rather than blocking only on a verified
+> release, run as the controller program, with nothing beyond the keys, variables and
+> healthcheck the fleet's controllers use, nothing interpolated in its service, no extra
+> host paths and the engine flag absent; anywhere else it stays blocking and names the
+> condition that failed. Those limits are the controller's code, which a manifest review
+> cannot see, so the finding stays — relaxed, not removed. And "repo@digest" is a
+> repository the provider names: `controller.imageRepo` comes from the controller's
+> config file, which the provider supplies and can rewrite, so only an RTMR3 replay
+> against the release policy bounds what broker and event run after boot. pcverify runs
+> that replay: the event log must replay to the verified quote's RTMR3, the last
+> `zg-image-update` must name an accepted release, and its signer and enc_pub must be
+> report_data's.
 >
-> A recorded deployment is its services AND its top-level sections (volumes, networks,
-> …): a declaration changed to an `nfs` driver moves the data behind a volume name while
-> every service block still matches, so the sections are recorded and compared too.
+> The record check is in the SEALING path, with the runtime check beside it: the gateway
+> and the sidecar look every verified provider's compose up in the registry
+> (`provider_record`, read in the background and cached per (provider, compose hash), so
+> no request waits on the chain) and judge the build the controller swapped in since
+> (`runtime_release`) — the compose describes what BOOTED, and on v0.5.4 the controller
+> may swap images and change the upstream set at runtime, recorded only in RTMR3. The two
+> are only enforceable together — the runtime check says nothing about a provider that
+> never swapped, which only the record judges — so `-provider-enforce` is one switch for
+> both, fail-closed like `-onchain-enforce` and requiring it (it binds the router-supplied
+> address the record is keyed by). The registry the gateway reads follows its domain
+> (`-provider-registry`), so a host cannot point a CVM at another environment's registry
+> without it serving that environment's domain. It is off, because enforcing today would
+> refuse every provider: none is admitted yet. The upstream set still has no rules to
+> judge it by.
 >
-> The comparison is in the SEALING path now, with the runtime check beside it: the
-> gateway and the sidecar hold every verified provider's manifest against its recorded
-> deployment (`compose_baseline`) and judge the build the controller swapped in since
-> (`runtime_release`) — the manifest describes what BOOTED, and on v0.5.4 the controller
-> may swap images and change the upstream set at runtime, recorded only in RTMR3. The
-> two are only enforceable together — the runtime check says nothing about a provider
-> that never swapped, which only the baseline judges — so `-provider-enforce` is one
-> switch for both, fail-closed like `-onchain-enforce` and requiring it (it binds the
-> router-supplied address the record is keyed by). It is off, because enforcing today
-> would refuse every mainnet provider: none runs a listed broker
-> release yet (on 2026-10-16 the RTMR3 records showed cn-19, cn-20 and cn-41 running
-> manual branch builds swapped in after boot), and only cn-20 is recorded. The upstream
-> set still has no rules to judge it by. `-app-baseline` reads a candidate for checking
-> a deployment against a live provider first.
->
-> The comparison form the baseline uses:
-> `client/evidence/compose/composeblock.go` reduces each service to a **canonical block**, keeping
-> every difference that changes what runs (values, keys, scalar types) and dropping every
-> one that does not (comments, indentation, quoting, flow-versus-block style, and — since
-> the manifest is loaded with docker compose's own loader, compose-go v2.0.2 — key order
-> and short-versus-long syntax, which docker compose discards too). It emits two forms per service — the whole block, and the block with the image
-> **identity** held out — because the baseline pins them separately: everything a
-> deployment decided should not move without review, while the image moves on every broker
-> release, and pinning it exactly would mean a gateway release per broker release.
->
-> Identity, not the `image` key: cn-20's broker services copy the digest into an
-> environment variable, so deleting the key left the copy behind and the held-out
-> fingerprint moved on every release regardless — for three services at once, since they
-> share a digest. The reference and its digest are erased wherever they appear in the
-> block, and deliberately no further, because erasing too much would let a modified block
-> compare equal to its baseline while erasing too little only causes churn. The baseline
-> stores canonical **text**, not digests, so that both sides are reduced by the same
-> function at comparison time and the linked YAML library's formatting preferences cancel
-> out — and so that a reviewer can read the file and a broker upgrade shows up as a
-> legible diff. `pcverify -provider` prints the fingerprints; `-blocks` prints the text.
+> For the review, `client/evidence/compose/composeblock.go` reduces each service to a
+> **canonical block** and prints its fingerprint, keeping every difference that changes
+> what runs and dropping every one that does not (comments, indentation, quoting,
+> flow-versus-block style, key order and short-versus-long syntax, since the manifest is
+> loaded with docker compose's own loader, compose-go v2.0.2). It emits two forms per
+> service — the whole block, and the block with the image **identity** held out — so a
+> reviewer can see that a new compose differs from an admitted one only by the broker
+> release. `-blocks` prints the text.
 >
 > And where the expected values are *published* remains open: on-chain alongside the
 > provider registry, or as release assets of the broker repo (which `pcverify` could
@@ -477,7 +461,7 @@ an image that is not listed FAILS — a new OS image version needs an entry befo
 deployed. Hop 3's broker allowlist is a separate file on the same mechanism
 (`client/evidence/brokerimages.json`) and is populated too; it is enforced in the
 deployed gateway as well, so what waits on the fleet is the layer below it — the
-per-service baseline, which adjudicates in the verifier and is observed, not yet
+registry's provider records, which adjudicate in the verifier and are observed, not yet
 enforced, in the sealing path.
 
 Two further limits are worth stating: the compose hash is only as strong as the image

@@ -3441,7 +3441,7 @@
     {
       "id": 110,
       "type": "row",
-      "title": "Provider checks \u2014 runtime release & compose baseline",
+      "title": "Provider checks \u2014 runtime release & provider record",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -3517,7 +3517,7 @@
     {
       "id": 112,
       "type": "stat",
-      "title": "Compose baseline no_match (rate)",
+      "title": "Provider record no_match (rate)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3535,7 +3535,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum (rate(zg_gateway_compose_baseline_checks_total{verdict=\"no_match\", service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "expr": "sum (rate(zg_gateway_provider_record_checks_total{verdict=\"no_match\", service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
           "range": true,
           "refId": "A"
         }
@@ -3657,7 +3657,7 @@
     {
       "id": 114,
       "type": "timeseries",
-      "title": "Compose baseline checks by verdict",
+      "title": "Provider record checks by verdict",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3675,7 +3675,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (verdict) (rate(zg_gateway_compose_baseline_checks_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "expr": "sum by (verdict) (rate(zg_gateway_provider_record_checks_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
           "range": true,
           "refId": "A",
           "legendFormat": "{{verdict}}"

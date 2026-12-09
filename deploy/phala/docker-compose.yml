@@ -565,12 +565,21 @@ services:
       # reports runtime_release: not_checked.
       # - "ZG_GATEWAY_RUNTIME_RELEASES=false"
       #
-      # Seal only to a provider whose manifest is the deployment recorded for it and
-      # whose running broker build is an accepted release — runtime_release and
-      # compose_baseline as a gate, fail-closed. OFF: no mainnet provider passes yet (none
-      # is on a release, one is recorded), so it would refuse the whole fleet. Needs
-      # ZG_GATEWAY_ONCHAIN_ENFORCE (above), which binds the address the record is keyed
-      # by. README "Provider identity" says when to turn it on.
+      # Its provider_record verdict: the compose each provider's CVM booted (the compose
+      # hash its quote binds) looked up in the 0G Private Computer registry as a
+      # PROVIDER_COMPOSE record for that provider, read from the chain in the background.
+      # Observed and logged. The registry is the one the certificate's domain is pinned
+      # to (router-api.0g.ai: mainnet, router-api-staging.0g.ai: staging), taken from
+      # DOMAIN rather than named, so a host cannot point this CVM at another
+      # environment's registry without it serving that environment's domain. A domain
+      # pinned to no environment leaves the check off (not_checked).
+      - "ZG_GATEWAY_PROVIDER_REGISTRY=${DOMAIN}"
+      #
+      # Seal only to a provider whose compose the registry admits and whose running
+      # broker build is an accepted release — provider_record and runtime_release as a
+      # gate, fail-closed. OFF: no provider's compose is admitted yet, so it would refuse
+      # the whole fleet. Needs ZG_GATEWAY_ONCHAIN_ENFORCE (above), which binds the address
+      # the record is keyed by. README "Provider identity" says when to turn it on.
       # - "ZG_GATEWAY_PROVIDER_ENFORCE=true"
     volumes:
       # Identity in, read-only, as a plain JSON file — deliberately not the

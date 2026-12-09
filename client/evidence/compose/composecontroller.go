@@ -168,8 +168,8 @@ var (
 
 // controllerEligible reports whether a service meets the exception's conditions, and
 // when it does not, the first condition it fails — phrased as what is wrong. rels is the
-// release verifier the whole run uses, so this and the baseline cannot disagree about a
-// digest.
+// release verifier the whole run uses, so this and the runtime check cannot disagree
+// about a digest.
 func controllerEligible(body *yaml.Node, svc ReviewedService, mounts *mountIndex, rels evidence.ReleaseVerifier) (evidence.BrokerRelease, string) {
 	if !svc.Pinned() {
 		return evidence.BrokerRelease{}, "its image is not pinned by digest"
@@ -454,4 +454,12 @@ func onlySocketHostMounts(vols *yaml.Node, mounts *mountIndex) string {
 		}
 	}
 	return ""
+}
+
+// shortDigest abbreviates a digest for a report line.
+func shortDigest(d string) string {
+	if len(d) > len("sha256:")+12 {
+		return d[:len("sha256:")+12] + "…"
+	}
+	return d
 }

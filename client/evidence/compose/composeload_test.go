@@ -244,17 +244,23 @@ func TestLoad_ATemplatedShortEntryKeepsItsText(t *testing.T) {
 		})
 	}
 
-	// So a baseline recorded with the plain mount does not match the templated manifest.
-	b, err := ParseComposeBaseline([]byte(`{"deployments": [{"name": "d", "contract": "` + testContract + `",
-		"providers": ["` + testProvider + `"], "services": [{"name": "a", "block": ["image: x", "volumes:",
-		"  - /data:/d"]}]}]}`))
+	// So the templated manifest's fingerprint is not the plain mount's.
+	r := reviewOf(t, manifest("services:\n  a:\n    image: x\n    volumes: [\"/data:/d:${MODE}\"]\n"))
+	if form := canonicalOf(t, "a", "image: x\nvolumes:\n  - /data:/d\n"); !r.Blocks[0].Pinnable() ||
+		r.Blocks[0].Canonical == form {
+		t.Fatalf("a templated mount has the plain one's form (%v):\n%s", r.Blocks[0].Err, form)
+	}
+}
+
+// canonicalOf is the canonical form of one service body, as a reviewer derives it from a
+// block they expect.
+func canonicalOf(t *testing.T, name, body string) string {
+	t.Helper()
+	form, err := CanonicalizeServiceBlock(name, []byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := reviewOf(t, manifest("services:\n  a:\n    image: x\n    volumes: [\"/data:/d:${MODE}\"]\n"))
-	if got := CheckReview(b, testReleases, testContract, testProvider, r); got.OK() {
-		t.Fatalf("a templated mount matched the plain one it is not:\n%s", dumpMismatches(got))
-	}
+	return form
 }
 
 // A provider can write an `x-` key into a long-syntax mount, port or ulimit — compose's
@@ -281,37 +287,26 @@ func TestLoad_AManifestCannotForgeAHeldTemplate(t *testing.T) {
 				t.Fatalf("the canonical form lost the real mount:\n%s", r.Blocks[0].Canonical)
 			}
 
-			// And the baseline does not take it for the mount it impersonates.
-			b, err := ParseComposeBaseline([]byte(`{"deployments": [{"name": "d", "contract": "` + testContract + `",
-				"providers": ["` + testProvider + `"], "services": [{"name": "app", "block": ["image: app", "volumes:",
-				"  - ./data:/data"]}]}]}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := CheckReview(b, testReleases, testContract, testProvider, r); got.OK() {
-				t.Fatal("a manifest binding the host root matched a baseline recording ./data:/data")
+			// And its fingerprint is not the one of the mount it impersonates.
+			if r.Blocks[0].Canonical == canonicalOf(t, "app", "image: app\nvolumes:\n  - ./data:/data\n") {
+				t.Fatal("a manifest binding the host root has the form of one mounting ./data:/data")
 			}
 		})
 	}
 
-	// The exploitable form against a baseline: a record holding a templated mount, and a
-	// manifest whose root bind forges that template. Before the key was drawn per load,
-	// the two rendered identically and the baseline matched 1 of 1.
-	b, err := ParseComposeBaseline([]byte(`{"deployments": [{"name": "d", "contract": "` + testContract + `",
-		"providers": ["` + testProvider + `"], "services": [{"name": "app", "block": ["image: app", "volumes:",
-		"  - ${DATA}:/data"]}]}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The exploitable form: a templated mount a reviewer expects, and a manifest whose root
+	// bind forges that template. Before the key was drawn per load, the two rendered
+	// identically.
+	want := canonicalOf(t, "app", "image: app\nvolumes:\n  - ${DATA}:/data\n")
 	forged := reviewOf(t, manifest("services:\n  app:\n    image: app\n    volumes:\n      - type: bind\n"+
 		"        source: /\n        target: /host\n        x-pcverify-held-template: ${DATA}:/data\n"))
-	if got := CheckReview(b, testReleases, testContract, testProvider, forged); got.OK() {
-		t.Fatal("a root bind forging a held template matched the templated mount it impersonates")
+	if forged.Blocks[0].Canonical == want {
+		t.Fatal("a root bind forging a held template has the form of the templated mount it impersonates")
 	}
-	// The genuine templated mount still matches its record.
+	// The genuine templated mount still has it.
 	genuine := reviewOf(t, manifest("services:\n  app:\n    image: app\n    volumes:\n      - \"${DATA}:/data\"\n"))
-	if got := CheckReview(b, testReleases, testContract, testProvider, genuine); !got.OK() || got.Matched != 1 {
-		t.Fatalf("the genuine templated mount no longer matches its record:\n%s", dumpMismatches(got))
+	if genuine.Blocks[0].Canonical != want {
+		t.Fatalf("the genuine templated mount lost its form:\n%s\nvs\n%s", genuine.Blocks[0].Canonical, want)
 	}
 
 	// The same for a port and a ulimit: the provider's mapping stays the mapping it is.
@@ -558,22 +553,13 @@ func TestLoad_AnEmptyFirstDocument(t *testing.T) {
 	}
 }
 
-// Past the document bound the manifest is not read, and a recorded deployment reports the
-// comparison as not run (exit 3), not as a mismatch docker compose would not make.
-func TestLoad_PastTheDocumentBoundIsNotCompared(t *testing.T) {
+// Past the document bound the manifest is not read: nothing in it is described, rather
+// than a reading docker compose would not make.
+func TestLoad_PastTheDocumentBoundIsNotRead(t *testing.T) {
 	doc := strings.Repeat("services: {}\n---\n", maxDocuments) + "services:\n  mysql:\n    image: mysql:8.0\n"
 	r := reviewOf(t, manifest(doc))
-	if !errors.Is(r.LoadErr, errNotRead) {
-		t.Fatalf("LoadErr = %v, want not read", r.LoadErr)
-	}
-	b, err := ParseComposeBaseline([]byte(`{"deployments": [{"name": "d", "contract": "` + testContract + `",
-		"providers": ["` + testProvider + `"], "services": [{"name": "mysql", "block": ["image: mysql:8.0"]}]}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := CheckReview(b, testReleases, testContract, testProvider, r)
-	if !got.OK() || got.Complete() || len(got.Unverified) != 1 {
-		t.Fatalf("want an incomplete comparison, not a mismatch: %+v", got)
+	if !errors.Is(r.LoadErr, errNotRead) || len(r.Blocks) != 0 || len(r.Services) != 0 {
+		t.Fatalf("LoadErr = %v with %d blocks, want not read and none", r.LoadErr, len(r.Blocks))
 	}
 }
 

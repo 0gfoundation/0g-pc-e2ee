@@ -1,0 +1,51 @@
+package registry
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// DefaultRPC is the public JSON-RPC endpoint of each registry chain.
+var DefaultRPC = map[uint64]string{
+	ChainMainnet: "https://evmrpc.0g.ai",
+	ChainTestnet: "https://evmrpc-testnet.0g.ai",
+}
+
+// Providers answers, for a long-running process, whether one environment's registry
+// approves a provider's compose now: the PROVIDER_COMPOSE record for (compose hash,
+// provider address) is in force at the chain's latest finalized block. That is §8's rule
+// for a certificate issued now, so a record that is retired, revoked, compromised or still
+// in its timelock does not approve.
+type Providers struct {
+	Env     string
+	ChainID uint64
+	URL     string
+}
+
+// NewProviders returns env's provider check, read through url (empty: the chain's public
+// endpoint).
+func NewProviders(env, url string) (*Providers, error) {
+	e, err := Deployments(env)
+	if err != nil {
+		return nil, err
+	}
+	if url == "" {
+		url = DefaultRPC[e.ChainID]
+	}
+	if url == "" {
+		return nil, fmt.Errorf("no JSON-RPC endpoint for chain %d", e.ChainID)
+	}
+	return &Providers{Env: env, ChainID: e.ChainID, URL: url}, nil
+}
+
+// CheckProvider reads the record for composeHash run by provider. Each call reads the
+// chain afresh, at its latest finalized block: a Registry keeps the block it read first,
+// which is right for one verification run and wrong for a process that runs for weeks.
+func (p *Providers) CheckProvider(ctx context.Context, composeHash [32]byte, provider [20]byte) Verdict {
+	g, err := New(p.Env, p.URL)
+	if err != nil {
+		return Verdict{Outcome: Unknown, Detail: err.Error(), Env: p.Env, ChainID: p.ChainID}
+	}
+	return g.Check(ctx, KindProviderCompose, composeHash, ProviderScope(provider), time.Now())
+}

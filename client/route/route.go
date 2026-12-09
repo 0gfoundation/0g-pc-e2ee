@@ -54,6 +54,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
@@ -268,10 +269,10 @@ type Router struct {
 	// releases, when non-nil, judges the broker build each verified provider's CVM runs
 	// now (runtimerelease.go). Observed, unless providerEnforce makes it a gate.
 	releases *releaseJudge
-	// baseline, when non-nil, holds each verified provider's manifest against the
-	// deployment recorded for it (composebaseline.go). Observed, unless providerEnforce
-	// makes it a gate.
-	baseline *composeBaseline
+	// records, when non-nil, judges each verified provider's compose against its record
+	// in the registry (providerrecord.go). Observed, unless providerEnforce makes it a
+	// gate.
+	records *judge[recordKey, registry.Verdict]
 	// providerEnforce makes the two checks above a gate (enforce.go): a candidate whose
 	// provider does not pass both is refused, as onchainEnforce refuses one the registry
 	// does not vouch for. providerEnforceWaitTO, when set, is a test's shorter bound on
@@ -1014,14 +1015,14 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 		// A no-op unless this is the first use of this verification for this provider,
 		// which the verification itself tracks: a request cannot tell, since every caller
 		// that joined it through the singleflight saw a cache miss.
-		c.router.observeBaseline(prov.Address, verified.facts.manifest)
+		c.router.observeRecord(prov.Address, verified.facts.record)
 	}
 	if grounded != nil {
 		return core.Provider{}, grounded
 	}
 	// Checked after the record, like grounding, so a refused provider is still reported
 	// with the verdicts that refused it; and after grounding, which is what binds the
-	// router-supplied address the baseline is keyed by to this enclave.
+	// router-supplied address the record is keyed by to this enclave.
 	if c.router.verifier != nil && c.router.providerEnforce {
 		if err := c.router.refuseProvider(ctx, prov.Address, verified.facts); err != nil {
 			return core.Provider{}, err
@@ -1289,11 +1290,11 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 		// image to name — see attest.Verified.MeasurementImage.
 		osImage: verified.MeasurementImage,
 	}
+	facts.record = recordFacts{hash: composeHash, have: haveHash, observed: newObservation()}
 	if haveHash {
 		facts.composeHash = hex.EncodeToString(composeHash[:])
 		facts.containers = r.containersOf(appCompose, composeHash, quoteURL)
 	}
-	facts.manifest = r.readManifest(appCompose, composeHash, haveHash, quoteURL)
 	// Recorded for every verification but trusted only from the warmer's, which
 	// fetched quoteURL from the provider's on-chain URL — see respbind.go.
 	facts.respBind = quoteAdvertisesRespBind(reply)

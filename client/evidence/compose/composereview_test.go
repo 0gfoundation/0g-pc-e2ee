@@ -680,8 +680,7 @@ func TestReviewCompose_ListsEveryTopLevelField(t *testing.T) {
 }
 
 // A value in a shape docker compose does not accept is refused with the whole file, by
-// docker compose's own schema: the review describes nothing in it, and a recorded
-// deployment cannot be compared against it (CheckReview). This used to be the review's
+// docker compose's own schema: the review describes nothing in it. This used to be the review's
 // own job, key by key — each rule had to tell "present but unreadable" from "absent" —
 // and every case below was once a rule that read a wrong shape as "not set".
 func TestReviewCompose_DockerComposeRefusesWrongShapes(t *testing.T) {
@@ -1438,16 +1437,6 @@ func TestReviewCompose_AReaderFailureIsNotRead(t *testing.T) {
 	if len(r.Findings) != 1 || r.Findings[0].Severity != SeverityBlocking ||
 		!strings.Contains(r.Findings[0].Detail, "index out of range") {
 		t.Fatalf("findings %+v", r.Findings)
-	}
-	// Against the deployment recorded for it: a comparison that did not run, not a
-	// mismatch.
-	b, err := BuiltinComposeBaseline()
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := CheckReview(b, fleetReleases, testnetContract, testnetProvider, r)
-	if !c.Compared() || len(c.Mismatches) != 0 || len(c.Unverified) != 1 {
-		t.Fatalf("got %+v", c)
 	}
 }
 

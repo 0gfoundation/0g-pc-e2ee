@@ -32,14 +32,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/certcheck"
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
-	"github.com/0gfoundation/0g-pc-e2ee/client/evidence/compose"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/provenance"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/client/release"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
 	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
@@ -206,6 +207,8 @@ type Flags struct {
 	pccsURL         *string
 	runtimeReleases *bool
 	providerEnforce *bool
+	providerReg     *string
+	providerRegRPC  *string
 	respBind        *bool
 }
 
@@ -271,7 +274,11 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 		runtimeReleases: fs.Bool("runtime-releases", envBool(env("RUNTIME_RELEASES"), true),
 			fmt.Sprintf("with -attest, judge the broker build each provider's CVM runs now (its RTMR3 runtime records) against the broker's signed release provenance (client/provenance/policy.json), fetching it from ghcr.io and Sigstore's trust root from tuf-repo-cdn.sigstore.dev in the background; observed and logged, and a gate only under -provider-enforce. false for a host with no egress to those (env %s)", env("RUNTIME_RELEASES"))),
 		providerEnforce: fs.Bool("provider-enforce", envBool(env("PROVIDER_ENFORCE"), false),
-			fmt.Sprintf("seal only to a provider whose manifest is the deployment recorded for it (client/evidence/compose/brokercompose.json) and whose broker build running now is an accepted release; skip any other, including one nobody recorded and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by) and -runtime-releases; not in direct-broker mode. Turn it on only once every provider being routed to is recorded and on a release (env %s)", env("PROVIDER_ENFORCE"))),
+			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. Turn it on only once every provider being routed to has a record and is on a release (env %s)", env("PROVIDER_ENFORCE"))),
+		providerReg: fs.String("provider-registry", envOr(env("PROVIDER_REGISTRY"), ""),
+			fmt.Sprintf("with -attest, judge each provider's compose against the PROVIDER_COMPOSE records of this environment's 0G Private Computer registry: an environment (%s), or a gateway domain pinned to one (%s), so the registry follows the domain the gateway's certificate is for. A domain pinned to none leaves the check off. Observed and logged, and a gate only under -provider-enforce. Empty: off (env %s)", strings.Join(registryEnvironments(), ", "), strings.Join(certcheck.PinnedDomains(), ", "), env("PROVIDER_REGISTRY"))),
+		providerRegRPC: fs.String("provider-registry-rpc-url", envOr(env("PROVIDER_REGISTRY_RPC_URL"), ""),
+			fmt.Sprintf("JSON-RPC endpoint of the -provider-registry environment's chain. Empty: its public endpoint (env %s)", env("PROVIDER_REGISTRY_RPC_URL"))),
 		respBind: fs.Bool("resp-bind", envBool(env("RESP_BIND"), true),
 			fmt.Sprintf("seal requests with the response binding (SPEC §7.6) to every provider whose quote, read by the -warm warmer at the provider's on-chain URL, advertises it, so a stream the router substitutes is refused at its first frame instead of after the whole stream; inert without -warm, which is the only source it trusts. false is the kill switch (env %s)", env("RESP_BIND"))),
 	}
@@ -486,6 +493,19 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		logger.Error("-warm requires -attest and -onchain")
 		os.Exit(1)
 	}
+	// The provider registry follows the gateway's domain when given one (providerRegistryEnv).
+	regEnv, regErr := providerRegistryEnv(*f.providerReg)
+	switch {
+	case regErr != nil:
+		logger.Error("provider registry", "err", regErr)
+		os.Exit(1)
+	case regEnv != "" && !*f.attestOn:
+		logger.Error("-provider-registry requires -attest (the record is keyed by the compose hash the verified quote binds)")
+		os.Exit(1)
+	case *f.providerReg != "" && regEnv == "":
+		logger.Warn("-provider-registry names a domain pinned to no environment: the provider record check is off",
+			"provider_registry", *f.providerReg)
+	}
 	// Provider enforce gates on a record keyed by the provider's address, which the
 	// router supplies and only on-chain enforce binds to the enclave; on the release
 	// verdicts -runtime-releases fetches; and on a quote to read both from. Direct-broker
@@ -504,6 +524,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			os.Exit(1)
 		case !*f.runtimeReleases:
 			logger.Error("-provider-enforce requires -runtime-releases (without release verdicts no provider can pass)")
+			os.Exit(1)
+		case regEnv == "":
+			logger.Error("-provider-enforce requires -provider-registry naming an environment, or a domain pinned to one (without a registry no provider can pass)",
+				"provider_registry", *f.providerReg)
 			os.Exit(1)
 		}
 	}
@@ -528,12 +552,14 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			routeOpts = append(routeOpts, route.WithReleaseVerifier(newReleaseVerifier(label, *f.providerEnforce, logger),
 				logger))
 		}
-		routeOpts = append(routeOpts, route.WithComposeBaseline(builtinBaseline(label, *f.providerEnforce, logger),
-			root.ServingContract))
+		if regEnv != "" {
+			routeOpts = append(routeOpts, route.WithProviderRecords(providerRecords(label, regEnv, *f.providerRegRPC,
+				*f.providerEnforce, logger), logger))
+		}
 		if *f.providerEnforce {
 			routeOpts = append(routeOpts, route.WithProviderEnforce(true))
-			logger.Info("provider enforce enabled: a provider is sealed to only when its manifest is its recorded "+
-				"deployment and its running broker build is an accepted release", "label", label)
+			logger.Info("provider enforce enabled: a provider is sealed to only when its compose has a registry "+
+				"record in force and its running broker build is an accepted release", "label", label)
 		}
 	}
 	// resolver is the CONCRETE on-chain registry the warmer uses to resolve each
@@ -923,27 +949,61 @@ func envBool(key string, def bool) bool {
 	return b
 }
 
-// builtinBaseline is the per-service compose baseline embedded in this binary
-// (client/evidence/compose/brokercompose.json), the same one pcverify -provider compares
-// against. Embedded only, for the reason the boot-chain allowlist is: no flag can point
-// the comparison at a friendlier record. It needs no network, so it is on whenever quote
-// verification is.
-//
-// It exits on an error, which means the embedded file is malformed — a defect in this
-// build.
-func builtinBaseline(label string, enforce bool, logger *slog.Logger) compose.ComposeBaseline {
-	b, err := compose.BuiltinComposeBaseline()
+// providerRegistryEnv resolves -provider-registry: an environment name, or a gateway
+// domain pinned to one (certcheck.DomainEnvironment). A domain pinned to none returns ""
+// and no error — the check is off, as for a test deployment on a domain of its own — but
+// a name that is neither a domain nor an environment is a mistake.
+func providerRegistryEnv(v string) (string, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch {
+	case v == "":
+		return "", nil
+	case strings.Contains(v, "."):
+		env, _ := certcheck.DomainEnvironment(v)
+		return env, nil
+	}
+	for _, e := range registryEnvironments() {
+		if v == e {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("-provider-registry %q is neither an environment (%s) nor a domain", v,
+		strings.Join(registryEnvironments(), ", "))
+}
+
+func registryEnvironments() []string {
+	envs, err := registry.Environments()
 	if err != nil {
-		logger.Error("compose baseline", "err", err)
+		return nil
+	}
+	return envs
+}
+
+// providerRecords is the registry the provider record check reads. It reads the chain
+// itself: the deployments it reads are the ones embedded in this build
+// (client/registry/deployments.json), and the endpoint is trusted for the chain's state,
+// as the on-chain grounding's is.
+//
+// It exits on an error, which means the embedded deployments are malformed — a defect in
+// this build — or there is no endpoint for the environment's chain.
+func providerRecords(label, env, rpcURL string, enforce bool, logger *slog.Logger) *registry.Providers {
+	p, err := registry.NewProviders(env, rpcURL)
+	if err != nil {
+		logger.Error("provider registry", "err", err)
 		os.Exit(1)
 	}
-	names := make([]string, 0, len(b.Deployments))
-	for _, d := range b.Deployments {
-		names = append(names, d.Name)
+	d, _ := registry.Deployments(env)
+	addrs := make([]string, 0, len(d.Deployments))
+	for _, x := range d.Deployments {
+		addrs = append(addrs, x.Address)
 	}
-	logger.Info("compose baseline comparison enabled", "label", label, "enforce", enforce,
-		"deployments", strings.Join(names, ","))
-	return b
+	logger.Info("provider record check enabled", "label", label, "enforce", enforce, "environment", env,
+		"chain_id", p.ChainID, "rpc", p.URL, "deployments", strings.Join(addrs, ","))
+	if len(addrs) == 0 {
+		logger.Warn("the provider registry has no deployment yet: every provider is reported no_baseline",
+			"environment", env)
+	}
+	return p
 }
 
 // releaseCheckTimeout bounds one build's provenance fetch from the registry. The check
