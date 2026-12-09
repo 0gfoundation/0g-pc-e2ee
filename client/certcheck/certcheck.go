@@ -1,6 +1,6 @@
 // Package certcheck configures the archived-certificate check (protocol/GATEWAY-EVIDENCE.md
-// §6–§8) the way `pcverify cert` runs it, so the command line and the browser build
-// (cmd/pcverify-wasm) judge a certificate with the same configuration: DCAP against the
+// §6–§8) the way `pcverify cert` runs it, so that anything else judging a certificate
+// (a test, a service republishing the result) uses the same configuration: DCAP against the
 // record's collateral captures, Sigstore timestamps against the current trust root, and
 // approval by the domain's environment's registry, or the stand-in where it has none.
 package certcheck

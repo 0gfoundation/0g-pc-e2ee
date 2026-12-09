@@ -233,3 +233,34 @@ func loadVector(t *testing.T, name string) gatewayVector {
 	}
 	return v
 }
+
+// A record names its CVM once the event log replays, and only then: the ids are
+// read from the log, and a log that does not replay to RTMR3 is not this CVM's.
+func TestArchiveNamesTheCVM(t *testing.T) {
+	for _, tc := range []struct {
+		vector, appID, instanceID, notAfter string
+	}{
+		{"positive-staging-side-b.json", "62bf10ab42d908e263d7b291927932ac02813908", "c5dbd4a35b636065944983b73b93de6b175409ea", "2027-03-03T08:54:24Z"},
+		{"positive-staging-side-c.json", "fd91232bc71f507da914e8fce70b9c7e3d291cd0", "6eda4d855e1d9e299d714ce0f02a70509b5fa7b4", "2027-03-01T01:51:26Z"},
+		{"v5-event-log-edited.json", "", "", "2027-03-01T01:51:26Z"},
+	} {
+		t.Run(tc.vector, func(t *testing.T) {
+			v := loadVector(t, tc.vector)
+			fsys, cfg := vectorInput(t, v)
+			res, err := evidence.VerifyArchivedCert(fsys, v.Domain, v.CertSHA256, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Records) == 0 {
+				t.Fatal("no records")
+			}
+			r := res.Records[0]
+			if r.AppID != tc.appID || r.InstanceID != tc.instanceID {
+				t.Errorf("app %q instance %q, want %q %q", r.AppID, r.InstanceID, tc.appID, tc.instanceID)
+			}
+			if got := r.NotAfter.Format(time.RFC3339); got != tc.notAfter {
+				t.Errorf("not after %s, want %s", got, tc.notAfter)
+			}
+		})
+	}
+}

@@ -89,8 +89,8 @@ func TestRegistryReadsShareTheRunDeadline(t *testing.T) {
 }
 
 // The release list is read when the stand-in first needs it, once per run, and not at
-// all before: a run the registry decides makes no GitHub request (in a browser, the
-// unauthenticated API allows 60 an hour, and the list costs one per release).
+// all before: a run the registry decides makes no GitHub request (unauthenticated, the
+// API allows 60 an hour, and the list costs one per release).
 func TestReleasesReadOnceWhenNeeded(t *testing.T) {
 	var mu sync.Mutex
 	listings := 0

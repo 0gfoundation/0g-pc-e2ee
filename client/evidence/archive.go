@@ -114,6 +114,7 @@ type RecordResult struct {
 	// What the record established, for the report. Each is set when the step that
 	// reads it got that far, whether or not the record passed.
 	NotBefore       time.Time
+	NotAfter        time.Time
 	DCAPTime        time.Time // §7 evaluation time of the capture that passed
 	Capture         string    // the capture file that passed V3
 	Timestamp       time.Time // the earliest verified timestamp over quote.json (§5.4)
@@ -125,6 +126,9 @@ type RecordResult struct {
 	Release         string
 	OSImage         string
 	RTMR0           string
+	// AppID and InstanceID name the CVM, read from the event log once it replays to
+	// RTMR3 (V5 passed); empty otherwise.
+	AppID, InstanceID string
 	// Issued is the leaf's issuance time (§8): its earliest embedded SCT.
 	Issued time.Time
 	// ComposeApproval and OSImageApproval say which source decided V6 and V7 (§8):
@@ -247,7 +251,7 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 			break
 		}
 		leaf = chain[0]
-		r.NotBefore = leaf.NotBefore.UTC()
+		r.NotBefore, r.NotAfter = leaf.NotBefore.UTC(), leaf.NotAfter.UTC()
 		r.Issued, _ = IssuanceTime(leaf)
 		certSum, quoteSum := sha256.Sum256(leaf.Raw), sha256.Sum256(quoteJSON)
 		switch c, q := hex.EncodeToString(certSum[:]), hex.EncodeToString(quoteSum[:]); {
@@ -315,12 +319,25 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 	r.MRConfigVersion = int(body.MRConfigID[0])
 	if r.MRConfigVersion != 3 {
 		set(4, StepResult{Skipped, fmt.Sprintf("mr_config_id version %d does not need the event log", r.MRConfigVersion)})
-	} else if _, err := replayRTMR3(quoteJSON, body.Measurement.RTMR3); errors.Is(err, ErrNoEventLog) {
+	} else if log, err := replayRTMR3(quoteJSON, body.Measurement.RTMR3); errors.Is(err, ErrNoEventLog) {
 		set(4, incompletef("quote.json carries no event log"))
 	} else if err != nil {
 		set(4, failf("%v", err))
 	} else {
 		set(4, pass("the event log replays to RTMR3"))
+		// The boot events, as the V3 document is rebuilt from them (mrconfig.go):
+		// nothing after system-ready names the CVM.
+	boot:
+		for _, e := range log {
+			switch e.Event {
+			case systemReady:
+				break boot
+			case evAppID:
+				r.AppID = hex.EncodeToString(e.payload)
+			case evInstanceID:
+				r.InstanceID = hex.EncodeToString(e.payload)
+			}
+		}
 	}
 
 	// V6 — code identity.
