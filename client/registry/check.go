@@ -53,6 +53,10 @@ type Registry struct {
 	chain  bool // the endpoint's chain id was checked
 	blocks map[uint64]Block
 	final  *Block
+	// The first failure to check the chain id or read the finalized block, kept for the
+	// rest of the run: every record needs both, and a node that does not answer would
+	// otherwise be waited on again for each one.
+	chainErr, finalErr error
 }
 
 // New returns env's registry with its pinned deployments, read through url.
@@ -211,40 +215,52 @@ func blockTime(b Block) time.Time { return time.Unix(int64(b.Timestamp), 0).UTC(
 
 func (g *Registry) checkChain(ctx context.Context) error {
 	g.mu.Lock()
-	ok := g.chain
+	ok, failed := g.chain, g.chainErr
 	g.mu.Unlock()
-	if ok {
-		return nil
+	if ok || failed != nil {
+		return failed
 	}
 	id, err := g.RPC.ChainID(ctx)
-	if err != nil {
-		return err
-	}
-	if id != g.ChainID {
-		return fmt.Errorf("the RPC endpoint serves chain %d, not %d", id, g.ChainID)
+	if err == nil && id != g.ChainID {
+		err = fmt.Errorf("the RPC endpoint serves chain %d, not %d", id, g.ChainID)
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err != nil {
+		if g.chainErr == nil {
+			g.chainErr = err
+		}
+		return g.chainErr
+	}
 	g.chain = true
-	g.mu.Unlock()
 	return nil
 }
 
 // finalized is read once per Registry, so every record of a run is read at the same
-// block.
+// block; a failure is kept too.
 func (g *Registry) finalized(ctx context.Context) (Block, error) {
 	g.mu.Lock()
-	f := g.final
+	f, failed := g.final, g.finalErr
 	g.mu.Unlock()
 	if f != nil {
 		return *f, nil
 	}
-	b, err := g.RPC.BlockByTag(ctx, "finalized")
-	if err != nil {
-		return Block{}, err
+	if failed != nil {
+		return Block{}, failed
 	}
+	b, err := g.RPC.BlockByTag(ctx, "finalized")
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case g.final != nil: // read concurrently: keep the first, so every record agrees
+		return *g.final, nil
+	case err != nil:
+		if g.finalErr == nil {
+			g.finalErr = err
+		}
+		return Block{}, g.finalErr
+	}
 	g.final = &b
-	g.mu.Unlock()
 	return b, nil
 }
 
