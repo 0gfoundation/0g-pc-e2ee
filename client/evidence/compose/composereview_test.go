@@ -595,7 +595,7 @@ func TestReviewCompose_FlagsAppComposeFieldsToJustify(t *testing.T) {
 		key     string
 		mustSay string
 	}{
-		{"kms", map[string]any{"kms_enabled": true, "key_provider": "kms", "key_provider_id": "abc"}, "kms_enabled", "cannot be read from the quote"},
+		{"kms", map[string]any{"kms_enabled": true, "key_provider": "kms", "key_provider_id": "abc"}, "kms_enabled", "RTMR3 key-provider event"},
 		{"public logs", map[string]any{"public_logs": true}, "public_logs", "is disclosed"},
 		{"pre-launch script", map[string]any{"pre_launch_script": "#!/bin/bash\necho hi\n"}, "pre_launch_script", "covered by no image digest"},
 		{"host api", map[string]any{"host_api_enabled": true}, "host_api_enabled", "does not read"},

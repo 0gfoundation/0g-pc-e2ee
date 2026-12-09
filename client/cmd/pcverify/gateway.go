@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -484,6 +485,14 @@ func reportCodeIdentity(out io.Writer, code evidence.CodeIdentity, expect expect
 	if code.AppIDErr != nil {
 		fmt.Fprintf(out, "%s%s\n", appIDValueIndent, alignAt(appIDValueIndent, code.AppIDErr.Error()))
 		fmt.Fprintf(out, "%spass -app-id to pin it\n", appIDValueIndent)
+	}
+	switch {
+	case errors.Is(code.BootErr, evidence.ErrNoEventLog):
+		fmt.Fprintf(out, "  key provider     not read: the quote reply carries no event log\n")
+	case code.BootErr != nil:
+		fmt.Fprintf(out, "  key provider     not read: %v\n", code.BootErr)
+	default:
+		reportKeyProvider(out, code.Boot)
 	}
 
 	if code.NoSource {

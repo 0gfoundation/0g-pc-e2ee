@@ -129,6 +129,10 @@ type RecordResult struct {
 	// AppID and InstanceID name the CVM, read from the event log once it replays to
 	// RTMR3 (V5 passed); empty otherwise.
 	AppID, InstanceID string
+	// KeyProvider is where the CVM's keys come from and KMSNode the KMS node that served
+	// them (BootFacts), from the same log; reported, not judged.
+	KeyProvider KeyProvider
+	KMSNode     string
 	// Issued is the leaf's issuance time (§8): its earliest embedded SCT.
 	Issued time.Time
 	// ComposeApproval and OSImageApproval say which source decided V6 and V7 (§8):
@@ -327,17 +331,9 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 		set(4, pass("the event log replays to RTMR3"))
 		// The boot events, as the V3 document is rebuilt from them (mrconfig.go):
 		// nothing after system-ready names the CVM.
-	boot:
-		for _, e := range log {
-			switch e.Event {
-			case systemReady:
-				break boot
-			case evAppID:
-				r.AppID = hex.EncodeToString(e.payload)
-			case evInstanceID:
-				r.InstanceID = hex.EncodeToString(e.payload)
-			}
-		}
+		f := bootFactsFrom(log)
+		r.AppID, r.InstanceID = f.AppID, f.InstanceID
+		r.KeyProvider, r.KMSNode = f.KeyProvider, f.KMSNode
 	}
 
 	// V6 — code identity.

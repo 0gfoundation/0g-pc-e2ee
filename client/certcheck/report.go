@@ -64,8 +64,11 @@ type RecordReport struct {
 	Release         string          `json:"release,omitempty"`
 	OSImage         string          `json:"os_image,omitempty"`
 	RTMR0           string          `json:"rtmr0,omitempty"`
-	AppID           string          `json:"app_id,omitempty"`      // the CVM, from the event log once it replays (V5)
-	InstanceID      string          `json:"instance_id,omitempty"` // likewise
+	AppID           string          `json:"app_id,omitempty"`          // the CVM, from the event log once it replays (V5)
+	InstanceID      string          `json:"instance_id,omitempty"`     // likewise
+	KeyProvider     string          `json:"key_provider,omitempty"`    // likewise: kms, local, tpm or none
+	KeyProviderID   string          `json:"key_provider_id,omitempty"` // for a KMS, its root CA public key (hex DER)
+	KMSNode         string          `json:"kms_node,omitempty"`        // dstack 0.5 only: the measurement of the KMS node that served the keys
 	ComposeApproval *ApprovalReport `json:"compose_approval,omitempty"`
 	OSImageApproval *ApprovalReport `json:"os_image_approval,omitempty"`
 }
@@ -105,6 +108,7 @@ func NewReport(res evidence.CertResult) Report {
 			DCAPTime: rfc3339(r.DCAPTime), Capture: r.Capture,
 			MRConfigVersion: r.MRConfigVersion, ComposeHash: r.ComposeHash, Release: r.Release,
 			OSImage: r.OSImage, RTMR0: r.RTMR0, AppID: r.AppID, InstanceID: r.InstanceID,
+			KeyProvider: r.KeyProvider.Kind, KeyProviderID: r.KeyProvider.ID, KMSNode: r.KMSNode,
 			ComposeApproval: approval(r.ComposeApproval), OSImageApproval: approval(r.OSImageApproval),
 		}
 		for i, s := range r.Steps {

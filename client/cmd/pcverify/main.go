@@ -287,6 +287,10 @@ type providerQuote struct {
 	// (a check that did not run), anything else a finding about the provider.
 	Runtime    evidence.RuntimeState
 	RuntimeErr error
+	// Boot is what the guest logged about the CVM before system-ready — its app_id and
+	// where its keys come from — read from the same replayed log; set only when
+	// RuntimeErr is nil.
+	Boot evidence.BootFacts
 }
 
 // quoteChecker fetches a provider's TDX quote from its endpoint and DCAP-verifies
@@ -655,7 +659,7 @@ func reportManifest(ctx context.Context, out io.Writer, pq providerQuote, opts p
 	}
 	fmt.Fprintf(out, "%s app-compose      authenticated: sha256 equals the compose_hash the quote binds\n", mark(true))
 	fmt.Fprintf(out, "  compose_hash     %x\n", pq.ComposeHash)
-	fmt.Fprintf(out, "  app_id           %s\n", attest.AppIDFromComposeHash(pq.ComposeHash))
+	fmt.Fprintf(out, "  app_id           %s\n", providerAppID(pq))
 	// "none" is a claim, so it is only printed when the manifest actually made it. An
 	// unreadable features field renders as such — see ComposeReview.FeaturesUnreadable.
 	features := "none"
@@ -779,6 +783,17 @@ func (m manifestResult) with(r recordResult) manifestResult {
 	return m
 }
 
+// providerAppID is the app_id the guest logged at boot, which the quote vouches for once
+// the log replays, and otherwise compose_hash's leading bytes, said to be a guess: they
+// are the app_id only for an app still running the compose it was created with, and the
+// app_id is what the KMS derives the app's keys from.
+func providerAppID(pq providerQuote) string {
+	if pq.Boot.AppID != "" {
+		return pq.Boot.AppID + " (from the event log)"
+	}
+	return attest.AppIDFromComposeHash(pq.ComposeHash) + " (compose_hash prefix, a guess: the event log was not read)"
+}
+
 // reportRuntime prints what the controller's RTMR3 records say the CVM runs now, and
 // returns whether a check FAILED and what went unchecked (evidence/rtmr3.go).
 //
@@ -797,6 +812,7 @@ func reportRuntime(out io.Writer, pq providerQuote, opts providerOpts, man manif
 	st := pq.Runtime
 	fmt.Fprintf(out, "%s event log        replays to the quote's RTMR3 (%d runtime entr%s after system-ready)\n",
 		mark(true), st.Runtime, plural(st.Runtime, "y", "ies"))
+	reportKeyProvider(out, pq.Boot)
 	if len(st.Ignored) > 0 {
 		fmt.Fprintf(out, "  ignored          %s before system-ready (not written by a container, not read)\n",
 			strings.Join(st.Ignored, ", "))
@@ -1130,6 +1146,9 @@ func (c *dcapChecker) FetchAndVerify(ctx context.Context, endpoint string) (prov
 	// The same reply, so the log cannot belong to another quote; and the RTMR3 it must
 	// replay to is the verified one, never a value read out of the reply.
 	pq.Runtime, pq.RuntimeErr = evidence.ReadRuntimeState(reply, verified.Measurement.RTMR3)
+	if pq.RuntimeErr == nil {
+		pq.Boot, _ = evidence.BootFactsOf(reply, verified.Measurement.RTMR3) // the log just replayed
+	}
 	return pq, nil
 }
 
