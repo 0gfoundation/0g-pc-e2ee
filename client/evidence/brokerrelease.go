@@ -4,10 +4,10 @@ package evidence
 // provider may run — as an interface, deliberately, with the answer supplied by the
 // caller.
 //
-// WHY A BOUND AT ALL. The per-service baseline (composebaseline.go) lets the three
-// services that run the broker image move from one digest to another without a gateway
-// release — that is the whole point of its `repository` rule. What they move TO has to be
-// bounded, and "any digest in our repository" is no bound: the repository holds manual
+// WHY A BOUND AT ALL. The controller swaps the broker's image after boot (rtmr3.go), and
+// the docker.sock exception (compose/composecontroller.go) rests on what the controller's
+// build does. What a provider runs has to be bounded, and "any digest in our repository"
+// is no bound: the repository holds manual
 // branch builds (the 2026-10-10 sweep found two running on mainnet, signed by the
 // broker's docker-publish.yml on refs/heads/main) and every old release, including ones
 // without the controller and ingress fixes the docker.sock exception rests on.

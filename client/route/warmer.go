@@ -451,7 +451,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 					r.respBind.observe(addr, verified.facts.respBind)
 				}
 				r.recordWarmedProviderIdentity(providerIdentityOf(addr, info.URL, verified, onchain))
-				r.observeBaseline(addr, verified.facts.manifest)
+				r.observeRecord(addr, verified.facts.record)
 				// Under provider enforce, a provider whose checks do not pass is one a
 				// request would refuse, so it is not ready — the same reading the on-chain
 				// arms above give their enforce. Judging it here also fetches the release

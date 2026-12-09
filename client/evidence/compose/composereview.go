@@ -6,23 +6,23 @@ package compose
 // WHY IT EXISTS. Hop 3 (brokerimages.json) pins the OS a provider boots; it says
 // nothing about what runs inside. Two providers on the same audited image can run
 // entirely different containers, because mr_config_id commits to the app-compose the
-// OPERATOR chose, not to one we approved. Closing that needs a per-service baseline
-// (composebaseline.go, brokercompose.json), which records a manifest exactly as observed
-// — and recording is not approving. This is the tool that says how far a recorded
-// manifest still is from one worth approving, and it keeps saying so after the manifest
-// has been recorded.
+// OPERATOR chose, not to one we approved. What closes that is the 0G Private Computer
+// registry: a PROVIDER_COMPOSE record admits one compose hash for one provider, after a
+// human reviewed it (0g-pc-trust registry/README.md). This is the tool that reviewer
+// reads — how far a manifest is from one worth admitting — and it keeps saying so after
+// the manifest has been admitted.
 //
 // WHAT IT IS NOT is a gate. Nothing here returns a verdict, and no caller may derive
 // one: every rule below is a heuristic about a manifest we did not write, and a
 // heuristic that refuses requests is a heuristic that takes a provider offline for
-// being unusual. The adjudicating check is and stays byte-exact — the compose text
-// versus a recorded baseline — with this as the input to WRITING that baseline. The
-// three severities say what a reviewer owes each finding, not what a verifier should
+// being unusual. The adjudicating check is and stays exact — the compose hash the quote
+// binds versus a registry record — with this as the input to the review that admits it.
+// The three severities say what a reviewer owes each finding, not what a verifier should
 // do about it:
 //
-//   - Blocking: no legitimate deployment needs this, so a baseline can refuse it
-//     outright and the manifest should change before it becomes one.
-//   - Justify: legitimate deployments DO need this, so a baseline has to name the
+//   - Blocking: no legitimate deployment needs this, so a reviewer can refuse it
+//     outright and the manifest should change before it is admitted.
+//   - Justify: legitimate deployments DO need this, so the review has to name the
 //     exception per service — someone has to write down why this service has it.
 //   - Note: not a finding. A fact a reviewer needs and would otherwise have to dig
 //     the manifest out by hand to see.
@@ -174,8 +174,8 @@ type ComposeReview struct {
 	// into a map, so the file's order is not part of what runs, and a sorted list cannot
 	// reshuffle between two reads of one deployment.
 	Services []ReviewedService
-	// Blocks is each service's canonical form — the material a per-service baseline is
-	// written from (see composeblock.go). Index-aligned with Services BY CONSTRUCTION:
+	// Blocks is each service's canonical form and fingerprint (see composeblock.go), which
+	// let a reviewer see which services are identical across providers. Index-aligned with Services BY CONSTRUCTION:
 	// both are appended in the same loop, so they cannot drift even if a manifest
 	// declares the same service name twice.
 	//
@@ -185,12 +185,11 @@ type ComposeReview struct {
 	// is merely wasteful.
 	Blocks []ServiceBlock
 	// LoadErr is docker compose's refusal of the compose text, when it refuses it. Nothing
-	// is then described — no service, no block — and a recorded deployment cannot be
-	// compared against it (CheckReview).
+	// is then described — no service, no block.
 	LoadErr error
 	// TopLevel is every top-level section other than services and `x-` extensions, in
 	// canonical form, sorted by key — what the services' volumes and networks resolve to.
-	// The baseline compares it alongside Blocks (see TopLevelBlock).
+	// Fingerprinted alongside Blocks (see TopLevelBlock).
 	TopLevel []TopLevelBlock
 	// Findings is sorted most-severe first, then by service and key, so two runs over
 	// one manifest print identically.
@@ -223,8 +222,8 @@ func (r ComposeReview) Summary() string {
 // no compose text at all, comes back as a review with findings.
 //
 // releases judges broker builds, passed in rather than built here so that the controller
-// exception and CheckCompose — two halves of one report — reach the same verdict about a
-// digest, and so that this package carries no signature-verification dependency
+// exception and the runtime check — two halves of one report — reach the same verdict
+// about a digest, and so that this package carries no signature-verification dependency
 // (brokerrelease.go). A nil releases judges nothing: the exception then never applies.
 func ReviewCompose(raw []byte, composeHash [attest.ComposeHashLen]byte, releases evidence.ReleaseVerifier) (ComposeReview, error) {
 	// The gate, and ONLY the gate. Deliberately not VerifyAppCompose: its AppCompose
@@ -254,9 +253,9 @@ var reviewText = (*ComposeReview).reviewComposeText
 // wrote.
 //
 // NOTHING HERE MAY CRASH THE CALLER. The input is the provider's, and the callers are a
-// CLI run and — since the sealing path compares manifests too (route/composebaseline.go)
-// — the gateway and the sidecar, long-running processes that serve every other provider
-// as well. loadModel already turns a panic in compose-go into a manifest it did not read;
+// CLI run and anything else that links this package; the gateway and the sidecar no
+// longer do (they judge a provider's compose by its hash alone), but a crash here must
+// never be the price of reading a provider's text. loadModel already turns a panic in compose-go into a manifest it did not read;
 // this does the same for everything around it (the document read, the top-level and
 // service canonicalization, the rules), so a manifest that trips any of it is reported
 // as not read — a check that did not run, errNotRead — never as a crash, and never as a
@@ -373,7 +372,7 @@ func (r *ComposeReview) reviewAppComposeFields(fields map[string]json.RawMessage
 	for _, k := range r.Fields {
 		if !knownAppComposeFields[k] {
 			r.add(SeverityJustify, "", k,
-				"this review has no rule for the field; read it before treating the manifest as a baseline")
+				"this review has no rule for the field; read it before admitting the manifest")
 		}
 	}
 
@@ -500,7 +499,7 @@ func (r *ComposeReview) reviewAppComposeFields(fields map[string]json.RawMessage
 		r.add(SeverityJustify, "", "host_api_enabled",
 			"the host-API channel is on: a path between the CVM and the untrusted host that nothing in the "+
 				"compose text describes. What it exposes depends on the dstack version, which this review does "+
-				"not read — confirm it against that version before treating the manifest as a baseline")
+				"not read — confirm it against that version before admitting the manifest")
 	}
 
 	// pre_launch_script is root TCB no image digest covers, which makes it the most
@@ -780,7 +779,7 @@ func (r *ComposeReview) reviewTopLevelVolumes(n *yaml.Node) map[string]namedVolu
 				continue
 			}
 			r.add(SeverityJustify, "", key+"."+k,
-				"this review has no rule for the volume key; read it before treating the manifest as a baseline")
+				"this review has no rule for the volume key; read it before admitting the manifest")
 		}
 
 		if v.External = declaredExternal(decl); v.External {
@@ -1029,7 +1028,7 @@ func (r *ComposeReview) reviewService(name string, body *yaml.Node, mounts *moun
 		}
 		if handled := r.reviewServiceKey(name, key, val); !handled {
 			r.add(SeverityJustify, name, key,
-				"this review has no rule for the key; read it before treating the manifest as a baseline")
+				"this review has no rule for the key; read it before admitting the manifest")
 		}
 	}
 

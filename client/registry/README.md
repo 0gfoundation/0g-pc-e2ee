@@ -3,6 +3,13 @@
 Reads the 0G Private Computer approval registry (`PCRegistry`) and applies the rule of
 [GATEWAY-EVIDENCE.md §8](../../protocol/GATEWAY-EVIDENCE.md#8-approval-source).
 
+Two callers. Certificates (`certverify`, `pcverify cert`) are judged at their issuance
+time. Providers (`Providers`, used by the gateway's `provider_record` check and by
+`pcverify -provider`) are judged now: the `PROVIDER_COMPOSE` record for (compose hash,
+provider address) must be in force at the latest finalized block. `Providers` reads the
+chain afresh on each call, because a `Registry` keeps the first finalized block it read,
+which is right for one verification run and wrong for a process that runs for weeks.
+
 Pinned from `0gfoundation/0g-pc-trust`:
 
 - [`deployments.json`](deployments.json), copied from `contracts/deployments.json` at

@@ -373,7 +373,14 @@ func TestBuildProviderEnforceRefusesUnsafeCombinations(t *testing.T) {
 		{"-attest -onchain -provider-enforce", "requires -onchain-enforce"},
 		{"-attest -onchain -onchain-enforce -runtime-releases=false -provider-enforce", "requires -runtime-releases"},
 		{"-provider-url https://broker.example/v1 -attest -provider-enforce", "direct-broker mode"},
-		{"-attest -onchain -onchain-enforce -provider-enforce", ""}, // starts
+		{"-attest -onchain -onchain-enforce -provider-enforce", "requires -provider-registry"},
+		{"-attest -onchain -onchain-enforce -provider-registry example.com -provider-enforce",
+			"requires -provider-registry"}, // a domain pinned to no environment
+		{"-provider-registry staging", "requires -attest"},
+		{"-attest -provider-registry galileo", "neither an environment"},
+		{"-attest -onchain -onchain-enforce -provider-registry staging -provider-enforce", ""}, // starts
+		{"-attest -onchain -onchain-enforce -provider-registry router-api-staging.0g.ai -provider-enforce", ""},
+		{"-attest -provider-registry example.com", ""}, // observe-only: warns, starts without the check
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildProviderEnforceRefusesUnsafeCombinations$")

@@ -388,17 +388,18 @@ var (
 		Help: "Quote verifications by the verdict on the broker build the provider runs now.",
 	}, []string{"verdict"})
 	// Candidates refused under provider enforce (route/enforce.go), by which check did not
-	// pass: runtime_release or compose_baseline. A candidate failing both counts in both.
+	// pass: runtime_release or provider_record. A candidate failing both counts in both.
 	providerEnforceRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "provider_enforce_refusals_total",
-		Help: "Candidates refused under provider enforce, by the check that did not pass (runtime_release, compose_baseline).",
+		Help: "Candidates refused under provider enforce, by the check that did not pass (runtime_release, provider_record).",
 	}, []string{"check"})
-	// The manifest a provider's CVM booted against the deployment recorded for it
-	// (route/composebaseline.go), whether or not provider enforce acts on it. Counted once per quote
-	// verification and provider, however many requests share that verification.
-	composeBaseline = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Subsystem: subsystem, Name: "compose_baseline_checks_total",
-		Help: "Provider quote verifications (once per verification and provider) by the verdict on the manifest against the provider's recorded deployment.",
+	// The compose a provider's CVM booted against its record in the registry
+	// (route/providerrecord.go), whether or not provider enforce acts on it. Counted once per
+	// quote verification and provider, however many requests share that verification, when
+	// the registry has answered.
+	providerRecord = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "provider_record_checks_total",
+		Help: "Provider quote verifications (once per verification and provider) by the verdict on the provider's compose against its registry record.",
 	}, []string{"verdict"})
 
 	// On-chain signer grounding (route.groundSignerOnChain, trust-chain hop 5).
@@ -483,7 +484,7 @@ func init() {
 		previewAttempts, previewCalls, previewDuration, previewRetrySuppressed,
 		upstreamAttempts, upstreamDuration, streamTTFF, candidateFallbacks, keyRefreshes, walkBudgetExhausted,
 		signatureFetchCalls, signatureFetchDuration,
-		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, composeBaseline, providerEnforceRefusals,
+		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerEnforceRefusals,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
@@ -677,13 +678,12 @@ func MeasurementUntrusted() { measurementUntrusted.Inc() }
 func RuntimeRelease(verdict string) { runtimeRelease.WithLabelValues(verdict).Inc() }
 
 // ProviderEnforceRefusal counts one candidate refused under provider enforce because
-// check (runtime_release or compose_baseline) did not pass.
+// check (runtime_release or provider_record) did not pass.
 func ProviderEnforceRefusal(check string) { providerEnforceRefusals.WithLabelValues(check).Inc() }
 
-// ComposeBaseline counts one provider verification by the verdict on its manifest
-// against its recorded deployment: pass, no_match, no_baseline, unavailable or
-// not_checked.
-func ComposeBaseline(verdict string) { composeBaseline.WithLabelValues(verdict).Inc() }
+// ProviderRecord counts one provider verification by the verdict on its compose against
+// its registry record: pass, no_match, no_baseline, unavailable or not_checked.
+func ProviderRecord(verdict string) { providerRecord.WithLabelValues(verdict).Inc() }
 
 // OnChainGrounding records the outcome of one on-chain signer-grounding attempt.
 // outcome is a fixed low-cardinality label: ok, ok_stale, mismatch,

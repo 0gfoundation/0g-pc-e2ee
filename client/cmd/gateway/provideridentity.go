@@ -125,10 +125,11 @@ type providerIdentityDoc struct {
 	// RunningRelease is RunningBroker's release version, e.g. "v0.5.4" — non-null only
 	// alongside runtime_release "pass", as os_image is beside measurement "pass".
 	RunningRelease *string `json:"running_release"`
-	// BaselineDeployment names the recorded deployment the provider's manifest was
-	// compared against (verdicts.compose_baseline), e.g. "mainnet compute-network-20", or
-	// null when none is recorded for it. A label on the verdict, as os_image is.
-	BaselineDeployment *string `json:"baseline_deployment"`
+	// ProviderRecordID is the id of the registry record verdicts.provider_record looked up
+	// (PROVIDER_COMPOSE, compose_hash, this address), 0x-hex — what to look the record up
+	// by in the registry, whatever the verdict. Null when none could be computed: no
+	// compose hash, or a gateway with the check off.
+	ProviderRecordID *string `json:"provider_record_id"`
 	// Verify is providerVerifyNote. See the file comment.
 	Verify string `json:"verify"`
 }
@@ -210,7 +211,7 @@ type providerVerdicts struct {
 	Measurement route.Verdict `json:"measurement"`
 	// RuntimeRelease: the broker build the CVM runs now (running_broker) against the
 	// broker's signed release provenance. Observed unless the gateway runs provider enforce,
-	// in which case this and compose_baseline must both pass for it to seal to the
+	// in which case this and provider_record must both pass for it to seal to the
 	// provider — a record still exists for a provider it refused, carrying the verdict
 	// that refused it. Without enforce a "no_match" here did not stop the gateway from
 	// sealing, and a panel must say so.
@@ -222,16 +223,16 @@ type providerVerdicts struct {
 	// which this check does not judge — or a deployment with the check off
 	// (route.ProviderIdentity.RuntimeRelease).
 	RuntimeRelease route.Verdict `json:"runtime_release"`
-	// ComposeBaseline: the manifest the provider's CVM booted (what compose_hash commits
-	// to) against the deployment recorded for this provider (baseline_deployment) — the
-	// comparison pcverify -provider makes. Observed or enforced as runtime_release is. "pass" it is that
-	// deployment; "no_match" it is not (a service or section differs, is missing or extra,
-	// or a broker build the record lets move is not a release); "no_baseline" nothing is
-	// recorded for this provider, which says nothing against it; "unavailable" the
-	// comparison could not run or finish; "not_checked" the deployment does not make it.
-	// The compose REVIEW's findings are deliberately not here: they are advice, never a
-	// verdict (route.ProviderIdentity.ComposeBaseline).
-	ComposeBaseline route.Verdict `json:"compose_baseline"`
+	// ProviderRecord: what the provider's CVM booted (compose_hash) against the 0G Private
+	// Computer registry — the check pcverify -provider makes. Observed or enforced as
+	// runtime_release is. "pass" a PROVIDER_COMPOSE record for this compose and address is
+	// in force (provider_record_id); "no_match" the record exists and is not in force
+	// (revoked, compromised, retired, or still in its timelock); "no_baseline" there is no
+	// record for this compose and address, or the registry has no deployment, which says
+	// nothing against the provider; "unavailable" the registry could not be read or has not
+	// been yet; "not_checked" the gateway does not make the check
+	// (route.ProviderIdentity.ProviderRecord).
+	ProviderRecord route.Verdict `json:"provider_record"`
 }
 
 // providerIdentityHandler serves one provider's record from src.
@@ -254,19 +255,19 @@ func providerIdentityHandler(src route.ProviderIdentitySource) http.Handler {
 			Address:  id.Address,
 			Endpoint: id.Endpoint,
 			Verdicts: providerVerdicts{
-				QuoteDCAP:       id.QuoteDCAP,
-				OnChainSigner:   id.OnChainSigner,
-				Measurement:     id.Measurement,
-				RuntimeRelease:  id.RuntimeRelease,
-				ComposeBaseline: id.ComposeBaseline,
+				QuoteDCAP:      id.QuoteDCAP,
+				OnChainSigner:  id.OnChainSigner,
+				Measurement:    id.Measurement,
+				RuntimeRelease: id.RuntimeRelease,
+				ProviderRecord: id.ProviderRecord,
 			},
-			OSImage:            optional(id.OSImage),
-			ComposeHash:        optional(id.ComposeHash),
-			Containers:         providerContainersOf(id.Containers),
-			RunningBroker:      optional(id.RunningBroker),
-			RunningRelease:     optional(id.RunningRelease),
-			BaselineDeployment: optional(id.BaselineDeployment),
-			Verify:             providerVerifyNote(id.QuoteURL),
+			OSImage:          optional(id.OSImage),
+			ComposeHash:      optional(id.ComposeHash),
+			Containers:       providerContainersOf(id.Containers),
+			RunningBroker:    optional(id.RunningBroker),
+			RunningRelease:   optional(id.RunningRelease),
+			ProviderRecordID: optional(id.ProviderRecordID),
+			Verify:           providerVerifyNote(id.QuoteURL),
 		}, "", "  ")
 		if err != nil {
 			// Nothing in the document can fail to marshal; a 500 here would be a bug in

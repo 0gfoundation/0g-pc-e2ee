@@ -14,8 +14,8 @@ package route
 // OBSERVED, AND ENFORCED ONLY WITH THE BASELINE. This file records the verdict
 // (ProviderIdentity.RuntimeRelease), counts and logs it, and changes nothing about which
 // provider is used. Provider enforce (enforce.go) is what turns it into a gate, and only
-// together with the compose baseline: a provider that never swapped has no runtime
-// record, and only the baseline judges what it booted, so enforcing this check alone
+// together with the provider record: a provider that never swapped has no runtime
+// record, and only the record judges what it booted, so enforcing this check alone
 // would pass exactly the providers it says nothing about.
 //
 // OFF THE REQUEST PATH. Reading the runtime state is local and cheap (verifyQuoteAt does
@@ -30,7 +30,6 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
@@ -91,7 +90,7 @@ type runtimeVerdict struct {
 //     process failed to read (untrusted.go), records this reader does not know, an upstream set or instance state the controller could not
 //     state, or a build whose provenance has not been (or could not be) fetched.
 //   - not_checked: nothing to judge here — no runtime image record, so the image the
-//     manifest pins is what runs and the compose baseline is what judges it; or this
+//     compose pins is what runs and the provider record is what vouches for it; or this
 //     process was not given a release verifier.
 //   - pass: the last runtime image record names an accepted release whose keys are
 //     report_data's, and nothing above applies.
@@ -122,7 +121,7 @@ func (r *Router) judgeRuntime(f runtimeFacts, l lookup) runtimeVerdict {
 		v.verdict, v.why = VerdictUnavailable, c.Unverified
 	case c.Release == nil:
 		v.verdict = VerdictNotChecked
-		v.why = []string{"no runtime image record: the image the manifest pins runs, which the compose baseline judges"}
+		v.why = []string{"no runtime image record: the image the compose pins runs, which the provider record vouches for"}
 	default:
 		v.verdict, v.release = VerdictPass, c.Release.Release.Version
 	}
@@ -208,126 +207,44 @@ const (
 	releaseRecheck = time.Minute
 )
 
-// releaseJudge holds a verdict per build and fetches the missing ones in the background.
-// Safe for concurrent use.
+// releaseJudge holds a verdict per build and fetches the missing ones in the background
+// (judge.go). An acceptance is never asked for again; anything else is after
+// releaseRecheck, and goes first at the bound.
 type releaseJudge struct {
+	*judge[string, evidence.ReleaseVerdict]
 	rels   evidence.ReleaseVerifier
 	logger *slog.Logger
-	now    func() time.Time
-	slots  chan struct{}
-
-	mu sync.Mutex
-	m  map[string]*judgedRelease
 }
 
-type judgedRelease struct {
-	verdict evidence.ReleaseVerdict
-	have    bool          // verdict holds an answer
-	at      time.Time     // when it was answered
-	running bool          // a check is in flight
-	done    chan struct{} // closed when the check in flight completes
-}
+// judgedRelease is one build's entry.
+type judgedRelease = judged[evidence.ReleaseVerdict]
 
 func newReleaseJudge(rels evidence.ReleaseVerifier, logger *slog.Logger) *releaseJudge {
-	return &releaseJudge{rels: rels, logger: logger, now: time.Now,
-		slots: make(chan struct{}, maxReleaseChecks), m: map[string]*judgedRelease{}}
+	accepted := func(v evidence.ReleaseVerdict) bool { return v.Status == evidence.ReleaseAccepted }
+	j := &releaseJudge{rels: rels, logger: logger}
+	j.judge = newJudge(j.ask,
+		func(v evidence.ReleaseVerdict) (time.Duration, bool) { return releaseRecheck, !accepted(v) },
+		accepted, maxReleaseChecks, maxJudgedReleases)
+	return j
 }
 
-// verdict returns the verdict held for repository@digest, if any. With start, a build
-// that has none, or whose verdict is due to be asked for again, is sent for one in the
-// background; what is returned is still what is held now.
-func (j *releaseJudge) verdict(repository, digest string, start bool) (evidence.ReleaseVerdict, bool) {
-	key := repository + "@" + digest
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	e := j.m[key]
-	due := e == nil || !e.have ||
-		e.verdict.Status != evidence.ReleaseAccepted && j.now().Sub(e.at) >= releaseRecheck
-	if start && due && (e == nil || !e.running) {
-		if e == nil {
-			if !j.makeRoomLocked() {
-				return evidence.ReleaseVerdict{}, false
-			}
-			e = &judgedRelease{}
-			j.m[key] = e
-		}
-		select {
-		case j.slots <- struct{}{}:
-			e.running, e.done = true, make(chan struct{})
-			go j.check(key, e, repository, digest)
-		default:
-		}
-	}
-	if e == nil || !e.have {
-		return evidence.ReleaseVerdict{}, false
-	}
-	return e.verdict, true
-}
-
-// check asks the verifier about one build and stores the answer.
-func (j *releaseJudge) check(key string, e *judgedRelease, repository, digest string) {
-	defer func() { <-j.slots }()
+// ask asks the verifier about one build, repository@digest.
+func (j *releaseJudge) ask(key string) evidence.ReleaseVerdict {
+	repository, digest, _ := strings.Cut(key, "@")
 	v := j.rels.Verify(repository, digest)
-	j.mu.Lock()
-	e.verdict, e.have, e.at, e.running = v, true, j.now(), false
-	close(e.done)
-	j.mu.Unlock()
 	j.logger.Debug("broker build judged against the release policy", "build", key,
 		"accepted", v.Status == evidence.ReleaseAccepted, "version", v.Release.Version, "reason", v.Reason)
+	return v
 }
 
-// await returns once a verdict is held for repository@digest — starting a check if none
-// is in flight, waiting for a slot if all are taken — or when ctx ends. It is what
-// enforcement waits on (enforce.go): observing never waits, but refusing a provider for
-// a check that merely has not finished yet would refuse every build the first time it
-// is seen.
+// verdict returns the verdict held for repository@digest, if any; with start, it sends a
+// build that has none, or is due, for one (judge.held).
+func (j *releaseJudge) verdict(repository, digest string, start bool) (evidence.ReleaseVerdict, bool) {
+	return j.held(repository+"@"+digest, start)
+}
+
+// await returns once a verdict is held for repository@digest, or when ctx ends
+// (judge.wait).
 func (j *releaseJudge) await(ctx context.Context, repository, digest string) {
-	key := repository + "@" + digest
-	for {
-		j.verdict(repository, digest, true)
-		j.mu.Lock()
-		e := j.m[key]
-		var done chan struct{}
-		switch {
-		case e != nil && e.have:
-			j.mu.Unlock()
-			return
-		case e != nil && e.running:
-			done = e.done
-		}
-		j.mu.Unlock()
-		if done == nil {
-			// No slot, or no room: ask again shortly.
-			t := time.NewTimer(releaseAwaitRetry)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-t.C:
-			}
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-done:
-		}
-	}
-}
-
-// releaseAwaitRetry is how often await asks again for a check it could not start.
-const releaseAwaitRetry = 50 * time.Millisecond
-
-// makeRoomLocked frees a slot for a new build at the bound, dropping verdicts other than
-// acceptances that are not being checked. It reports whether there is room.
-func (j *releaseJudge) makeRoomLocked() bool {
-	if len(j.m) < maxJudgedReleases {
-		return true
-	}
-	for k, e := range j.m {
-		if !e.running && (!e.have || e.verdict.Status != evidence.ReleaseAccepted) {
-			delete(j.m, k)
-		}
-	}
-	return len(j.m) < maxJudgedReleases
+	j.wait(ctx, repository+"@"+digest)
 }

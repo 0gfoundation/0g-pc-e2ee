@@ -7,52 +7,71 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
-	"github.com/0gfoundation/0g-pc-e2ee/client/evidence/compose"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
 
-// enRouter serves a real /v1/quote reply at address and returns a Router comparing it
-// against the shipped baseline on contract, with provider enforce on unless off.
-func enRouter(t *testing.T, address, contract, vector string, rels evidence.ReleaseVerifier,
+// enRouter serves a real /v1/quote reply at address and returns a Router judging it
+// against recs (no registry when nil), with provider enforce on unless an option turns it
+// off.
+func enRouter(t *testing.T, address, vector string, rels evidence.ReleaseVerifier, recs ProviderRecordChecker,
 	extra ...Option) *Router {
 	t.Helper()
-	r, _ := enRouterURL(t, address, contract, vector, rels, extra...)
+	r, _ := enRouterURL(t, address, vector, rels, recs, extra...)
 	return r
 }
 
 // enRouterURL is enRouter, also returning the provider's URL.
-func enRouterURL(t *testing.T, address, contract, vector string, rels evidence.ReleaseVerifier,
+func enRouterURL(t *testing.T, address, vector string, rels evidence.ReleaseVerifier, recs ProviderRecordChecker,
 	extra ...Option) (*Router, string) {
 	t.Helper()
-	b, err := compose.BuiltinComposeBaseline()
-	if err != nil {
-		t.Fatal(err)
+	opts := []Option{WithProviderEnforce(true)}
+	if recs != nil {
+		opts = append(opts, WithProviderRecords(recs, discardLogger()))
 	}
-	opts := append([]Option{WithComposeBaseline(b, contract), WithProviderEnforce(true)}, extra...)
-	r, srv := rtRouterAt(t, address, rtVector(t, vector, nil), rels, opts...)
+	r, srv := rtRouterAt(t, address, rtVector(t, vector, nil), rels, append(opts, extra...)...)
 	return r, srv.URL
 }
 
-// The gate on the live vectors: testnet's rehearsal CVM runs the deployment recorded for
-// it on v0.5.4, so it is sealed to; cn-20 is neither on a release nor on its recorded
-// deployment; a provider nobody recorded is refused though its build is a release —
-// no_baseline is not a pass; and cn-1, which never swapped (runtime not_checked), is
-// refused by the baseline alone.
+// admitted is a registry with a record in force for each of addresses.
+func admitted(addresses ...string) *fakeRecords {
+	m := map[string]registry.Verdict{}
+	for _, a := range addresses {
+		m[a] = prApproved
+	}
+	return newFakeRecords(m)
+}
+
+// The gate on the live vectors: testnet's rehearsal CVM runs v0.5.4 under a record in
+// force, so it is sealed to; cn-20 swapped in a build that is not a release, whatever its
+// record says; a provider with no record is refused though its build is a release —
+// no_baseline is not a pass — as is one whose record was revoked; cn-1, which never
+// swapped (runtime not_checked), passes on its record alone; and with no registry at all
+// nothing passes.
 func TestProviderEnforce_Gate(t *testing.T) {
+	const cn1 = "0x000000bb000000000000000000000000000000bb"
+	revoked := newFakeRecords(map[string]registry.Verdict{prTestnetProvider: prRevoked})
 	for _, tc := range []struct {
-		name, address, contract, vector string
-		refused                         []string // the checks named in the refusal
+		name, address, vector string
+		recs                  ProviderRecordChecker
+		refused               []string // the checks named in the refusal
 	}{
-		{"testnet on its record", blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", nil},
-		{"cn-20", blCN20Provider, blMainnetContract, "cn20-2026-10-16", []string{"runtime_release no_match",
-			"compose_baseline no_match"}},
-		{"testnet build, nobody's record", "0x000000aa000000000000000000000000000000aa", blTestnetContract,
-			"testnet-rehearsal-v0.5.4", []string{"compose_baseline no_baseline"}},
-		{"cn-1, never swapped", "0x000000bb000000000000000000000000000000bb", blMainnetContract, "cn1-2026-10-16",
-			[]string{"compose_baseline no_baseline"}},
+		{"testnet on its record", prTestnetProvider, "testnet-rehearsal-v0.5.4", admitted(prTestnetProvider), nil},
+		{"cn-20 admitted", prCN20Provider, "cn20-2026-10-16", admitted(prCN20Provider),
+			[]string{"runtime_release no_match"}},
+		{"cn-20 not admitted", prCN20Provider, "cn20-2026-10-16", admitted(), []string{"runtime_release no_match",
+			"provider_record no_baseline"}},
+		{"testnet build, no record", prTestnetProvider, "testnet-rehearsal-v0.5.4", admitted(),
+			[]string{"provider_record no_baseline"}},
+		{"testnet build, record revoked", prTestnetProvider, "testnet-rehearsal-v0.5.4", revoked,
+			[]string{"provider_record no_match"}},
+		{"cn-1, never swapped, admitted", cn1, "cn1-2026-10-16", admitted(cn1), nil},
+		{"cn-1, never swapped, no record", cn1, "cn1-2026-10-16", admitted(),
+			[]string{"provider_record no_baseline"}},
+		{"no registry", prTestnetProvider, "testnet-rehearsal-v0.5.4", nil, []string{"provider_record not_checked"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := enRouter(t, tc.address, tc.contract, tc.vector, fleetStub())
+			r := enRouter(t, tc.address, tc.vector, fleetStub(), tc.recs)
 			err := rtServe(r)
 			if len(tc.refused) == 0 {
 				if err != nil {
@@ -68,7 +87,7 @@ func TestProviderEnforce_Gate(t *testing.T) {
 					t.Errorf("refusal %q does not name %q", err, want)
 				}
 			}
-			for _, check := range []string{"runtime_release", "compose_baseline"} {
+			for _, check := range []string{"runtime_release", "provider_record"} {
 				named := false
 				for _, want := range tc.refused {
 					named = named || strings.HasPrefix(want, check)
@@ -87,7 +106,7 @@ func TestProviderEnforce_Gate(t *testing.T) {
 
 // Off by default: the same provider enforce refuses is sealed to.
 func TestProviderEnforce_OffSealsAnyway(t *testing.T) {
-	r := enRouter(t, blCN20Provider, blMainnetContract, "cn20-2026-10-16", fleetStub(), WithProviderEnforce(false))
+	r := enRouter(t, prCN20Provider, "cn20-2026-10-16", fleetStub(), admitted(), WithProviderEnforce(false))
 	if err := rtServe(r); err != nil {
 		t.Fatalf("refused with enforce off: %v", err)
 	}
@@ -99,7 +118,7 @@ func TestProviderEnforce_OffSealsAnyway(t *testing.T) {
 func TestProviderEnforce_WaitsForTheReleaseVerdict(t *testing.T) {
 	rels := fleetStub()
 	rels.gate = make(chan struct{})
-	r := enRouter(t, blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", rels)
+	r := enRouter(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", rels, admitted(prTestnetProvider))
 	go func() { time.Sleep(100 * time.Millisecond); close(rels.gate) }()
 	if err := rtServe(r); err != nil {
 		t.Fatalf("a new build that answered within the bound was refused: %v", err)
@@ -107,7 +126,7 @@ func TestProviderEnforce_WaitsForTheReleaseVerdict(t *testing.T) {
 
 	rels = fleetStub()
 	rels.gate = make(chan struct{})
-	r = enRouter(t, blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", rels,
+	r = enRouter(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", rels, admitted(prTestnetProvider),
 		func(r *Router) { r.providerEnforceWaitTO = 50 * time.Millisecond })
 	err := rtServe(r)
 	if err == nil || !strings.Contains(err.Error(), "unavailable") {
@@ -128,7 +147,7 @@ func TestProviderEnforce_WaitsForTheReleaseVerdict(t *testing.T) {
 
 // Without a release verifier nothing can pass, and nothing does.
 func TestProviderEnforce_NoReleaseVerifierRefusesEverything(t *testing.T) {
-	r := enRouter(t, blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", nil)
+	r := enRouter(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", nil, admitted(prTestnetProvider))
 	err := rtServe(r)
 	if err == nil || !strings.Contains(err.Error(), "runtime_release not_checked") {
 		t.Fatalf("got %v", err)
@@ -139,11 +158,11 @@ func TestProviderEnforce_NoReleaseVerifierRefusesEverything(t *testing.T) {
 // one the on-chain registry does not vouch for under that enforce.
 func TestProviderEnforce_WarmerReadiness(t *testing.T) {
 	for _, tc := range []struct {
-		name, address, contract, vector string
-		ready                           int
+		name, address, vector string
+		ready                 int
 	}{
-		{"passes", blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", 1},
-		{"refused", blCN20Provider, blMainnetContract, "cn20-2026-10-16", 0},
+		{"passes", prTestnetProvider, "testnet-rehearsal-v0.5.4", 1},
+		{"refused", prCN20Provider, "cn20-2026-10-16", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := attest.DecodeQuoteResponse(rtVector(t, tc.vector, nil))
@@ -158,7 +177,7 @@ func TestProviderEnforce_WarmerReadiness(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, url := enRouterURL(t, tc.address, tc.contract, tc.vector, fleetStub(),
+			r, url := enRouterURL(t, tc.address, tc.vector, fleetStub(), admitted(tc.address),
 				WithOnChainVerification(&stubRegistry{signer: rd.SignerAddr, ack: true}, true, discardLogger()))
 			r.WarmOnce(context.Background(), fakeResolver{url: url})
 			if got := r.WarmState(); got.Total != 1 || got.Ready != tc.ready {

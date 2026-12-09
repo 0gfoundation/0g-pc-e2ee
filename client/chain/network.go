@@ -35,8 +35,7 @@ const (
 )
 
 // networks is every named network. Testnet is testnet-V4 (see
-// DefaultInferenceServingAddress): the contract the testnet deployment in
-// client/evidence/compose/brokercompose.json is registered in.
+// DefaultInferenceServingAddress).
 var networks = map[string]Network{
 	NetworkMainnet: {Name: NetworkMainnet, RPCURL: DefaultChainRPCURL, ServingContract: DefaultInferenceServingAddress},
 	NetworkTestnet: {Name: NetworkTestnet, RPCURL: "https://evmrpc-testnet.0g.ai", ServingContract: "0xa79F4c8311FF93C06b8CfB403690cc987c93F91E"},

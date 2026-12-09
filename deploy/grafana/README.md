@@ -234,17 +234,18 @@ screen:
    failing every request.
 8. **Provider checks**: the two judgements of what a provider runs, per quote
    verification — `runtime_release` (the broker build the CVM's RTMR3 records say it
-   runs now, against the broker's signed release policy) and `compose_baseline` (the
-   manifest it booted, against the deployment recorded for it) — as `no_match` rates and
+   runs now, against the broker's signed release policy) and `provider_record` (the
+   compose it booted, against the 0G Private Computer registry) — as `no_match` rates and
    by verdict, and the candidates `ZG_GATEWAY_PROVIDER_ENFORCE` refused, by check. Both
    verdicts are counted once per verification and provider, not per request. With
    enforce off (as deployed) the refusals panel stays empty and this row is the survey
    enforce is decided on, in the role row 7 played for on-chain enforce: turn it on when
-   every provider being routed to reads `pass` in both by-verdict panels. Read `no_match` as the only finding; `no_baseline` (nobody recorded the
-   provider), `not_checked` (no runtime image record, or the check is off) and
-   `unavailable` (a check that did not run — on a new build, for the seconds its
-   provenance is fetched in the background) say nothing against a provider, and on
-   today's fleet `no_baseline` is most of what the baseline panel shows.
+   every provider being routed to reads `pass` in both by-verdict panels. Read `no_match` as the only finding; `no_baseline` (no registry
+   record for the provider's compose), `not_checked` (no runtime image record, or the
+   check is off) and `unavailable` (a check that did not run — on a new build or
+   compose, for the moment its provenance is fetched or the registry read in the
+   background) say nothing against a provider, and until providers' composes are
+   admitted `no_baseline` is all the provider-record panel shows.
 9. **Warmer & DCAP collateral**: warmer last-success age (with alert-colored
    thresholds), sweep/provider outcomes, collateral cache + fetch latency.
 10. **Process runtime**: goroutines, resident memory, CPU. These are the panels
@@ -339,8 +340,8 @@ highest-signal ones:
   red and hold back a blue/green cutover; it is the same condition as a grounding
   `mismatch`, seen from the sweep rather than from a request.
 - `sum(rate(zg_gateway_runtime_release_checks_total{verdict="no_match"}[15m])) > 0` and
-  the same on `zg_gateway_compose_baseline_checks_total` — a provider runs a broker build
-  that is not a release, or a manifest that is not the deployment recorded for it.
+  the same on `zg_gateway_provider_record_checks_total` — a provider runs a broker build
+  that is not a release, or a compose whose registry record is no longer in force.
   Notify, do not page: both are observed, so the gateway is still sealing to that
   provider, and on today's fleet they fire (cn-19, cn-20, cn-41 run builds the policy
   refuses). The provider and the reason are in the warn log line of the same name; the

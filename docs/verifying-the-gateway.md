@@ -446,23 +446,26 @@ curl -s https://<gateway-domain>/v1/providers/0x7B3f…9aC1/identity
 And as with the verdicts: the list being present is not approval. Nothing *the gateway
 served you* compared these images against an expected set, and hop 3 is not that set —
 its allowlist is populated, but it pins the provider's guest **OS image**, and would say
-nothing about container images even fully enforced. The per-service baseline that does
-compare them exists — `pcverify -provider` holds a provider's manifest against the
-deployment recorded for it, and says plainly when none is — and the record carries the
-gateway's own run of it: `verdicts.compose_baseline` is `pass` when the manifest is the
-deployment recorded for this provider (named in `baseline_deployment`), `no_match` when it
-is not, and `no_baseline` when none is recorded, which says nothing against the provider.
-The compose review's findings are not in the record: they are advice, and only pcverify
-prints them. Beside it is the runtime half: `verdicts.runtime_release`
-judges the broker build the provider's CVM runs now — the last `zg-image-update` in its
-RTMR3 event log, replayed to the verified quote — against the broker's signed release
-provenance, and `running_broker` / `running_release` name it. `not_checked` there (no
-runtime record) means the broker is the image `containers` lists, which only the baseline
-judges. A gateway run with `-provider-enforce` seals only to providers both verdicts pass
-(a runtime `not_checked` counts only beside a baseline `pass`); the deployed one does
-not, so a `no_match` in either did not stop it from sealing to that provider. Alongside them, `pcverify` reports what would still have to change in a manifest
-(unpinned images, `privileged`, host mounts) precisely because recording a deployment is
-not approving it.
+nothing about container images even fully enforced. What does admit them is the 0G
+Private Computer registry: a `PROVIDER_COMPOSE` record admits one compose hash for one
+provider after a human review, and `pcverify -provider` looks the provider's compose up
+there, saying plainly when there is no record. The record carries the gateway's own run
+of that lookup: `verdicts.provider_record` is `pass` when a record for this compose and
+provider is in force (`provider_record_id` is the record looked up), `no_match` when it
+exists and is not — revoked, compromised, retired, or still in its timelock — and
+`no_baseline` when there is none, which says nothing against the provider. The compose
+review's findings are not in the record: they are advice, and only pcverify prints them.
+Beside it is the runtime half: `verdicts.runtime_release` judges the broker build the
+provider's CVM runs now — the last `zg-image-update` in its RTMR3 event log, replayed to
+the verified quote — against the broker's signed release provenance, and
+`running_broker` / `running_release` name it. `not_checked` there (no runtime record)
+means the broker is the image `containers` lists, which only the registry record judges.
+A gateway run with `-provider-enforce` seals only to providers both verdicts pass (a
+runtime `not_checked` counts only beside a `provider_record` `pass`); the deployed one
+does not, so a `no_match` in either did not stop it from sealing to that provider.
+Alongside them, `pcverify` reports what would still have to change in a manifest
+(unpinned images, `privileged`, host mounts) precisely because admitting a compose is not
+endorsing every line of it.
 
 **Unlike the self-description above, this one does carry verdicts — and that is
 correct.** These are checks the gateway actually ran on a *third party* before it

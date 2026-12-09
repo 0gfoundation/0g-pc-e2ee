@@ -1012,7 +1012,8 @@ it can say:
 | `ZG_GATEWAY_ONCHAIN` | when off, `verdicts.onchain_signer` is `not_checked` rather than a comparison result. When on but the chain could not be read, it is `unavailable` — a chain-RPC problem is never reported as a finding against the provider. |
 | `ZG_GATEWAY_ONCHAIN_ENFORCE` | on (as deployed), a provider the registry does not vouch for is skipped — but **unlike the boot-chain check above it still gets a record**, carrying the `no_match` that rejected it, because a stale earlier `pass` standing for the rest of its TTL while the gateway refuses that provider is the worse failure. So `verdicts.onchain_signer: "no_match"` stays readable under enforce, and a survey of hop 5 does not have to be taken from a warn-mode gateway the way a measurement survey does. |
 | `ZG_GATEWAY_RUNTIME_RELEASES` | on by default with `ZG_GATEWAY_ATTEST`: `verdicts.runtime_release` judges the broker build the provider's CVM runs now (below). Needs egress to `ghcr.io` and `tuf-repo-cdn.sigstore.dev`; set `false` for a CVM without it, which then reports `not_checked`. On its own it changes nothing about which provider is sealed to. A commented-out line in the compose. |
-| `ZG_GATEWAY_PROVIDER_ENFORCE` | **off** (as deployed). On, `runtime_release` and `compose_baseline` become a gate together (below): a candidate is sealed to only when both pass, and is skipped otherwise — including `no_baseline` and `unavailable`, fail-closed like `ZG_GATEWAY_ONCHAIN_ENFORCE`. Requires `ZG_GATEWAY_ATTEST`, `ZG_GATEWAY_ONCHAIN_ENFORCE` (the record is keyed by the router-supplied address, which only on-chain enforce binds to the enclave) and `ZG_GATEWAY_RUNTIME_RELEASES`; the gateway refuses to start otherwise. A refused provider still has a record, with the verdicts that refused it. |
+| `ZG_GATEWAY_PROVIDER_REGISTRY` | `${DOMAIN}` (as deployed): which 0G Private Computer registry `verdicts.provider_record` reads (below) — an environment (`mainnet`, `staging`), or a domain pinned to one in `client/certcheck` (`router-api.0g.ai` → mainnet, `router-api-staging.0g.ai` → staging). Taken from the domain so the registry follows the certificate: a host cannot point a mainnet CVM at the staging registry without it serving the staging domain. A domain pinned to no environment leaves the check off, with a warning at startup; `provider_record` then reads `not_checked`. Reads the registry chain's public JSON-RPC (`evmrpc.0g.ai`, `evmrpc-testnet.0g.ai`) unless `ZG_GATEWAY_PROVIDER_REGISTRY_RPC_URL` names another. |
+| `ZG_GATEWAY_PROVIDER_ENFORCE` | **off** (as deployed). On, `runtime_release` and `provider_record` become a gate together (below): a candidate is sealed to only when both pass, and is skipped otherwise — including `no_baseline` and `unavailable`, fail-closed like `ZG_GATEWAY_ONCHAIN_ENFORCE`. Requires `ZG_GATEWAY_ATTEST`, `ZG_GATEWAY_ONCHAIN_ENFORCE` (the record is keyed by the router-supplied address, which only on-chain enforce binds to the enclave), `ZG_GATEWAY_RUNTIME_RELEASES` and a registry (`ZG_GATEWAY_PROVIDER_REGISTRY` resolving to an environment); the gateway refuses to start otherwise. A refused provider still has a record, with the verdicts that refused it. |
 
 **This endpoint does report verdicts, unlike the self-description above — and that is
 the intended difference.** There the gateway describes *itself*, so a verdict would be
@@ -1071,45 +1072,49 @@ not replay; `unavailable` is a check that did not run — no event log, records 
 does not know, or provenance not fetched yet (it is fetched in the background, so a
 provider's first record usually reads `unavailable` for a few seconds); `not_checked`
 means no runtime image record, so the broker is the image `containers` lists, which this
-check does not judge — `compose_baseline` below does. **A `no_match` here did not stop the
+check does not judge — `provider_record` below does. **A `no_match` here did not stop the
 gateway from sealing to that provider.** Each verification is counted in
 `zg_gateway_runtime_release_checks_total{verdict}`, and a `no_match` is logged at warn with
 the build and the reason. The same check runs in the sidecar
 (`ZG_SIDECAR_RUNTIME_RELEASES`), where it is only logged.
 
-**`verdicts.compose_baseline` holds the manifest against the deployment recorded for this
-provider, and it too is a gate only under provider enforce.** The manifest is the app-compose that
-`compose_hash` commits to, loaded as dstack's docker compose loads it, and compared
-service by service and section by section against the deployment
-`client/evidence/compose/brokercompose.json` records for this provider on this contract
-(named in `baseline_deployment`) — the comparison `pcverify -provider` makes, with the 0G
-broker image allowed to move only between accepted releases. `pass` it is that
-deployment; `no_match` it is not (on 2026-10-19 cn-20, the one recorded mainnet provider,
-ran broker v0.5.1, which the release policy refuses); `no_baseline` nobody recorded this
-provider, which says nothing against it; `unavailable` the comparison could not run or
-finish (no authenticated manifest, or a broker build whose provenance is still being
-fetched). The compose REVIEW's findings — Blocking, Justify — are deliberately not in the
-record: they are advice about a manifest, never a verdict, and `pcverify -provider` prints
-them. No setting: the baseline is embedded and needs no network, so it is on whenever
-`ZG_GATEWAY_ATTEST` is. Counted in `zg_gateway_compose_baseline_checks_total{verdict}`,
-with a `no_match` logged at warn.
+**`verdicts.provider_record` is whether the 0G Private Computer registry admits what the
+provider's CVM booted, and it too is a gate only under provider enforce.** The gateway
+looks up the `compose_hash` the verified quote binds as a `PROVIDER_COMPOSE` record for
+the provider's address (`provider_record_id` is the record id it looked up) in the
+registry `ZG_GATEWAY_PROVIDER_REGISTRY` names — the lookup `pcverify -provider` makes. A
+record is written when a provider's compose is merged into 0g-pc-trust after review
+(`registry/README.md` there). `pass` a record for this compose and address is in force;
+`no_match` it exists and is not — revoked, marked compromised, retired, or still in its
+timelock; `no_baseline` there is no record, or the environment has no registry deployed,
+which says nothing against the provider; `unavailable` the registry could not be read, or
+has not been yet (it is read in the background, so a provider's first record usually
+reads `unavailable` for a moment). A pass is read again every 5 minutes, so a revocation
+takes effect within that; anything else every minute, so a new record is picked up. A
+failed read keeps the last answer for up to an hour, so an RPC outage does not flip a
+provider's verdict back and forth. Nothing the provider wrote is parsed to decide it: the
+record is keyed by the hash alone. The compose REVIEW's findings — Blocking, Justify — are
+advice for the human reviewing a compose before it is admitted, never a verdict, and
+`pcverify -provider` prints them. Counted in
+`zg_gateway_provider_record_checks_total{verdict}`, with a `no_match` logged at warn.
 
 **`ZG_GATEWAY_PROVIDER_ENFORCE` makes the two a gate, together and only together**: the
 runtime check says nothing about a provider that never swapped (`not_checked`), and only
-the baseline judges what it booted, so a `not_checked` there passes only beside a baseline
-`pass`. Everything else refuses the candidate — `no_match`, and equally `no_baseline` and
-`unavailable`. A build seen for the first time is waited for (up to 15s per request,
-while its provenance is fetched) rather than refused for being new; accepted releases
+the registry record judges what it booted, so a `not_checked` there passes only beside a
+`provider_record` `pass`. Everything else refuses the candidate — `no_match`, and equally
+`no_baseline` and `unavailable`. A build or compose seen for the first time is waited for
+(up to 15s per request, while its provenance is fetched or the registry read) rather than
+refused for being new; accepted releases
 are judged once for the life of the process, so the wait is paid once per build, and the
 warmer pays it before any request does. Refusals are counted in
 `zg_gateway_provider_enforce_refusals_total{check}` and logged at warn; under enforce a
 provider that would be refused is not counted ready by the warmer either, so it holds
 back a blue/green cutover as an on-chain refusal does. **It stays off on this
-deployment**: on 2026-10-19 no mainnet provider passes — cn-19, cn-20 and cn-41 run
-builds the policy refuses, and only cn-20 is recorded — so enforcing would refuse the
-whole fleet. Turn it on once `zg_gateway_runtime_release_checks_total` and
-`zg_gateway_compose_baseline_checks_total` show `pass` for every provider being routed
-to, read off a gateway with it off, the way on-chain enforce was decided.
+deployment**: no provider's compose is admitted in either registry yet, and the mainnet
+registry is not deployed, so enforcing would refuse the whole fleet. Turn it on once
+`zg_gateway_runtime_release_checks_total` and `zg_gateway_provider_record_checks_total`
+show `pass` for every provider being routed to, read off a gateway with it off, the way
+on-chain enforce was decided.
 
 Smoke-test after deploying — `scripts/smoke-gateway.sh` runs this check, along with
 health, auth, sealed and streamed chat, passthrough and session stickiness, in one go

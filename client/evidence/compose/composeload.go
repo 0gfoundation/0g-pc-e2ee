@@ -4,9 +4,9 @@ package compose
 // this package looks at a service.
 //
 // WHY THE LOADER AND NOT A READER OF OUR OWN. Everything downstream — the review's
-// findings and the canonical block a baseline is matched against — describes what the
-// YAML says. If that reading differs from docker compose's, the review describes a
-// deployment that does not run, and a baseline match vouches for text nobody executes.
+// findings and each service's canonical block — describes what the YAML says. If that
+// reading differs from docker compose's, the review describes a deployment that does not
+// run, and a reviewer admits text nobody executes.
 // This package used to reproduce the loader's YAML semantics itself (multi-document
 // merging, compose's !reset / !override tags, anchors and merge keys) and held the
 // result to compose-go with recorded cases. Two exploitable differences were found that
@@ -17,9 +17,7 @@ package compose
 // (see client/evidence/osimages.json), whose vendored modules pin
 // github.com/compose-spec/compose-go/v2 v2.0.2 over gopkg.in/yaml.v3 v3.0.1. client/go.mod
 // pins exactly those. Moving to a dstack with a newer docker compose means re-checking
-// that recipe and moving the pin with it (TestLoaderLinksDockerComposesVersions). The
-// gateway and the sidecar link this loader too (route/composebaseline.go), so the pin is
-// what they read manifests with as well.
+// that recipe and moving the pin with it (TestLoaderLinksDockerComposesVersions).
 //
 // WHAT IS LOADED, AND WHAT IS NOT. docker compose's per-document loop, run step for
 // step with compose-go's own functions (loadModel lists them): every YAML document decoded
@@ -56,9 +54,9 @@ package compose
 // whether a key is present, and a scalar's type (`privileged: "true"` is a string). Key
 // order is not kept: compose-go's model is a map, so every canonical form is key-sorted.
 //
-// BOTH SIDES OF A BASELINE COMPARISON load through here: the observed manifest, and every
-// block a baseline records (loadServiceBlock, loadTopLevelBlock). One loader for both
-// sides is what lets a recorded block be compared with a manifest at all.
+// BOTH SIDES OF A BLOCK COMPARISON load through here: the observed manifest, and a block
+// a reviewer writes down (loadServiceBlock). One loader for both sides is what lets a
+// written block be compared with a manifest at all.
 
 import (
 	"bytes"
@@ -633,21 +631,6 @@ func loadServiceBlock(name string, body []byte) (*yaml.Node, error) {
 	}
 	services, _ := model["services"].(map[string]any)
 	return toNode(services[name], what)
-}
-
-// loadTopLevelBlock loads one recorded top-level section the same way: as the only
-// section of a compose file with no services, then read back out.
-func loadTopLevelBlock(key string, value []byte) (*yaml.Node, error) {
-	what := "the recorded top-level " + key + " section"
-	parsed, err := parseOneDocument(value, what)
-	if err != nil {
-		return nil, err
-	}
-	model, err := loadModel(wrap(map[string]*yaml.Node{key: parsed}), what)
-	if err != nil {
-		return nil, err
-	}
-	return toNode(model[key], what)
 }
 
 // parseOneDocument parses recorded text that must be exactly one YAML document. A second

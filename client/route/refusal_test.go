@@ -44,7 +44,7 @@ func TestRefusal_MarksVerdictsOnly(t *testing.T) {
 		}
 	})
 	t.Run("the provider checks refusing is refused", func(t *testing.T) {
-		err := rtServe(enRouter(t, blTestnetProvider, blTestnetContract, "testnet-rehearsal-v0.5.4", nil))
+		err := rtServe(enRouter(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", nil, admitted(prTestnetProvider)))
 		if !errors.Is(err, core.ErrProviderRefused) {
 			t.Fatalf("err = %v, want a refusal", err)
 		}
