@@ -552,14 +552,20 @@ func registryDecides(cfg ArchiveConfig, kind uint8, digest [32]byte, r *RecordRe
 }
 
 func registryStep(what string, v registry.Verdict) StepResult {
-	src := fmt.Sprintf("%s registry %s on chain %d", v.Env, v.Deployment.Address, v.ChainID)
+	// Check gives up before choosing a deployment when the RPC node cannot be reached or
+	// is on the wrong chain, the finalized block cannot be read, or the leaf has no SCT:
+	// Deployment is nil then, and the step is incomplete, never a crash (§8).
+	src := fmt.Sprintf("%s registry on chain %d", v.Env, v.ChainID)
+	if v.Deployment != nil {
+		src = fmt.Sprintf("%s registry %s on chain %d", v.Env, v.Deployment.Address, v.ChainID)
+	}
 	switch v.Outcome {
 	case registry.Approved:
 		return pass("%s approved: %s (%s)", what, v.Detail, src)
 	case registry.Rejected:
 		return failf("%s not approved: %s (%s)", what, v.Detail, src)
 	default:
-		return incompletef("%s: the registry could not be read: %s", what, v.Detail)
+		return incompletef("%s: the registry could not be read: %s (%s)", what, v.Detail, src)
 	}
 }
 
