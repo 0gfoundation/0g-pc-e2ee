@@ -205,9 +205,13 @@ type ProviderIdentity struct {
 	// look-alike enclave running the same audited image. VerdictNotChecked when the
 	// deployment did not configure on-chain grounding.
 	OnChainSigner Verdict
-	// Measurement is the boot-chain check against the audited allowlist (hop 3):
-	// VerdictPass in the allowlist, VerdictNoMatch not in it, VerdictNoBaseline when
-	// the allowlist holds no entry (client/evidence/brokerimages.json).
+	// Measurement is the boot-chain check (hop 3). Where the registry decides
+	// (WithProviderOSDecides: an environment with a registry deployed) it is the
+	// PROVIDER_OS_IMAGE record's answer — VerdictPass in force, VerdictNoMatch not in force
+	// or absent, VerdictUnavailable when the registry could not be read (provideros.go).
+	// Elsewhere it is the audited allowlist's: VerdictPass in the allowlist,
+	// VerdictNoMatch not in it, VerdictNoBaseline when the allowlist holds no entry
+	// (client/evidence/brokerimages.json).
 	//
 	// Which of those a reader can actually see depends on the mode, and the difference
 	// matters to anyone using this endpoint to survey a fleet: under -attest-enforce an
@@ -233,6 +237,10 @@ type ProviderIdentity struct {
 	// behind that file's entry — where the values came from and whether they were
 	// recomputed from a published release (see brokerimages.json's header) — which is
 	// exactly the trust a reader already extends to hop 3 by using this gateway.
+	//
+	// Where the registry decides, the name is still the allowlist entry's, kept only
+	// beside the registry's VerdictPass: empty for an image the registry approves and the
+	// allowlist does not carry.
 	//
 	// Empty is not ambiguous here, unlike the gateway's own os_image (where null
 	// conflated "matched nothing" with "checked nothing"): Measurement says which case

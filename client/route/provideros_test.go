@@ -3,13 +3,16 @@ package route
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
 
 // fakeOSRecords is a registry answering one verdict for every OS image, and keeping the
@@ -149,5 +152,124 @@ func TestProviderOSRecord_DisagreementLoggedOnceNeverRefuses(t *testing.T) {
 		if got := recs.calls.Load(); got != 1 {
 			t.Fatalf("%s: the registry was read %d times, want once", answer.Detail, got)
 		}
+	}
+}
+
+// unlistedVerifier verifies reply's quote with an allowlist that does NOT list its boot
+// chain, in warn mode: how the gateway builds the verifier where the registry decides
+// hop 3, so the list can be told apart from the decision.
+func unlistedVerifier(t *testing.T, reply []byte) Option {
+	t.Helper()
+	raw, err := attest.DecodeQuoteResponse(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qb, err := attest.ParseTDXQuoteBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := attest.BootChain{MRTD: [48]byte{1}}
+	v := attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{other}},
+		attest.WithQuoteParser(qvParser(qb.Measurement, qb.ReportData)), attest.WithMeasurementMode(attest.ModeWarn))
+	return WithQuoteVerification(v, discardLogger())
+}
+
+// Where the registry decides, its answer is hop 3's verdict, whatever the allowlist says:
+// under enforce a provider is served only on an image the registry approves, and refused —
+// as this gateway's own refusal, never a reason to send in the clear — on anything else,
+// a registry that cannot be read included. Without enforce it is served and reported.
+func TestProviderOSDecides(t *testing.T) {
+	reply := rtVector(t, "testnet-rehearsal-v0.5.4", nil)
+	for _, tc := range []struct {
+		name    string
+		answer  registry.Verdict
+		enforce bool
+		listed  bool
+		served  bool
+		want    Verdict
+	}{
+		{"approved, not in the allowlist", prApproved, true, false, true, VerdictPass},
+		{"approved, in the allowlist", prApproved, true, true, true, VerdictPass},
+		{"revoked", prRevoked, true, false, false, ""},
+		{"no record, though the allowlist lists it", prAbsent, true, true, false, ""},
+		{"unreadable", prUnreadable, true, false, false, ""},
+		{"revoked, warn", prRevoked, false, false, true, VerdictNoMatch},
+		{"no record, warn", prAbsent, false, true, true, VerdictNoMatch},
+		{"unreadable, warn", prUnreadable, false, false, true, VerdictUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []Option{WithProviderOSRecords(&fakeOSRecords{answer: tc.answer}, discardLogger()),
+				WithProviderOSDecides(tc.enforce)}
+			if !tc.listed {
+				opts = append(opts, unlistedVerifier(t, reply))
+			}
+			r, _ := rtRouterAt(t, prTestnetProvider, reply, fleetStub(), opts...)
+			err := rtServe(r)
+			if !tc.served {
+				if err == nil {
+					t.Fatal("served a provider the registry does not approve, under enforce")
+				}
+				if !errors.Is(err, core.ErrProviderRefused) {
+					t.Fatalf("refused, but not as this gateway's own refusal: %v", err)
+				}
+				if _, ok := r.ProviderIdentity(prTestnetProvider); ok {
+					t.Fatal("a provider refused at quote verification has a record")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("not served: %v", err)
+			}
+			id, ok := r.ProviderIdentity(prTestnetProvider)
+			if !ok {
+				t.Fatal("no record")
+			}
+			if id.Measurement != tc.want {
+				t.Fatalf("measurement = %q, want %q", id.Measurement, tc.want)
+			}
+			wantList := VerdictNoMatch
+			if tc.listed {
+				wantList = VerdictPass
+			}
+			if id.record.os.list != wantList {
+				t.Fatalf("the allowlist's own verdict kept beside it = %q, want %q", id.record.os.list, wantList)
+			}
+			if tc.want != VerdictPass && id.OSImage != "" {
+				t.Fatalf("names image %q beside a %q", id.OSImage, tc.want)
+			}
+		})
+	}
+}
+
+// An image seen for the first time is waited for, not refused for being new; one the
+// registry does not answer for within the bound is refused, and the read carries on so
+// the next request finds the answer.
+func TestProviderOSDecides_WaitsForAFirstRead(t *testing.T) {
+	reply := rtVector(t, "testnet-rehearsal-v0.5.4", nil)
+
+	recs := &fakeOSRecords{answer: prApproved, gate: make(chan struct{})}
+	r, _ := rtRouterAt(t, prTestnetProvider, reply, fleetStub(), unlistedVerifier(t, reply),
+		WithProviderOSRecords(recs, discardLogger()), WithProviderOSDecides(true))
+	go func() { time.Sleep(100 * time.Millisecond); close(recs.gate) }()
+	if err := rtServe(r); err != nil {
+		t.Fatalf("a first read that answers within the bound refused the provider: %v", err)
+	}
+
+	recs = &fakeOSRecords{answer: prApproved, gate: make(chan struct{})}
+	r, _ = rtRouterAt(t, prTestnetProvider, reply, fleetStub(), unlistedVerifier(t, reply),
+		WithProviderOSRecords(recs, discardLogger()), WithProviderOSDecides(true),
+		func(r *Router) { r.providerEnforceWaitTO = 50 * time.Millisecond })
+	if err := rtServe(r); !errors.Is(err, core.ErrProviderRefused) {
+		t.Fatalf("no answer within the bound: got %v, want a refusal", err)
+	}
+	close(recs.gate)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := rtServe(r); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("still refused after the registry answered: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

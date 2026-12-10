@@ -11,9 +11,12 @@ see there are no gaps — and where the gaps still are.
 > actually carried in the deployed gateway. Four are worth a note, and the notes are not
 > the same kind:
 >
-> - **hop 3** (the *code root*) — the allowlist is populated
->   (`client/evidence/brokerimages.json`, one entry per audited OS image) and enforce is
->   **on**: an unlisted image is refused, not warned about. Its OS half is closed. The
+> - **hop 3** (the *code root*) — enforce is **on**: an unapproved OS image is refused,
+>   not warned about. What approves one is the 0G Private Computer registry's
+>   `PROVIDER_OS_IMAGE` record where the environment has a registry deployed (staging),
+>   and the populated allowlist built into the gateway
+>   (`client/evidence/brokerimages.json`, one entry per audited OS image) where it has
+>   none (mainnet, until its registry is deployed). Its OS half is closed. The
 >   container half below it is adjudicated by the 0G Private Computer registry — a
 >   `PROVIDER_COMPOSE` record admits one compose hash for one provider after a human
 >   review — in `pcverify -provider` and in the gateway's sealing path, together with the
@@ -234,7 +237,7 @@ both: the mechanism, and the switch turned on.
 | Link | Status | Where |
 |------|--------|-------|
 | Hop 2 — TDX quote signature-chain verification | **Implemented.** A real go-tdx-guest DCAP verifier (quote chain → Intel root + QE identity + TCB status) fills the `WithQuoteParser` seam, wired into the sidecar, gateway, and route resolver. The seam stays in `protocol/attest` by design (keeps `protocol` lean/portable); the heavy verifier lives in the client. | `client/dcap/tdxverify.go`, `client/cmd/{sidecar,gateway}/main.go`, #29 / #31 |
-| Hop 3 — boot-chain allowlist | **Implemented, allowlist populated, enforced.** `Verifier.Verify` compares the quote's `BootChain` (MRTD + RTMR1 + RTMR2) against `BootChainPolicy` in enforce/warn modes (`-attest-enforce`). The expected values are **published as an embedded file in this repository** — `client/evidence/brokerimages.json`, one entry per audited OS image, beside the gateway's own `osimages.json` — which answers what used to be the open half of this hop. Each entry records the release it was computed from with `dstack-mr` and confirmed against a live quote; an entry that cannot say that is refused in review. `-attest-enforce` is **on** in deployment, so an unlisted image is refused before anything is sealed to it; the allowlist ships with the gateway build, which makes a provider's guest-OS upgrade something to sequence against a gateway release. | `attest/verify.go`, `attest/measurement.go`, `client/evidence/brokerimage.go`, #31 |
+| Hop 3 — boot-chain allowlist | **Implemented, enforced; the registry decides where deployed.** Where the environment has a 0G Private Computer registry deployed (staging), a `PROVIDER_OS_IMAGE` record in force approves an image, and the list below is compared in warn mode and reported only (`client/route/provideros.go`). Elsewhere (mainnet): `Verifier.Verify` compares the quote's `BootChain` (MRTD + RTMR1 + RTMR2) against `BootChainPolicy` in enforce/warn modes (`-attest-enforce`). The expected values are **published as an embedded file in this repository** — `client/evidence/brokerimages.json`, one entry per audited OS image, beside the gateway's own `osimages.json` — which answers what used to be the open half of this hop. Each entry records the release it was computed from with `dstack-mr` and confirmed against a live quote; an entry that cannot say that is refused in review. `-attest-enforce` is **on** in deployment, so an unlisted image is refused before anything is sealed to it; the allowlist ships with the gateway build, which makes a provider's guest-OS upgrade something to sequence against a gateway release. | `attest/verify.go`, `attest/measurement.go`, `client/evidence/brokerimage.go`, #31 |
 | Hop 4 — `report_data` → `enc_pub`/`signer_addr` | **Implemented.** `ParseReportData` (SPEC §4.2 layout). | `attest/reportdata.go` |
 | Hop 5 — `signer_addr == on-chain teeSignerAddress` | **Implemented (warn/enforce), enforced in deployment.** `-onchain-enforce` is **on**, spelled out as a literal in the deployed compose so `app_id` commits to the verdict mode. The route resolver cross-checks the DCAP-quote-bound signer against the provider's *acknowledged* `teeSignerAddress` read from the on-chain InferenceServing registry (`getService`), keyed on the provider's on-chain account — a mapping the untrusted router cannot forge. This is what catches a *genuine* enclave running audited code but operated by an unregistered party ([Why the on-chain root exists](#why-the-on-chain-root-exists)). Enforce skips a missing/unacknowledged/mismatched candidate; warn observes only. A failed *lookup* is fail-closed too, with no opt-out — so enforce means the chain was actually read — but is counted as its own class rather than as a provider accusation; and a negative is never returned on stale or cached evidence without a live re-read ([What hop 5 concludes, and what it does not](#what-hop-5-concludes-and-what-it-does-not)). Reads the chain over a client-trusted RPC (`-onchain`, `-chain-rpc-url`), not the router. | `client/chain/registry.go`, `client/route` `WithOnChainVerification`, #18 |
 | Hops 6–9 — HPKE seal/open, AAD binding | **Implemented.** | `crypto/`, `wire/` |
@@ -300,6 +303,16 @@ smaller step and the same trust argument. The deployment decision that used to w
 the fleet is taken: enforce is on, so an unlisted image is refused, and keeping the
 fleet on listed images is now a standing operational requirement rather than a
 precondition for flipping a switch.
+
+The "on-chain" option is now taken where it can be. Where the environment has a 0G
+Private Computer registry deployed, a provider's OS image is approved by a
+`PROVIDER_OS_IMAGE` record (kind 3; its digest is SHA-256 of the same three registers),
+and that record — not the embedded list — decides hop 3, in the gateway
+(`client/route/provideros.go`) and in `pcverify -provider -registry <environment>`. The
+record gives the decision what the embedded list lacked: it is public, it has a history,
+and it can be retired, revoked or marked compromised without a gateway release. Staging
+runs that way; mainnet keeps the embedded list until its registry is deployed, after
+which the list can be deleted.
 
 > **Why the allowlist stayed empty, and what changed.** It used to compare the full
 > `Measurement` — all five registers, including **RTMR3**. In dstack, RTMR3 is where

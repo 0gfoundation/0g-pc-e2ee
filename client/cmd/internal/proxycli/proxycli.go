@@ -254,7 +254,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 		attestOn: fs.Bool("attest", envBool(env("ATTEST"), false),
 			fmt.Sprintf("DCAP-verify each provider's TDX quote and seal only to the verified enc key (instead of trusting the router-supplied pubkey endpoint) (env %s)", env("ATTEST"))),
 		attestEnforce: fs.Bool("attest-enforce", envBool(env("ATTEST_ENFORCE"), false),
-			fmt.Sprintf("with -attest, reject a provider whose measurement is not in the allowlist instead of only warning; the allowlist is built into this binary (client/evidence/brokerimages.json) and the startup log names its entries, so turn this on only once every provider being routed to is on a listed image (env %s)", env("ATTEST_ENFORCE"))),
+			fmt.Sprintf("with -attest, reject a provider whose OS image is not approved instead of only warning. What approves it is the 0G Private Computer registry where -provider-registry names an environment with one deployed (its PROVIDER_OS_IMAGE records), and otherwise the allowlist built into this binary (client/evidence/brokerimages.json); the startup log says which, and names the allowlist's entries. Turn this on only once every provider being routed to is on an approved image (env %s)", env("ATTEST_ENFORCE"))),
 		onchainOn: fs.Bool("onchain", envBool(env("ONCHAIN"), false),
 			fmt.Sprintf("cross-check each provider's quote-bound TEE signer against its acknowledged on-chain teeSignerAddress in the InferenceServing registry (SPEC §4.4 step 3); requires -attest (env %s)", env("ONCHAIN"))),
 		onchainEnforce: fs.Bool("onchain-enforce", envBool(env("ONCHAIN_ENFORCE"), false),
@@ -546,18 +546,31 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// stays correct as rows are added.
 	var routeOpts []route.Option
 	if *f.attestOn {
+		// Hop 3 — which OS images a provider may boot — is decided by the registry where
+		// the environment has one deployed, and by the allowlist built into this binary
+		// where it has not (mainnet, until its registry is deployed). Where the registry
+		// decides, the verifier compares the allowlist in warn mode, so the list is still
+		// reported beside the registry and never refuses anyone; -attest-enforce then
+		// refuses what the registry does not approve.
+		var records *registry.Providers
+		if regEnv != "" {
+			records = providerRecords(label, regEnv, *f.providerRegRPC, *f.providerEnforce, logger)
+		}
+		osDecides := records != nil && records.Deployed()
 		routeOpts = append(routeOpts, route.WithQuoteVerification(
-			newVerifier(label, *f.attestEnforce, *f.pccsURL, defaultCollateralTTL, logger), logger))
+			newVerifier(label, *f.attestEnforce && !osDecides, *f.pccsURL, defaultCollateralTTL, logger), logger))
 		if *f.runtimeReleases {
 			routeOpts = append(routeOpts, route.WithReleaseVerifier(newReleaseVerifier(label, *f.providerEnforce, logger),
 				logger))
 		}
-		if regEnv != "" {
-			p := providerRecords(label, regEnv, *f.providerRegRPC, *f.providerEnforce, logger)
-			// The same registry judges the provider's OS image too, observed only: the
-			// built-in allowlist (newVerifier) still decides hop 3.
-			routeOpts = append(routeOpts, route.WithProviderRecords(p, logger), route.WithProviderOSRecords(p, logger))
+		if records != nil {
+			routeOpts = append(routeOpts, route.WithProviderRecords(records, logger), route.WithProviderOSRecords(records, logger))
 		}
+		if osDecides {
+			routeOpts = append(routeOpts, route.WithProviderOSDecides(*f.attestEnforce))
+		}
+		logger.Info("provider OS image check", "label", label, "decided_by", osDecisionSource(osDecides),
+			"environment", regEnv, "enforce", *f.attestEnforce)
 		if *f.providerEnforce {
 			routeOpts = append(routeOpts, route.WithProviderEnforce(true))
 			logger.Info("provider enforce enabled: a provider is sealed to only when its compose has a registry "+
@@ -759,6 +772,14 @@ func (b *Built) StartWarmer(logger *slog.Logger) (stop func()) {
 			logger.Warn("quote-cache warmer still draining at shutdown; exiting anyway")
 		}
 	}
+}
+
+// osDecisionSource names what decides hop 3, for the startup log.
+func osDecisionSource(registryDecides bool) string {
+	if registryDecides {
+		return "registry (PROVIDER_OS_IMAGE records)"
+	}
+	return "built-in allowlist (client/evidence/brokerimages.json)"
 }
 
 // warmerStopGrace bounds how long StartWarmer's stop waits for the warmer loop

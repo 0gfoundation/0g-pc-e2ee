@@ -138,12 +138,13 @@ the name of the client program it was sent from (`clientip`, deploy/phala/README
 ## What it verifies
 
 - **Attestation** — the provider quote is genuine TEE hardware (DCAP-verified;
-  enforced). Whether it runs an *audited* image is checked against
-  `attest.BootChainPolicy` — one entry per OS image, from the embedded
-  `client/evidence/brokerimages.json`. Off by default in the library (`-attest-enforce`),
-  and **on** in the deployed gateway, where a provider on an unlisted image is refused
-  rather than warned about; `pcverify -provider` prints the observed boot chain in the
-  shape an entry wants. See
+  enforced). Whether it runs an *approved* image is decided by the 0G Private Computer
+  registry's `PROVIDER_OS_IMAGE` records where `-provider-registry` names an environment
+  with a registry deployed (staging), and otherwise against `attest.BootChainPolicy` —
+  one entry per OS image, from the embedded `client/evidence/brokerimages.json`. Off by
+  default in the library (`-attest-enforce`), and **on** in the deployed gateway, where a
+  provider on an unapproved image is refused rather than warned about; `pcverify
+  -provider` prints the observed boot chain in the shape an entry wants. See
   [`trust-chain.md`](../docs/design/trust-chain.md) hop 3.
 - **Response authenticity** — each response carries a §8 TEE signature, checked
   fail-closed against the **quote-bound** signer. Opt-in in the library

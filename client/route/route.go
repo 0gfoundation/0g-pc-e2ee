@@ -267,8 +267,12 @@ type Router struct {
 	// verification: the cache re-check and the throttle stamp.
 	refreshSF singleflight.Group
 	// osRecords judges each verified provider's OS image against its PROVIDER_OS_IMAGE
-	// record (provideros.go), beside the built-in allowlist; nil when off. Observed only.
+	// record (provideros.go), beside the built-in allowlist; nil when off. Observed only,
+	// unless osDecides gives it hop 3.
 	osRecords *judge[[32]byte, registry.Verdict]
+	// osDecides makes osRecords, not the built-in allowlist, decide hop 3, and osEnforce
+	// refuses a provider it does not approve (WithProviderOSDecides).
+	osDecides, osEnforce bool
 	// releases, when non-nil, judges the broker build each verified provider's CVM runs
 	// now (runtimerelease.go). Observed, unless providerEnforce makes it a gate.
 	releases *releaseJudge
@@ -1269,7 +1273,9 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 	if err != nil {
 		return quoteResult{}, upstream(0, refusal(fmt.Errorf("provider quote: %w", err)))
 	}
-	if !verified.MeasurementTrusted {
+	// Where the registry decides hop 3 the verifier compares the allowlist in warn mode, so
+	// the line below would report the list's opinion as the decision; decideOS logs instead.
+	if !verified.MeasurementTrusted && !r.osDecides {
 		metrics.MeasurementUntrusted()
 		// All three registers the allowlist compares, not MRTD alone: an operator
 		// reading this line is looking at the only place the observed boot chain
@@ -1293,9 +1299,14 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 		// image to name — see attest.Verified.MeasurementImage.
 		osImage: verified.MeasurementImage,
 	}
-	facts.record = recordFacts{hash: composeHash, have: haveHash, observed: newObservation(),
-		os: osFacts{digest: evidence.OSImageDigest(attest.BootChainOf(verified.Measurement)), have: true,
-			list: facts.measurement, image: facts.osImage}}
+	osf := osFacts{digest: evidence.OSImageDigest(attest.BootChainOf(verified.Measurement)), have: true,
+		list: facts.measurement, image: facts.osImage}
+	if r.osDecides {
+		if facts.measurement, facts.osImage, err = r.decideOS(ctx, quoteURL, osf); err != nil {
+			return quoteResult{}, err
+		}
+	}
+	facts.record = recordFacts{hash: composeHash, have: haveHash, observed: newObservation(), os: osf}
 	if haveHash {
 		facts.composeHash = hex.EncodeToString(composeHash[:])
 		facts.containers = r.containersOf(appCompose, composeHash, quoteURL)

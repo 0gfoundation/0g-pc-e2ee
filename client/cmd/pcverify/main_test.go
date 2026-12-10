@@ -408,6 +408,59 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 		}
 	})
 
+	// Where the registry decides hop 3, the OS image's record IS the boot chain verdict,
+	// whatever the allowlist says, which is printed beside it and decides nothing. An image
+	// with no record, or one not in force, fails; a registry that cannot answer is a check
+	// that did not run.
+	t.Run("where the registry decides, its record is the boot chain verdict", func(t *testing.T) {
+		listed := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true,
+			MeasurementImage: "dstack-x"}}.withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
+		unlisted := listed
+		unlisted.v.MeasurementTrusted, unlisted.v.MeasurementImage = false, ""
+		id := registry.RecordID(registry.KindProviderOSImage, registry.PlatformDstack,
+			evidence.OSImageDigest(attest.BootChainOf(listed.v.Measurement)), nil)
+		for _, tc := range []struct {
+			name  string
+			quote stubQuote
+			os    registry.Verdict
+			code  int
+			says  []string
+		}{
+			{"in force, not listed", unlisted, admitted.v, 0, []string{
+				"✓ boot chain       approved: its PROVIDER_OS_IMAGE record is in force in test",
+				"allowlist        not listed (the registry decides)"}},
+			{"in force, listed", listed, admitted.v, 0, []string{
+				"✓ boot chain       approved: its PROVIDER_OS_IMAGE record is in force in test",
+				"allowlist        dstack-x (the built-in allowlist lists it; the registry decides)"}},
+			{"no record, though listed", listed, noRecord.v, 1, []string{
+				"✗ boot chain       test's registry has no PROVIDER_OS_IMAGE record for this image",
+				"mrtd"}},
+			{"revoked", listed, revoked.v, 1, []string{
+				"✗ boot chain       its PROVIDER_OS_IMAGE record in test is not in force: record 0xab was revoked at block 7"}},
+			{"unreadable", listed, unreadable.v, 3, []string{
+				"- boot chain       not decided: the test registry could not answer: eth_call: connection refused"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var out bytes.Buffer
+				code := report(context.Background(), &out, stubService{info: acked}, tc.quote, prov, contract, "", "",
+					providerOpts{records: stubRecords{v: admitted.v, os: &tc.os}, registry: "test", osDecides: true})
+				if code != tc.code {
+					t.Fatalf("code = %d, want %d\n%s", code, tc.code, out.String())
+				}
+				for _, want := range append(tc.says, fmt.Sprintf("os record id     0x%x", id)) {
+					if !strings.Contains(out.String(), want) {
+						t.Fatalf("output missing %q:\n%s", want, out.String())
+					}
+				}
+				for _, not := range []string{"registry os", "audited allowlist", "matches no audited image"} {
+					if strings.Contains(out.String(), not) {
+						t.Fatalf("prints the allowlist's decision (%q) where the registry decides:\n%s", not, out.String())
+					}
+				}
+			})
+		}
+	})
+
 	// The lookup is the compose hash the quote binds, under this provider's address, and
 	// the report names the record it looked up whatever the answer.
 	t.Run("the record looked up", func(t *testing.T) {
