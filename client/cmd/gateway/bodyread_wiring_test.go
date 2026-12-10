@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,15 +15,37 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
 )
 
+// traceTail is how many trace lines a failure prints: enough for several rounds of
+// probe and trickle, few enough to read.
+const traceTail = 60
+
 // The bound's own mechanics are tested in openaiproxy (bodyread_test.go). This is
 // the wiring, through the real handler chain: that the deadline reaches the
 // connection past every writer wrapper in front of it, and that it frees the slot
 // a trickled body was holding. Either regression would leave the openaiproxy tests
 // green.
 func TestGatewayBodyRead_FreesTheSlotATrickledBodyHolds(t *testing.T) {
+	// trace records what happened, for the failure message: this test has failed on
+	// CI with "never held the slot" after an earlier fix, and has not reproduced
+	// locally, so a failure has to say which of probe, trickle and router went wrong.
+	start := time.Now()
+	var traceMu sync.Mutex
+	var trace []string
+	note := func(format string, args ...any) {
+		traceMu.Lock()
+		defer traceMu.Unlock()
+		trace = append(trace, fmt.Sprintf("%6dms ", time.Since(start).Milliseconds())+fmt.Sprintf(format, args...))
+	}
 	routerMux := http.NewServeMux()
 	routerMux.HandleFunc("POST /v1/routing/preview", func(w http.ResponseWriter, r *http.Request) {
+		note("router: preview")
 		http.Error(w, "no provider", http.StatusInternalServerError) // answer fast; never park
+	})
+	routerMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// Nothing else should reach the router; if the trickled request is passed
+		// through, this is where it shows.
+		note("router: unexpected %s %s (auth %q)", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		http.NotFound(w, r)
 	})
 	router := httptest.NewServer(routerMux)
 	defer router.Close()
@@ -40,6 +63,7 @@ func TestGatewayBodyRead_FreesTheSlotATrickledBodyHolds(t *testing.T) {
 		}
 		fmt.Fprint(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer anything\r\n"+
 			"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"")
+		note("trickle: sent (local %s)", conn.LocalAddr())
 		return conn, bufio.NewReader(conn)
 	}
 	conn, br := trickle()
@@ -56,18 +80,32 @@ func TestGatewayBodyRead_FreesTheSlotATrickledBodyHolds(t *testing.T) {
 	// The bound is 2s, not 300ms, for the same runner: a probe has to land inside it.
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		if got := post(t, gw, "Bearer sk-second"); got == http.StatusServiceUnavailable {
+		probeStart := time.Now()
+		got := post(t, gw, "Bearer sk-second")
+		note("probe: %d in %dms", got, time.Since(probeStart).Milliseconds())
+		if got == http.StatusServiceUnavailable {
 			break
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
 		_, peekErr := br.Peek(1)
-		_ = conn.SetReadDeadline(time.Time{})
 		if peekErr == nil { // answered already: shed, or its bound ran out between probes
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			if resp, err := http.ReadResponse(br, nil); err != nil {
+				note("trickle: answered, unreadable: %v", err)
+			} else {
+				resp.Body.Close()
+				note("trickle: answered %d (Retry-After %q)", resp.StatusCode, resp.Header.Get("Retry-After"))
+			}
 			conn.Close()
 			conn, br = trickle()
 		}
+		_ = conn.SetReadDeadline(time.Time{})
 		if time.Now().After(deadline) {
-			t.Fatal("the trickled request never held the slot")
+			traceMu.Lock()
+			n, tail := len(trace), strings.Join(trace[max(0, len(trace)-traceTail):], "\n")
+			traceMu.Unlock()
+			t.Fatalf("the trickled request never held the slot; what happened (last %d of %d):\n%s",
+				min(n, traceTail), n, tail)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
