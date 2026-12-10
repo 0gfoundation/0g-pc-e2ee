@@ -412,6 +412,10 @@ Three rules the implementation holds to (`client/cmd/gateway/provideridentity.go
   would accuse every provider of running unaudited code. With
   `client/evidence/brokerimages.json` populated, `no_baseline` means a build whose
   allowlist was emptied; a provider on an unlisted image is `no_match` — in warn mode.
+  Where the registry decides hop 3 (an environment with one deployed — staging), the
+  verdict is its `PROVIDER_OS_IMAGE` record's: `no_match` for an image with no record in
+  force, and `unavailable` when the registry could not be read; `no_baseline` does not
+  occur there.
   Under `-attest-enforce` (the deployed setting) that provider has no record at all:
   the verification fails, nothing is sealed to it, and the address 404s, exactly as for
   a quote that fails DCAP. Whether an enforced check's `no_match` survives to this
@@ -425,7 +429,9 @@ Three rules the implementation holds to (`client/cmd/gateway/provideridentity.go
 - **A passing measurement names the image it matched.** `os_image` carries the
   allowlist entry's `name` (`client/evidence/brokerimages.json`, e.g.
   `dstack-nvidia-0.5.9`), so hop 3 reads as "this audited image" rather than a bare
-  `pass`. The name comes from the verifier — `attest.BootChainPolicy` labels its
+  `pass`. Where the registry decides, the name is still the allowlist's, a label beside
+  the record's `pass`, and absent for an image the registry approves and the list does
+  not carry. The name comes from the verifier — `attest.BootChainPolicy` labels its
   entries and `attest.Verified.MeasurementImage` reports the one that matched — rather
   than from a second pass over the allowlist, which could name an entry other than the
   one the comparison actually accepted. It is a *label on the verdict*, not a check of

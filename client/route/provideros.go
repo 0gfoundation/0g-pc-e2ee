@@ -4,18 +4,29 @@ package route
 // Computer registry: is there a PROVIDER_OS_IMAGE record in force now for its boot chain,
 // SHA-256(MRTD ‖ RTMR1 ‖ RTMR2) (0g-pc-trust registry/README.md, Provider OS image).
 //
-// WHY. Hop 3 decides today from the allowlist built into this binary
+// WHY. Hop 3 decided from the allowlist built into this binary
 // (client/evidence/brokerimages.json): adding or retiring an image is a release, and the
 // list is nowhere a third party can see what was approved when. The registry holds the
-// same decision publicly, with a lifecycle (retire, revoke, compromised). This is the
-// first step of moving hop 3 there, the way the compose check moved: judged BESIDE the
-// list, which still decides, so any provider the two disagree on shows up before the
-// registry is given the decision.
+// same decision publicly, with a lifecycle (retire, revoke, compromised). The move came in
+// two steps, the way the compose check moved: first judged BESIDE the list, which still
+// decided, so any provider the two disagreed on showed up first; then given the decision
+// wherever a registry is deployed (WithProviderOSDecides).
 //
-// OBSERVED ONLY. Nothing here refuses a provider: attest.Verifier's list does, under
-// ZG_GATEWAY_ATTEST_ENFORCE. The verdict is recorded (ProviderIdentity.ProviderOSRecord),
-// counted with the list's verdict beside it (zg_gateway_provider_os_record_checks_total
-// {verdict, list}), and a disagreement is logged at warn.
+// WHO DECIDES. Where the environment has a registry deployed, the registry: decideOS turns
+// its answer into hop 3's verdict while the quote is verified, and under
+// ZG_GATEWAY_ATTEST_ENFORCE a provider whose image it does not approve is refused there,
+// as an unlisted boot chain was. Elsewhere — mainnet, until its registry is deployed —
+// the built-in list decides, in attest.Verifier, and this is observed only. Either way the
+// verdict is recorded (ProviderIdentity.ProviderOSRecord) and counted with the list's
+// verdict beside it (zg_gateway_provider_os_record_checks_total{verdict, list}), and a
+// disagreement is logged at warn.
+//
+// FAIL-CLOSED where it decides, as the provider checks are (enforce.go): no record, a
+// record not in force, and equally a registry that cannot be read refuse the candidate
+// under enforce. What softens it is the judge: an image is read once for every provider
+// on it, its answer is held between reads and survives failed reads for recordGrace, so
+// only an image never seen before waits on the registry, and that wait is bounded
+// (providerEnforceWait).
 //
 // ONE RECORD PER IMAGE. A PROVIDER_OS_IMAGE record has an empty scope, so the registry is
 // read once per digest, however many providers boot that image; the reads are held and
@@ -24,6 +35,7 @@ package route
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -52,6 +64,17 @@ func WithProviderOSRecords(c ProviderOSChecker, logger *slog.Logger) Option {
 		}
 		r.osRecords = newOSRecordJudge(c, logger)
 	}
+}
+
+// WithProviderOSDecides gives hop 3 to the registry WithProviderOSRecords reads, in place
+// of the built-in allowlist: a provider's boot chain is trusted when its PROVIDER_OS_IMAGE
+// record is in force, and with enforce one that is not is refused while its quote is
+// verified. Give it only for an environment with a registry deployed; the quote verifier
+// should then compare its allowlist in warn mode, so the list is reported and never
+// decides. Without WithProviderOSRecords it refuses every provider under enforce: the
+// fail-closed reading of a check that cannot run.
+func WithProviderOSDecides(enforce bool) Option {
+	return func(r *Router) { r.osDecides, r.osEnforce = true, enforce }
 }
 
 func newOSRecordJudge(c ProviderOSChecker, logger *slog.Logger) *judge[[32]byte, registry.Verdict] {
@@ -135,6 +158,45 @@ func (r *Router) judgeOSRecord(f osFacts, start bool) osRecordVerdict {
 	return v
 }
 
+// decideOS is hop 3 where the registry decides: the verdict on f's boot chain is the
+// registry's answer, waited for within ctx and enforceWait when the image has not been
+// read yet. It returns the measurement verdict and the image name to report beside it —
+// the allowlist entry's name, a label only, and only when the registry approves — and,
+// under osEnforce, the error that refuses a provider the registry does not approve.
+//
+// no_baseline (no record for the image) is no_match here: where the registry decides, an
+// image with no record is one nobody approved, which is what an unlisted boot chain was.
+// A registry that could not be read is unavailable, which under enforce refuses too.
+func (r *Router) decideOS(ctx context.Context, quoteURL string, f osFacts) (Verdict, string, error) {
+	v := r.judgeOSRecord(f, true)
+	if v.pending {
+		wctx, cancel := context.WithTimeout(ctx, r.enforceWait())
+		r.osRecords.wait(wctx, v.key)
+		cancel()
+		v = r.judgeOSRecord(f, false)
+	}
+	if v.verdict == VerdictPass {
+		return VerdictPass, f.image, nil
+	}
+	m := VerdictNoMatch
+	if v.verdict == VerdictUnavailable || v.verdict == VerdictNotChecked {
+		m = VerdictUnavailable
+	}
+	why := strings.Join(v.why, "; ")
+	if r.osEnforce {
+		r.logger.Warn("provider refused: the registry does not approve its OS image (attest enforce)",
+			"quote_url", quoteURL, "registry", v.verdict, "digest", hex.EncodeToString(f.digest[:]),
+			"record", v.recordID, "allowlist", f.list, "why", why)
+		return m, "", upstream(0, refusal(fmt.Errorf("provider quote: OS image %x is not approved by the registry: %s (%s)",
+			f.digest[:], v.verdict, why)))
+	}
+	metrics.MeasurementUntrusted()
+	r.logger.Warn("sealing to provider whose OS image the registry does not approve (attest warn mode)",
+		"quote_url", quoteURL, "registry", v.verdict, "digest", hex.EncodeToString(f.digest[:]),
+		"record", v.recordID, "allowlist", f.list, "why", why)
+	return m, "", nil
+}
+
 // observeOSRecord judges a provider's OS image for one verification, and counts and logs
 // the outcome once the registry has answered (or recordObserveWait has passed), off the
 // caller's goroutine. observeRecord calls it, so it runs once per verification and
@@ -154,7 +216,7 @@ func (r *Router) observeOSRecord(address string, f osFacts) {
 }
 
 // countOSRecord counts v beside the list's verdict, and logs where they disagree: the
-// providers that switching hop 3 to the registry would newly refuse or newly admit.
+// providers on which the one that does not decide would decide otherwise.
 func (r *Router) countOSRecord(address string, f osFacts, v osRecordVerdict) {
 	metrics.ProviderOSRecord(string(v.verdict), string(f.list))
 	if v.verdict == VerdictNotChecked || v.verdict == VerdictUnavailable {
@@ -165,7 +227,11 @@ func (r *Router) countOSRecord(address string, f osFacts, v osRecordVerdict) {
 	if (v.verdict == VerdictPass) == (f.list == VerdictPass) {
 		return
 	}
-	r.logger.Warn("provider's OS image: the registry and the built-in allowlist disagree (the allowlist decides)",
+	decides := "the allowlist decides"
+	if r.osDecides {
+		decides = "the registry decides"
+	}
+	r.logger.Warn("provider's OS image: the registry and the built-in allowlist disagree ("+decides+")",
 		"provider", address, "registry", v.verdict, "allowlist", f.list, "image", f.image,
 		"digest", hex.EncodeToString(f.digest[:]), "record", v.recordID, "why", strings.Join(v.why, "; "))
 }

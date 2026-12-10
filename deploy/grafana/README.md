@@ -217,7 +217,8 @@ screen:
    latency, response-signature verification failures by reason (fetch vs
    signature), untrusted-measurement rate, E2EE open failures. Read the
    untrusted-measurement rate against the mode: with `ZG_GATEWAY_ATTEST_ENFORCE` on
-   (as deployed) it is zero **by construction** — an unlisted boot chain fails the
+   (as deployed) it is zero **by construction** — an unapproved OS image (unlisted, or
+   with no registry record in force where the registry decides) fails the
    verification instead of taking the warn path, so it lands in "verifications by
    result" as an `error`. It is a signal only in warn mode, where it is the baseline
    that says whether enforce can be turned on.
@@ -248,10 +249,13 @@ screen:
    admitted `no_baseline` is all the provider-record panel shows.
    The row's second line is the provider's guest OS image looked up as a
    `PROVIDER_OS_IMAGE` record (`zg_gateway_provider_os_record_checks_total{verdict,list}`),
-   split by what the built-in allowlist said about the same quote. It is observe-only —
-   the allowlist decides hop 3 — and it is the survey for replacing that allowlist with
-   the registry: agreement is `pass`/`pass`; a series where one side is `pass` and the
-   other is not is a disagreement, and the warn log names the provider and the image.
+   split by what the built-in allowlist said about the same quote. Where the environment
+   has a registry deployed (staging) the registry decides hop 3 and the allowlist is
+   reported only; elsewhere (mainnet) the allowlist decides and this is observed. Either
+   way agreement is `pass`/`pass`, and a series where one side is `pass` and the other is
+   not is a disagreement — the warn log names the provider, the image and which side
+   decides. On staging, a `verdict` other than `pass` under enforce is a provider that was
+   refused at quote verification, the way an unlisted boot chain was.
 9. **Warmer & DCAP collateral**: warmer last-success age (with alert-colored
    thresholds), sweep/provider outcomes, collateral cache + fetch latency.
 10. **Process runtime**: goroutines, resident memory, CPU. These are the panels

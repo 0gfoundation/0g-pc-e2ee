@@ -11,7 +11,12 @@
 // provider you will point them at to confirm the whole chain lines up before
 // flipping on enforcement.
 //
-// Hop 3 compares, against the same embedded allowlist the sealing path enforces
+// Hop 3 is decided the way the gateway reading the same -registry environment decides
+// it. Where that environment has a 0G Private Computer registry deployed, the boot
+// chain's PROVIDER_OS_IMAGE record decides: no record, or one not in force, FAILS the
+// run, and a registry that cannot answer is a 3; the embedded allowlist is printed beside
+// it and decides nothing. Elsewhere (mainnet, the default -registry, until its registry
+// is deployed) it compares against the embedded allowlist the sealing path enforces
 // (client/evidence/brokerimages.json). An image that is not listed FAILS the run. When
 // that file has no entries the comparison cannot run at all, and the report says so
 // and returns 3 rather than passing — so a run can never read as "audited" on the
@@ -318,7 +323,7 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	endpoint := fs.String("endpoint", "", "provider serving endpoint for the quote fetch (default: read from chain, Service.url)")
 	expectSigner := fs.String("expect-signer", "", "if set, require the on-chain teeSignerAddress to equal this")
 	noQuote := fs.Bool("no-quote", false, "skip the TDX quote hops; check only the on-chain signer (no provider contact)")
-	registryFlag := fs.String("registry", registry.EnvMainnet, "provider mode: the 0G Private Computer registry to look the provider's compose up in — an environment ("+strings.Join(registryEnvironments(), ", ")+"), or a gateway domain pinned to one ("+strings.Join(certcheck.PinnedDomains(), ", ")+"), for the registry that gateway reads. \"none\" skips the lookup")
+	registryFlag := fs.String("registry", registry.EnvMainnet, "provider mode: the 0G Private Computer registry to look the provider's compose up in, and, where it is deployed, to decide its OS image (hop 3) by — an environment ("+strings.Join(registryEnvironments(), ", ")+"), or a gateway domain pinned to one ("+strings.Join(certcheck.PinnedDomains(), ", ")+"), for the registry that gateway reads. \"none\" skips the lookup")
 	registryRPC := fs.String("registry-rpc-url", "", "provider mode: JSON-RPC endpoint of the registry's chain (default: that chain's public endpoint)")
 	blocks := fs.Bool("blocks", false, "provider mode: print each service's canonical block text, not just its fingerprint — the text a reviewer compares across providers (client/evidence/compose/composeblock.go); it is a COMPARISON form, not deployable YAML")
 	gateway := fs.String("gateway", "", "cloud-TEE gateway domain (e.g. pc-gateway.example.com); selects gateway mode — verify its /evidences bundle and compare the served certificate")
@@ -424,6 +429,7 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 		return 2
 	}
 	var records providerRecords
+	osDecides := false
 	if regEnv != "" {
 		p, err := registry.NewProviders(regEnv, *registryRPC)
 		if err != nil {
@@ -431,6 +437,8 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 			return 2
 		}
 		records = p
+		// Where the environment has a registry, it decides hop 3, as the gateway's does.
+		osDecides = p.Deployed()
 	}
 	// Broker builds are judged by their signed release provenance, fetched from the image
 	// registry and checked against an embedded policy (client/provenance/policy.json) and
@@ -459,7 +467,8 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	return report(ctx, out, reg, qc, *provider, *servingContract, *endpoint, *expectSigner,
-		providerOpts{strict: *strict, blocks: *blocks, records: records, registry: regEnv, releases: brokerReleases})
+		providerOpts{strict: *strict, blocks: *blocks, records: records, registry: regEnv, osDecides: osDecides,
+			releases: brokerReleases})
 }
 
 // providerOpts are provider-mode knobs that change what the run REPORTS, not what it
@@ -478,6 +487,10 @@ type providerOpts struct {
 	// is incomplete.
 	records  providerRecords
 	registry string
+	// osDecides gives hop 3 to the registry's PROVIDER_OS_IMAGE records, in place of the
+	// built-in allowlist: set where the -registry environment has a registry deployed,
+	// which is where the gateway gives it hop 3 too.
+	osDecides bool
 	// releases judges broker builds, for the runtime check and the controller exception.
 	// Nil judges nothing: those builds are reported as unchecked.
 	releases evidence.ReleaseVerifier
@@ -556,6 +569,14 @@ func report(ctx context.Context, out io.Writer, sr serviceReader, qc quoteChecke
 		// for that reason (reportBootChain), and this is the same need on the hop that
 		// still has no allowlist.
 		switch {
+		case opts.osDecides:
+			failed, skip := reportOSDecision(ctx, out, v, opts)
+			if failed {
+				ok = false
+			}
+			if skip != "" {
+				skipped = append(skipped, skip)
+			}
 		case v.MeasurementTrusted:
 			// A clean match needs only to say so; the registers are the reader's next
 			// action only when there is one. The entry's NAME is the exception worth
@@ -583,7 +604,7 @@ func report(ctx context.Context, out io.Writer, sr serviceReader, qc quoteChecke
 			reportShapeRegister(out, v.Measurement)
 			ok = false
 		}
-		if reportOSRecord(ctx, out, v.Measurement, opts) {
+		if !opts.osDecides && reportOSRecord(ctx, out, v.Measurement, opts) {
 			ok = false
 		}
 		fmt.Fprintf(out, "  report_data enc  %x\n", v.EncPub)
@@ -930,6 +951,51 @@ func reportOSRecord(ctx context.Context, out io.Writer, m attest.Measurement, op
 	}
 	fmt.Fprintf(out, "  os record id     0x%x\n", id)
 	return failed
+}
+
+// reportOSDecision is hop 3 where the registry decides (opts.osDecides): the boot chain the
+// verified quote reports is looked up as a PROVIDER_OS_IMAGE record, and that answer is the
+// verdict — the one the gateway reads in the same environment (route/provideros.go,
+// decideOS). An image with no record, or whose record is not in force, FAILS the run; a
+// registry that cannot be read is reported as not run (exit 3). The built-in allowlist is
+// printed beside it, as a report: it names the image when it lists it, and decides nothing.
+func reportOSDecision(ctx context.Context, out io.Writer, v attest.Verified, opts providerOpts) (failed bool, skipped string) {
+	bc := attest.BootChainOf(v.Measurement)
+	digest := evidence.OSImageDigest(bc)
+	id := registry.RecordID(registry.KindProviderOSImage, registry.PlatformDstack, digest, nil)
+	rv := opts.records.CheckProviderOS(ctx, digest)
+	switch {
+	case rv.Outcome == registry.Approved:
+		fmt.Fprintf(out, "%s boot chain       approved: its PROVIDER_OS_IMAGE record is in force in %s\n", mark(true),
+			opts.registry)
+	case rv.Outcome == registry.Rejected && rv.Record == nil:
+		fmt.Fprintf(out, "%s boot chain       %s's registry has no PROVIDER_OS_IMAGE record for this image\n", mark(false),
+			opts.registry)
+		failed = true
+	case rv.Outcome == registry.Rejected:
+		fmt.Fprintf(out, "%s boot chain       its PROVIDER_OS_IMAGE record in %s is not in force: %s\n", mark(false),
+			opts.registry, rv.Detail)
+		failed = true
+	default:
+		// Unknown (the chain could not be read) or NotCovered (the deployment is not final
+		// yet): the check did not run, which is neither a pass nor a finding.
+		fmt.Fprintf(out, "- boot chain       not decided: the %s registry could not answer: %s\n", opts.registry, rv.Detail)
+		skipped = fmt.Sprintf("the boot chain was not judged (hop 3: the %s registry could not answer)", opts.registry)
+	}
+	fmt.Fprintf(out, "  os record id     0x%x\n", id)
+	if v.MeasurementTrusted && v.MeasurementImage != "" {
+		fmt.Fprintf(out, "  allowlist        %s (the built-in allowlist lists it; the registry decides)\n", v.MeasurementImage)
+	} else if v.MeasurementTrusted {
+		fmt.Fprintf(out, "  allowlist        listed (the registry decides)\n")
+	} else {
+		fmt.Fprintf(out, "  allowlist        not listed (the registry decides)\n")
+	}
+	if rv.Outcome != registry.Approved {
+		// The registers a record for this image would be computed against.
+		reportBootChain(out, bc)
+		reportShapeRegister(out, v.Measurement)
+	}
+	return failed, skipped
 }
 
 // recordResult is what the registry lookup established.

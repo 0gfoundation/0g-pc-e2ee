@@ -493,8 +493,12 @@ Reading the verdicts:
 | `unavailable` | the check should have run but could not complete (e.g. the chain RPC was down) |
 | `not_checked` | this deployment does not perform that check at all |
 
-`measurement` is `pass` for a provider on an image in the audited allowlist
-(`client/evidence/brokerimages.json`) and `no_match` for one that is not. On the deployed
+`measurement` is `pass` for a provider on an approved OS image and `no_match` for one that
+is not. What approves an image depends on which registry the gateway reads: where that
+environment has a 0G Private Computer registry deployed (staging), a `PROVIDER_OS_IMAGE`
+record in force for the image — see `provider_os_record` below; where it has none
+(mainnet, until its registry is deployed), the audited allowlist built into the gateway
+(`client/evidence/brokerimages.json`). On the deployed
 gateway, which runs `ZG_GATEWAY_ATTEST_ENFORCE`, you will not see `no_match` here: an
 unlisted image makes the candidate unusable, so nothing is sealed to it and no record is
 written — the address `404`s instead (same as a quote that fails DCAP, below).
@@ -510,12 +514,16 @@ produced it. What the name is worth is the audit behind that allowlist entry: wh
 its registers were recomputed from a published release or copied off a running provider
 (`client/evidence/brokerimages.json` records the provenance of each entry, and
 `pcverify -provider` prints the same name for a provider you check yourself).
-Beside it, `verdicts.provider_os_record` is the 0G Private Computer registry's answer on
-the same image: the boot chain's digest (SHA-256 of MRTD, RTMR1 and RTMR2) looked up as a
-`PROVIDER_OS_IMAGE` record, with `provider_os_record_id` the record looked up. Its values
-read as `provider_record`'s below. It is observed only — the allowlist is what decides
-hop 3 — while the two are compared on the live fleet; `pcverify -provider` prints the
-same lookup as its `registry os` line.
+`verdicts.provider_os_record` is the registry's answer on the same image: the boot chain's
+digest (SHA-256 of MRTD, RTMR1 and RTMR2) looked up as a `PROVIDER_OS_IMAGE` record, with
+`provider_os_record_id` the record looked up; its values read as `provider_record`'s below.
+Where the registry decides, `measurement` is this answer (a missing record is `no_match`
+there: nobody approved the image), and `os_image` is the allowlist's name for the image
+when it lists it — a label only, since the list no longer decides. Where the allowlist
+decides, `provider_os_record` is reported beside it and decides nothing. `pcverify
+-provider -registry <environment>` makes the same decision the gateway reading that
+environment makes: with a registry, its `boot chain` line is the record's answer; without
+one, it is the allowlist's, with a `registry os` line beside it.
 
 `onchain_signer` is `not_checked` unless the deployment runs with `ZG_GATEWAY_ONCHAIN`.
 On the deployed gateway, which also runs `ZG_GATEWAY_ONCHAIN_ENFORCE`, a `no_match` here

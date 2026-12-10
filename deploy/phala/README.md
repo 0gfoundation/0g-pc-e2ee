@@ -1008,7 +1008,7 @@ it can say:
 | Setting | Effect |
 |---|---|
 | `ZG_GATEWAY_ATTEST` | **required.** Without quote verification nothing is verified, so there is no verdict to report and the route is not mounted at all. |
-| `ZG_GATEWAY_ATTEST_ENFORCE` | on (as deployed), an out-of-allowlist boot chain fails the verification, so that provider gets no record and its address 404s — `verdicts.measurement` is `pass` in every record that exists. Off, the same provider is sealed to and reported as `no_match`. |
+| `ZG_GATEWAY_ATTEST_ENFORCE` | on (as deployed), a provider on an OS image that is not approved fails the verification, so that provider gets no record and its address 404s — `verdicts.measurement` is `pass` in every record that exists. What approves an image: a `PROVIDER_OS_IMAGE` record in force in the registry `ZG_GATEWAY_PROVIDER_REGISTRY` resolves to, where that environment has one deployed (staging); the allowlist built into the gateway (`client/evidence/brokerimages.json`) where it has none (mainnet, until its registry is deployed). The startup line `provider OS image check` says which (`decided_by`). Off, the same provider is sealed to and reported as `no_match` — or `unavailable`, where the registry decides and could not be read. |
 | `ZG_GATEWAY_ONCHAIN` | when off, `verdicts.onchain_signer` is `not_checked` rather than a comparison result. When on but the chain could not be read, it is `unavailable` — a chain-RPC problem is never reported as a finding against the provider. |
 | `ZG_GATEWAY_ONCHAIN_ENFORCE` | on (as deployed), a provider the registry does not vouch for is skipped — but **unlike the boot-chain check above it still gets a record**, carrying the `no_match` that rejected it, because a stale earlier `pass` standing for the rest of its TTL while the gateway refuses that provider is the worse failure. So `verdicts.onchain_signer: "no_match"` stays readable under enforce, and a survey of hop 5 does not have to be taken from a warn-mode gateway the way a measurement survey does. |
 | `ZG_GATEWAY_RUNTIME_RELEASES` | on by default with `ZG_GATEWAY_ATTEST`: `verdicts.runtime_release` judges the broker build the provider's CVM runs now (below). Needs egress to `ghcr.io` and `tuf-repo-cdn.sigstore.dev`; set `false` for a CVM without it, which then reports `not_checked`. On its own it changes nothing about which provider is sealed to. A commented-out line in the compose. |
@@ -1099,23 +1099,37 @@ advice for the human reviewing a compose before it is admitted, never a verdict,
 `zg_gateway_provider_record_checks_total{verdict}`, with a `no_match` logged at warn.
 
 **`verdicts.provider_os_record` is the registry's answer on the provider's guest OS
-image, and for now it is only observed — the built-in allowlist decides.** Hop 3 still
-judges the boot chain against `client/evidence/brokerimages.json` (`measurement` above);
-beside it the gateway looks the same quote's OS image digest — SHA-256 of MRTD, RTMR1 and
-RTMR2, the digest the gateway's own `OS_IMAGE` records use — up as a `PROVIDER_OS_IMAGE`
-record in the registry `ZG_GATEWAY_PROVIDER_REGISTRY` names (`provider_os_record_id` is
-the record id it looked up). The verdicts, the background reads and their cadence are
-`provider_record`'s, with one addition: the record has no provider address in it, since
-one approved image is approved for every provider. It is counted in
-`zg_gateway_provider_os_record_checks_total{verdict,list}`, where `list` is what the
-allowlist said about the same quote (`pass`, `no_match`, `no_baseline`), and a provider on
-which the two disagree — one `pass`, the other not — is logged at warn, once per answer.
-It gates nothing, under any setting, including `ZG_GATEWAY_PROVIDER_ENFORCE`. It is how
-the allowlist gets replaced: once every routed provider reads `pass` in both, the
-registry can decide where one is deployed, and the allowlist can go once mainnet has a
-registry. Until a provider's image is published `no_baseline` is the expected answer;
-staging has records for `dstack-nvidia-0.5.15` and `dstack-0.6.5`, the two images its
-providers run.
+image, and where the environment has a registry deployed it decides hop 3.** The gateway
+looks the verified quote's OS image digest — SHA-256 of MRTD, RTMR1 and RTMR2, the digest
+the gateway's own `OS_IMAGE` records use — up as a `PROVIDER_OS_IMAGE` record in the
+registry `ZG_GATEWAY_PROVIDER_REGISTRY` names (`provider_os_record_id` is the record id it
+looked up). The verdicts, the background reads and their cadence are `provider_record`'s,
+with one difference: the record has no provider address in it, since one approved image is
+approved for every provider, so it is read once per image however many providers boot it.
+
+- **Staging (a registry is deployed): the record decides.** `verdicts.measurement` is
+  this verdict — `pass` when the record is in force, `no_match` when it is not or when
+  there is none (an image nobody approved, as an unlisted boot chain was), `unavailable`
+  when the registry could not be read — and `ZG_GATEWAY_ATTEST_ENFORCE` refuses anything
+  but `pass`, at quote verification, exactly where an unlisted boot chain was refused. An
+  image seen for the first time is waited for (up to 15s), not refused for being new; the
+  warmer pays that wait before a request does. The answer is held between reads, a pass
+  is read again every 5 minutes, so a revocation takes effect within that plus the 5
+  minutes a verified quote is reused; and a failed read keeps the last answer for up to an
+  hour. **Fail-closed past that hour**: if the registry chain cannot be read for longer, a
+  provider whose quote is re-verified is refused — the check did not run, and enforce
+  does not count that as a pass. The built-in allowlist is still compared, in warn mode,
+  and reported only: `os_image` names the entry it matched, as a label beside a `pass`.
+- **Mainnet (no registry yet): the allowlist decides**, as before, and this verdict is
+  observed only — `no_baseline` on every provider until mainnet's registry is deployed.
+
+Either way it is counted in `zg_gateway_provider_os_record_checks_total{verdict,list}`,
+where `list` is what the allowlist said about the same quote (`pass`, `no_match`,
+`no_baseline`), and a provider on which the two disagree — one `pass`, the other not — is
+logged at warn, once per answer, naming which of them decides. It is never part of
+`ZG_GATEWAY_PROVIDER_ENFORCE`: it is hop 3, and `ZG_GATEWAY_ATTEST_ENFORCE` is hop 3's
+switch. Staging has records for `dstack-nvidia-0.5.15` and `dstack-0.6.5`, the two images
+its providers run.
 
 **`ZG_GATEWAY_PROVIDER_ENFORCE` makes the two a gate, together and only together**: the
 runtime check says nothing about a provider that never swapped (`not_checked`), and only
@@ -1532,10 +1546,16 @@ and warmer liveness).
   The **boot-chain** check (hop 3) is **enforced** (`ZG_GATEWAY_ATTEST_ENFORCE`): a
   provider whose boot chain is not in the allowlist is refused rather than warned about,
   and the request falls back to the next candidate — with a single provider registered
-  there is none, so it fails. The allowlist is `client/evidence/brokerimages.json`,
-  embedded, one entry per audited OS image; it compares MRTD + RTMR1 + RTMR2 rather than
-  all five registers, so an entry pins one image rather than one CVM. Three things follow
-  from enforcing it, and they are the whole operational cost of this switch:
+  there is none, so it fails. What approves an image depends on the environment. On
+  staging, which has a registry deployed, it is a `PROVIDER_OS_IMAGE` record in force
+  (`verdicts.provider_os_record` above): approving a new image is publishing its record
+  in 0g-pc-trust (`registry/staging/provider-os-image/`), with no gateway build, and the
+  allowlist below is reported only. On mainnet, which has none yet, it is the allowlist
+  `client/evidence/brokerimages.json`, embedded, one entry per audited OS image. Both
+  compare MRTD + RTMR1 + RTMR2 rather than all five registers, so an approval pins one
+  image rather than one CVM. Three things follow from enforcing the allowlist, and they
+  are the whole operational cost of this switch on mainnet (on staging the first is
+  replaced by the record, and the other two hold as written):
 
   - **The allowlist travels with the build, not with the compose.** The startup log line
     names the entries the running image carries; read it after every deploy, because an
@@ -1634,14 +1654,16 @@ and warmer liveness).
   it (`trust-chain.md`, "What is *not* in the trust chain"). The gateway narrows
   that window by re-reading live rather than ruling on a cached value, and cannot
   close it. So:
-  1. **Update the measurement allowlist before the rollout — but only if the OS
-     image changes.** `attest.BootChain` covers the guest OS, not the application, so
-     a broker upgrade that reuses the same image needs no allowlist change: it moves
-     `compose_hash`, `enc_pub` and `signer_addr`, none of which hop 3 compares. A CVM
-     moved to a NEW guest-OS release does need an entry first, computed per
-     `client/evidence/brokerimages.json` and shipped in a new gateway build — with
-     `ZG_GATEWAY_ATTEST_ENFORCE` on, a broker that boots an unlisted release is refused
-     outright, so this step is a prerequisite of the rollout rather than a note about it.
+  1. **Approve the OS image before the rollout — but only if it changes.**
+     `attest.BootChain` covers the guest OS, not the application, so a broker upgrade
+     that reuses the same image needs no new approval: it moves `compose_hash`, `enc_pub`
+     and `signer_addr`, none of which hop 3 compares. A CVM moved to a NEW guest-OS
+     release does need one first — on staging a `PROVIDER_OS_IMAGE` record, published
+     from 0g-pc-trust's `registry/staging/provider-os-image/` and in force (past its
+     timelock); on mainnet an entry computed per `client/evidence/brokerimages.json` and
+     shipped in a new gateway build. With `ZG_GATEWAY_ATTEST_ENFORCE` on, a broker that
+     boots an unapproved release is refused outright, so this step is a prerequisite of
+     the rollout rather than a note about it.
   2. **Keep the on-chain acknowledgement close to the roll** — the gap between the
      two is the window.
   3. **Expect the provider to be skipped during it.** With several providers

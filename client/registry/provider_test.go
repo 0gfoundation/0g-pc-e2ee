@@ -38,3 +38,18 @@ func TestCheckProviderUnreachable(t *testing.T) {
 		t.Errorf("record id %x, want %x", v.RecordID, want)
 	}
 }
+
+// Deployed follows deployments.json: staging has a registry, mainnet does not yet, and
+// that is what decides whether the registry or the built-in allowlist judges a provider's
+// OS image.
+func TestProvidersDeployed(t *testing.T) {
+	for env, want := range map[string]bool{EnvStaging: true, EnvMainnet: false} {
+		p, err := NewProviders(env, "http://127.0.0.1:1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Deployed(); got != want {
+			t.Errorf("%s: Deployed() = %v, want %v", env, got, want)
+		}
+	}
+}

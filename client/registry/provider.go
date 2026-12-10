@@ -39,6 +39,14 @@ func NewProviders(env, url string) (*Providers, error) {
 	return &Providers{Env: env, ChainID: e.ChainID, URL: url}, nil
 }
 
+// Deployed reports whether the environment has a registry deployed. Where it has, the
+// registry decides which OS images a provider may boot (PROVIDER_OS_IMAGE); where it has
+// not, every answer is NotCovered and the allowlist built into the binary stands in.
+func (p *Providers) Deployed() bool {
+	e, err := Deployments(p.Env)
+	return err == nil && len(e.Deployments) > 0
+}
+
 // CheckProvider reads the record for composeHash run by provider. Each call reads the
 // chain afresh, at its latest finalized block: a Registry keeps the block it read first,
 // which is right for one verification run and wrong for a process that runs for weeks.
