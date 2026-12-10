@@ -98,7 +98,7 @@ type erecord struct {
 type record struct {
 	domain string
 	files  map[string][]byte
-	// certDir overrides the directory name the record is filed under (V1 mutations);
+	// certDir overrides the directory name the record is filed under (name mutations);
 	// empty files it under the SHA-256 of its leaf.
 	certDir string
 }
@@ -137,7 +137,7 @@ func (r *record) dirs() (string, string) {
 
 // setManifestEntry rewrites sha256sum.txt with name → content (adding or replacing
 // it), and stores the file. The quote still binds the original manifest, so this
-// breaks V4 unless the mutation is meant to leave the manifest alone.
+// breaks V3 unless the mutation is meant to leave the manifest alone.
 func (r *record) setBundleFile(name string, content []byte, inManifest bool) {
 	r.files["bundle/"+name] = content
 	if !inManifest {
@@ -305,7 +305,10 @@ func (g *gen) write(v vector) {
 func steps(code string) map[string]string {
 	names := map[byte]string{'p': "pass", 'f': "fail", 'i': "incomplete", 's': "skipped"}
 	m := map[string]string{}
-	for i := 0; i < 7; i++ {
+	if len(code) != 6 {
+		log.Fatalf("steps %q: want one letter for each of V1–V6", code)
+	}
+	for i := range len(code) {
 		m[fmt.Sprintf("V%d", i+1)] = names[code[i]]
 	}
 	return m
@@ -436,7 +439,7 @@ func main() {
 	}
 
 	full := func(b base) erecord {
-		return erecord{Outcome: "pass", Steps: steps("ppppppp"), ComposeHash: b.compose, MRConfigVersion: 3,
+		return erecord{Outcome: "pass", Steps: steps("pppppp"), ComposeHash: b.compose, MRConfigVersion: 3,
 			Release: b.release, OSImage: "dstack-0.6.5", DCAPTime: b.dcap, Timestamp: b.stamp}
 	}
 	mk := func(name, desc string, b base, recs []*record, exp ...erecord) vector {
@@ -464,39 +467,39 @@ func main() {
 	b := bases[0]     // the record the mutations start from
 	other := bases[1] // a second genuine record for the same domain
 
-	// V1.
+	// V1: the names.
 	{
 		r := b.rec.clone()
 		r.certDir = other.rec.leafSHA()
 		v := mk("v1-filed-under-another-certificate",
 			"A genuine record filed under another certificate's SHA-256; verified as that certificate.",
-			b, []*record{r}, failRec("fpppppp"))
+			b, []*record{r}, failRec("fppppp"))
 		v.CertSHA256 = r.certDir
 		g.write(status(v, "attestation_failed"))
 	}
-	// V2.
+	// V1: the manifest and the domain.
 	{
 		r := b.rec.clone()
 		acct := r.files["bundle/acme-account.json"]
 		acct = append(acct[:len(acct):len(acct)], ' ')
 		r.files["bundle/acme-account.json"] = acct
-		g.write(status(mk("v2-file-altered",
+		g.write(status(mk("v1-file-altered",
 			"acme-account.json altered after archiving; the manifest (and so the binding) is unchanged.",
-			b, []*record{r}, failRec("pfppppp")), "attestation_failed"))
+			b, []*record{r}, failRec("fppppp")), "attestation_failed"))
 	}
 	{
 		r := b.rec.clone()
 		r.appendManifestLine(`\` + strings.Repeat("0", 64) + `  escaped\nname`)
-		g.write(status(mk("v2-manifest-escaped-name",
-			"The manifest gains a GNU-escaped entry. V4 fails too: the quote binds the original manifest.",
-			b, []*record{r}, failRec("pfpfppp")), "attestation_failed"))
+		g.write(status(mk("v1-manifest-escaped-name",
+			"The manifest gains a GNU-escaped entry. V3 fails too: the quote binds the original manifest.",
+			b, []*record{r}, failRec("fpfppp")), "attestation_failed"))
 	}
 	{
 		r := b.rec.clone()
 		r.appendManifestLine(strings.Repeat("0", 64) + "  ../escape")
-		g.write(status(mk("v2-manifest-path-name",
-			"The manifest gains an entry whose name is a path. V4 fails too.",
-			b, []*record{r}, failRec("pfpfppp")), "attestation_failed"))
+		g.write(status(mk("v1-manifest-path-name",
+			"The manifest gains an entry whose name is a path. V3 fails too.",
+			b, []*record{r}, failRec("fpfppp")), "attestation_failed"))
 	}
 	{
 		// The staging leaf, presented as a mainnet record: the file is renamed and the
@@ -509,50 +512,58 @@ func main() {
 		r.files["bundle/sha256sum.txt"] = []byte(manifest)
 		r.domain = "router-api.0g.ai"
 		r.files[r.certName()] = pemBytes
-		v := mk("v2-leaf-does-not-name-domain",
-			"A staging bundle renamed as a router-api.0g.ai bundle: the leaf does not name the domain. V4 fails too.",
-			b, []*record{r}, failRec("pfpfppp"))
+		v := mk("v1-leaf-does-not-name-domain",
+			"A staging bundle renamed as a router-api.0g.ai bundle: the leaf does not name the domain. V3 fails too.",
+			b, []*record{r}, failRec("fpfppp"))
 		v.Domain = "router-api.0g.ai"
 		v.AppCompose = map[string]string{}
 		v.Expect.Records[0].Steps["V6"] = "incomplete"
 		g.write(status(v, "attestation_failed"))
 	}
-	// V3.
+	// V2.
 	{
 		r := b.rec.clone()
 		r.flipQuoteByte(640) // inside the quote's ECDSA signature
-		g.write(status(mk("v3-signature-flipped",
+		g.write(status(mk("v2-signature-flipped",
 			"One bit of the quote's signature flipped (byte 640 of the raw quote).",
-			b, []*record{r}, failRec("ppfpppp")), "attestation_failed"))
+			b, []*record{r}, failRec("pfpppp")), "attestation_failed"))
 	}
 	{
 		r := b.rec.clone()
 		r.dropCollateral()
-		g.write(status(mk("v3-no-collateral",
+		g.write(status(mk("v2-no-collateral",
 			"A genuine record without a collateral capture: the quote cannot be verified offline.",
-			b, []*record{r}, incRec("ppipppp")), "attestation_incomplete"))
+			b, []*record{r}, incRec("pipppp")), "attestation_incomplete"))
 	}
 	{
 		r := b.rec.clone()
 		r.dropTimestamps()
-		g.write(status(mk("v3-no-timestamp",
+		g.write(status(mk("v2-no-timestamp",
 			"A genuine record without a timestamp: nothing bounds when the quote was made, so its capture may predate it (§7).",
-			b, []*record{r}, incRec("ppipppp")), "attestation_incomplete"))
+			b, []*record{r}, incRec("pipppp")), "attestation_incomplete"))
 	}
 	{
 		r := b.rec.clone()
 		r.timestampsOf(other.rec)
-		g.write(status(mk("v3-timestamp-over-another-quote",
+		g.write(status(mk("v2-timestamp-over-another-quote",
 			"A genuine record carrying another record's timestamp, which does not sign its quote.json and so does not count.",
-			b, []*record{r}, incRec("ppipppp")), "attestation_incomplete"))
+			b, []*record{r}, incRec("pipppp")), "attestation_incomplete"))
 	}
-	// V4.
+	// V3.
 	{
 		r := b.rec.clone()
 		r.setBundleFile("extra.txt", []byte("added after the quote\n"), true)
-		g.write(status(mk("v4-manifest-altered",
+		g.write(status(mk("v3-manifest-altered",
 			"A file added to the bundle and its manifest after the quote: the bundle is consistent, the binding is not.",
-			b, []*record{r}, failRec("pppfppp")), "attestation_failed"))
+			b, []*record{r}, failRec("ppfppp")), "attestation_failed"))
+	}
+	// V4.
+	{
+		v := mk("v4-os-image-not-approved",
+			"A genuine record checked against an OS-image list without its image.",
+			b, []*record{b.rec}, failRec("pppfpp"))
+		v.Approval.OSImages = []vimage{otherImage}
+		g.write(status(v, "attestation_failed"))
 	}
 	// V5.
 	{
@@ -560,8 +571,8 @@ func main() {
 		r.editLastRTMR3Event()
 		g.write(status(mk("v5-event-log-edited",
 			"The last RTMR3 event's payload edited, so the log no longer replays. V6 cannot run without it. "+
-				"The log is part of quote.json, so the record's timestamp no longer covers it and V3 is incomplete.",
-			b, []*record{r}, failRec("ppipfip")), "attestation_failed"))
+				"The log is part of quote.json, so the record's timestamp no longer covers it and V2 is incomplete.",
+			b, []*record{r}, failRec("pippfi")), "attestation_failed"))
 	}
 	// V6.
 	{
@@ -574,7 +585,7 @@ func main() {
 		}
 		v := mk("v6-compose-matches-no-release",
 			"A genuine record checked against a release list that does not contain its compose file.",
-			b, []*record{b.rec}, failRec("pppppfp"))
+			b, []*record{b.rec}, failRec("pppppf"))
 		v.Approval.Releases = []vrelease{wrong}
 		v.Expect.Records[0].ComposeHash = b.compose
 		g.write(status(v, "attestation_failed"))
@@ -582,17 +593,9 @@ func main() {
 	{
 		v := mk("v6-no-app-compose",
 			"A genuine record whose app-compose is not on file: approval cannot be decided.",
-			b, []*record{b.rec}, incRec("pppppip"))
+			b, []*record{b.rec}, incRec("pppppi"))
 		v.AppCompose = map[string]string{}
 		g.write(status(v, "attestation_incomplete"))
-	}
-	// V7.
-	{
-		v := mk("v7-os-image-not-approved",
-			"A genuine record checked against an OS-image list without its image.",
-			b, []*record{b.rec}, failRec("ppppppf"))
-		v.Approval.OSImages = []vimage{otherImage}
-		g.write(status(v, "attestation_failed"))
 	}
 	// Aggregates.
 	{
@@ -600,8 +603,8 @@ func main() {
 		forged.flipQuoteByte(640)
 		recs := []*record{forged, b.rec}
 		v := mk("aggregate-forged-beside-genuine",
-			"Two records for one certificate: one fails V3, one is genuine. The certificate is attested and the failing record is reported.",
-			b, recs, failRec("ppfpppp"), full(b))
+			"Two records for one certificate: one fails V2, one is genuine. The certificate is attested and the failing record is reported.",
+			b, recs, failRec("pfpppp"), full(b))
 		g.write(status(v, "attested"))
 	}
 	{

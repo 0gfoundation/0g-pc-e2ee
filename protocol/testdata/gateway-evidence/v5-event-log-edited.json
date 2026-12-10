@@ -1,6 +1,6 @@
 {
   "name": "v5-event-log-edited",
-  "description": "The last RTMR3 event's payload edited, so the log no longer replays. V6 cannot run without it. The log is part of quote.json, so the record's timestamp no longer covers it and V3 is incomplete.",
+  "description": "The last RTMR3 event's payload edited, so the log no longer replays. V6 cannot run without it. The log is part of quote.json, so the record's timestamp no longer covers it and V2 is incomplete.",
   "domain": "router-api-staging.0g.ai",
   "cert_sha256": "e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
   "records": [
@@ -53,12 +53,11 @@
         "outcome": "fail",
         "steps": {
           "V1": "pass",
-          "V2": "pass",
-          "V3": "incomplete",
+          "V2": "incomplete",
+          "V3": "pass",
           "V4": "pass",
           "V5": "fail",
-          "V6": "incomplete",
-          "V7": "pass"
+          "V6": "incomplete"
         }
       }
     ]

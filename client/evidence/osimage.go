@@ -172,7 +172,7 @@ func BootChainPolicyOf(allowed []OSImage) attest.BootChainPolicy {
 // CheckOSImage compares a quote's boot chain against the allowlist.
 //
 // Exported because two callers must reach the same verdict from the same
-// allowlist: Check runs it as step 7 of a verification, and the gateway runs it
+// allowlist: Check runs it as step 6 of a verification, and the gateway runs it
 // over its own quote to say which OS image it is running. A second implementation
 // of "is this image one we accept" would be a second answer.
 //

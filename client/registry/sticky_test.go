@@ -53,7 +53,7 @@ func TestCheckKeepsChainAndFinalizedFailures(t *testing.T) {
 				Deployments: []Deployment{{Address: "0x5FbDB2315678afecb367f032d93F642f64180aa3", FromBlock: 11}},
 				RPC:         &RPC{URL: srv.URL}}
 			issued := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-			// Two certificates' worth of records: V6 and V7 each.
+			// Two certificates' worth of records: V4 and V6 each.
 			for i := 0; i < 4; i++ {
 				v := g.Check(context.Background(), uint8(i%2), digest32("a1"), nil, issued)
 				if v.Outcome != Unknown || !strings.Contains(v.Detail, c.hasWhy) || v.Deployment != nil {

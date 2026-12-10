@@ -119,7 +119,7 @@ func Config(ctx context.Context, o Options) (evidence.ArchiveConfig, error) {
 		return reg.Check(ctx, kind, digest, nil, issued)
 	}
 	if len(reg.Deployments) == 0 {
-		fmt.Fprintf(log, "registry           %s: none deployed yet: the stand-in decides V6 and V7\n", reg.Env)
+		fmt.Fprintf(log, "registry           %s: none deployed yet: the stand-in decides V4 and V6\n", reg.Env)
 	} else {
 		fmt.Fprintf(log, "registry           %s, chain %d, %d deployment(s), read through %s\n", reg.Env, reg.ChainID, len(reg.Deployments), reg.RPC.URL)
 	}

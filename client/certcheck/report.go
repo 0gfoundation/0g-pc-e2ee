@@ -10,8 +10,8 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 )
 
-// StepTitles name the steps of protocol/GATEWAY-EVIDENCE.md §6.2, V1 to V7.
-var StepTitles = [len(evidence.StepNames)]string{"names", "bundle", "quote", "binding", "event log", "code identity", "os image"}
+// StepTitles name the steps of protocol/GATEWAY-EVIDENCE.md §6.2, V1 to V6.
+var StepTitles = [len(evidence.StepNames)]string{"evidence", "quote", "binding", "os image", "event log", "code identity"}
 
 // Report is a certificate's result in a form that serializes plainly to JSON: what
 // `pcverify cert -json` prints for each certificate. Times are RFC 3339 in UTC, digests
@@ -75,7 +75,7 @@ type RecordReport struct {
 
 // StepReport is one step of a record.
 type StepReport struct {
-	Step    string `json:"step"` // V1 … V7
+	Step    string `json:"step"` // V1 … V6
 	Title   string `json:"title"`
 	Outcome string `json:"outcome"` // pass, fail, incomplete, skipped
 	Detail  string `json:"detail"`

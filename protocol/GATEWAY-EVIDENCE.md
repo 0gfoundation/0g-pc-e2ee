@@ -82,7 +82,7 @@ follows and reject the bundle on any deviation:
   (either case), `<mode>` is SP (text) or `*` (binary).
 - `<name>` MUST be a plain basename: non-empty, no `/` or `\`, not `.` or `..`, not
   starting with `-`. Names become URL path segments and archive file names, and the
-  bundle is untrusted input until the binding (§6 step V5) holds.
+  bundle is untrusted input until the binding (§6 step V3) holds.
 - Duplicate names are rejected. A manifest with no entries is rejected.
 - `cert-<domain>.pem` and `acme-account.json` MUST be listed; `quote.json` MUST NOT be.
 
@@ -287,26 +287,34 @@ that backdates an entry reopens the gap §7 describes, for the records it backda
 - The approval source (§8).
 - Sigstore's public-good trust root, for the timestamps (§5.4): fetched over TUF, or
   a snapshot the verifier carries.
-- Optionally, network access, for the current-revocation check in step V3.
+- Optionally, network access, for the current-revocation check in step V2.
 
 ### 6.2 Steps, per record
 
 Each step yields **pass**, **fail** (a contradiction: the record is not what it
 claims), or **incomplete** (the step could not run: something needed is missing or
-unsupported). Steps run in order; a record's outcome is **pass** if every step
-passed, **fail** if any step failed, otherwise **incomplete**. A verifier SHOULD run
-every step it can after an incomplete one and report all results. V2, V3, V4, V6 and
-V7 are checks 1, 2, 3, 6 and 7 of the live check.
+unsupported). A record's outcome is **pass** if every step passed, **fail** if any
+step failed, otherwise **incomplete**. A verifier SHOULD run
+every step it can after an incomplete one and report all results.
 
-**V1. Names.** `cert_sha256` recomputed from the leaf in
-`bundle/cert-<domain>.pem` equals the directory name and the input; `quote_sha256`
-recomputed from `bundle/quote.json` equals its directory name. Mismatch: fail.
+The order is the order of dependence, not of execution: what a step reads is
+established by the steps before it. Since every step is computed whichever others
+fail, an implementation may run them in any order that respects that, and the outcome
+is the same. The `V` stands for verification, and keeps these steps apart from the live
+check's, which are numbered 1–7 and cover different ground (see the table after V6).
 
-**V2. Bundle integrity.** Parse the manifest (§3.2). Every listed file is in
-`bundle/` and its SHA-256 equals the listed digest. Mismatch or parse error: fail.
-The leaf names `domain` (§3.5): otherwise fail.
+**V1. Evidence on file.** The record holds the certificate under test, unaltered:
 
-**V3. Quote authenticity.** Decode `quote` (§3.3). Version ≠ 4: incomplete. DCAP-verify
+- `cert_sha256` recomputed from the leaf in `bundle/cert-<domain>.pem` equals the
+  directory name and the input; `quote_sha256` recomputed from `bundle/quote.json`
+  equals its directory name;
+- the manifest parses (§3.2), and every file it lists is in `bundle/` with the listed
+  SHA-256;
+- the leaf names `domain` (§3.5).
+
+Any of these not holding: fail.
+
+**V2. Quote authenticity.** Decode `quote` (§3.3). Version ≠ 4: incomplete. DCAP-verify
 it with go-tdx-guest semantics — signature chain to the Intel SGX root, QE identity,
 and TCB status, which MUST be `UpToDate` for both the platform and the QE — using a
 collateral capture from the record, at the evaluation time §7 defines for it, which
@@ -323,12 +331,20 @@ current PCK CRL and root CA CRL; revoked now: fail (a revocation is evidence of 
 compromise, whose start is unknown, so it applies to quotes made before it). Offline,
 it reports this check as not run and the step's outcome is unaffected.
 
-Everything below reads quote body fields only after V3 passed. If V3 did not pass,
-V4–V7 are still computed for the report but cannot make the record pass.
+Everything below reads quote body fields only after V2 passed. If V2 did not pass,
+V3–V6 are still computed for the report but cannot make the record pass.
 
-**V4. Binding.** `REPORTDATA == SHA-256(bundle/sha256sum.txt) ‖ 0x00 × 32` (§3.4).
-Otherwise fail. With V2 and V3 this is the CVM saying, under Intel's signature, that
+**V3. Binding.** `REPORTDATA == SHA-256(bundle/sha256sum.txt) ‖ 0x00 × 32` (§3.4).
+Otherwise fail. With V1 and V2 this is the CVM saying, under Intel's signature, that
 it obtained this certificate.
+
+**V4. OS image.** The triple (`MRTD`, `RTMR1`, `RTMR2`) MUST be an approved OS image
+(§8). Not approved: fail. `RTMR0` (VM shape) and `RTMR3` (per-instance) are not
+compared; RTMR0 SHOULD be reported. It comes before V5 and V6 because both rest on
+it: the event log is extended by the guest's own boot code, and `MRCONFIGID` is
+written by the host and made truthful only by the guest OS refusing to boot when the
+delivered `app-compose.json` does not hash to it. Each holds only if the OS is one
+that does so.
 
 **V5. Event log.** Replay the `imr == 3` entries of `event_log`, in order, from 48
 zero bytes:
@@ -370,12 +386,18 @@ Then the compose hash MUST be approved (§8). Not approved: fail. Approval canno
 decided (e.g. the stand-in needs the manifest and `app-compose/` has none for this
 compose hash): incomplete.
 
-**V7. OS image.** The triple (`MRTD`, `RTMR1`, `RTMR2`) MUST be an approved OS image
-(§8). Not approved: fail. `RTMR0` (VM shape) and `RTMR3` (per-instance) are not
-compared; RTMR0 SHOULD be reported. Why V7 is needed at all: the host writes
-`MRCONFIGID`, and what makes it truthful is the guest OS refusing to boot when the
-delivered `app-compose.json` does not hash to it — so the OS doing that check must
-be one that does it.
+How the steps line up with the live check's
+([`docs/verifying-the-gateway.md`](../docs/verifying-the-gateway.md)):
+
+| Live check | Here |
+|------------|------|
+| 1. Bundle integrity | V1, its manifest and domain parts |
+| 2. Quote authenticity | V2 |
+| 3. Bundle binding | V3 |
+| 4. Endpoint binding | V1, its name part: the certificate is named by its hash instead of served |
+| 5. Chain trust | none: a record proves nothing about public-root trust at the time |
+| 6. OS image | V4 |
+| 7. Code identity | V5 and V6 |
 
 ### 6.3 Result per certificate
 
@@ -409,7 +431,7 @@ t = max(not_before, T, issued)
 and every item of the capture — PCK certificate chain, TCB Info, QE Identity, PCK CRL,
 root CA CRL — MUST be valid at `t` (`issueDate`/`thisUpdate` ≤ t < `nextUpdate`, or
 within `notBefore`/`notAfter` for certificates). A record with no timestamp that
-verifies is evaluated at `max(not_before, issued)`, and can then fail V3 but not pass
+verifies is evaluated at `max(not_before, issued)`, and can then fail V2 but not pass
 it (§6.2).
 
 Every item is issued no later than `t` by construction, so the lower bound cannot
@@ -420,11 +442,11 @@ taken from those two alone would put the CRL in the future. (A DCAP library that
 checks only `nextUpdate`, as go-tdx-guest does, does not notice; the rule must hold
 regardless.) The upper bound is the one that can be missed, and missing it is not a
 finding: a capture past its earliest `nextUpdate` at `t` says nothing about `t`,
-since Intel may have issued different collateral by then, so it leaves V3 incomplete
+since Intel may have issued different collateral by then, so it leaves V2 incomplete
 rather than failed. That is what a timestamp obtained long after the capture
 produces; another capture in the record, taken nearer the timestamp, may still pass.
 
-**Why `T`.** The binding (V4) puts the quote after the certificate, but nothing in a
+**Why `T`.** The binding (V3) puts the quote after the certificate, but nothing in a
 quote or a capture puts it before any later instant, and a capture need not be
 contemporary with the quote beside it. Without `T`, a capture saved before a TCB
 recovery would verify a quote made at any later time, for any certificate issued
@@ -485,7 +507,7 @@ mainnet's. For a domain not listed here the caller names the environment.
 `keccak256(abi.encode(uint8 kind, bytes32 platform, bytes32 digest, bytes32 scopeHash))`
 with `scopeHash = keccak256(scope)`. For this section:
 
-| Value | Compose hash (V6) | OS image (V7) |
+| Value | Compose hash (V6) | OS image (V4) |
 | --- | --- | --- |
 | `kind` | 0 (`GATEWAY`) | 1 (`OS_IMAGE`) |
 | `platform` | `"dstack"`, left-aligned and zero-padded | same |
@@ -507,7 +529,7 @@ the leaf (RFC 6962 §3.3, extension `1.3.6.1.4.1.11129.2.4.2`). The verifier doe
 verify the SCTs' signatures: they are part of what the CA signed, and a CA is already
 trusted not to misrepresent issuance (Certificate Transparency is how that trust is
 checked). A leaf with no embedded SCT has no issuance time: unless the environment has
-no deployment, V6 and V7 are incomplete.
+no deployment, V4 and V6 are incomplete.
 
 *Time.* Times are compared through block timestamps, which are whole seconds: a block
 is at or before `I` when its timestamp is. The verifier reads the chain's latest
@@ -519,7 +541,7 @@ finalized block `F` once per run and reads every record at `F`; a deployment who
 deployment, by its **backfilled** records (below). If the environment has no
 deployment at `F`, the registry does not cover the certificate and the stand-in below
 applies. The verifier MUST report
-which source decided each of V6 and V7, and for the registry, which deployment and `F`.
+which source decided each of V4 and V6, and for the registry, which deployment and `F`.
 Records are not carried from one deployment to the next: a record published in a
 replaced deployment approves nothing issued after its `toBlock`.
 
@@ -545,7 +567,7 @@ from that long after the first deployment no certificate is judged this way. A
 version that was not in service at the first deployment is simply not backfilled, and
 its certificates fail.
 
-The RPC node cannot be verified by this check, and an unreachable one leaves V6 or V7
+The RPC node cannot be verified by this check, and an unreachable one leaves V4 or V6
 incomplete, never failed. The registry answers only those two questions: the steps
 before still decide that the quote is genuine and names these values.
 
@@ -606,7 +628,7 @@ Vectors live in `protocol/testdata/gateway-evidence/`, one JSON file per vector:
     "status": "attested",
     "records": [{
       "outcome": "pass",
-      "steps": {"V1": "pass", "V2": "pass", "V3": "pass", "V4": "pass", "V5": "pass", "V6": "pass", "V7": "pass"},
+      "steps": {"V1": "pass", "V2": "pass", "V3": "pass", "V4": "pass", "V5": "pass", "V6": "pass"},
       "compose_hash": "…",
       "mr_config_version": 3,
       "release": "release-2026.12.03.1",
@@ -630,7 +652,7 @@ without `.json`; a key that is not the content's SHA-256 is a deliberate mutatio
 against, pinned so a vector does not depend on what Sigstore serves on the day it
 runs. Vectors are offline (`online: false`): the collateral comes from the record,
 and the current-revocation check is reported as not run. No registry is consulted: the
-stand-in decides V6 and V7. The registry rule is tested by each implementation against
+stand-in decides V4 and V6. The registry rule is tested by each implementation against
 the real contract on a local chain, since what it reads is chain state, not files.
 
 A release MUST ship at least:
@@ -638,44 +660,44 @@ A release MUST ship at least:
 - **positive**: a real version-3 bundle from each of mainnet and staging, with
   collateral captured and a timestamp obtained at archiving time; a version-1 bundle
   if one can still be obtained, otherwise a note saying so;
-- **V1**: record filed under another certificate's hash;
-- **V2**: a manifest-listed file altered; a manifest with an escaped or path-bearing
-  name; a leaf that does not name the domain;
-- **V3**: one flipped byte in the quote signature; no collateral; no timestamp; a
+- **V1**: record filed under another certificate's hash; a manifest-listed file
+  altered; a manifest with an escaped or path-bearing name; a leaf that does not name
+  the domain;
+- **V2**: one flipped byte in the quote signature; no collateral; no timestamp; a
   timestamp over another record's quote; collateral that expired before the
   record's timestamp (incomplete, §7);
-- **V4**: manifest altered after the quote (binding mismatch); non-zero padding;
+- **V3**: manifest altered after the quote (binding mismatch); non-zero padding;
+- **V4**: a genuine bundle checked against an OS list without its image;
 - **V5**: an event log edited so it no longer replays;
 - **V6**: a genuine bundle whose compose matches no release; a log whose events admit
   no candidate document;
-- **V7**: a genuine bundle checked against an OS list without its image;
-- **aggregate**: a certificate with one forged record (fails V3) and one genuine record
+- **aggregate**: a certificate with one forged record (fails V2) and one genuine record
   (`attested`, the forged one reported); a certificate with only a record lacking
   collateral (`attestation_incomplete`).
 
 Negative vectors MUST be derived from real bundles by the stated mutation, so that
 every step before the targeted one passes and the vector isolates one failure.
 Steps after it may fail as a consequence, and the vector says so: a manifest
-mutation (V2) also breaks the binding (V4), because the quote binds the original.
+mutation (V1) also breaks the binding (V3), because the quote binds the original.
 A step before it can be affected the same way: an event-log mutation (V5) edits
-`quote.json`, which the record's timestamp covers, so V3 is incomplete.
+`quote.json`, which the record's timestamp covers, so V2 is incomplete.
 
 Three of the cases above cannot be derived from a real bundle by one mutation, and
 the current set omits them until a real source exists:
 
-- **V3, collateral expired before the timestamp**: needs a capture whose `nextUpdate`
+- **V2, collateral expired before the timestamp**: needs a capture whose `nextUpdate`
   precedes another record's timestamp, for the same FMSPC. Editing a capture's dates
-  breaks Intel's signature, which is a different V3 failure. The archive will hold
+  breaks Intel's signature, which is a different V2 failure. The archive will hold
   such a pair once a record is timestamped more than a collateral lifetime (about 30
   days) after an earlier capture; the vector then gives the later record the earlier
-  capture, and expects V3 incomplete.
-- **V4, non-zero padding**: the padding is inside the signed quote, so changing it
-  fails V3 first. Only a CVM that emits such a quote can produce one.
+  capture, and expects V2 incomplete.
+- **V3, non-zero padding**: the padding is inside the signed quote, so changing it
+  fails V2 first. Only a CVM that emits such a quote can produce one.
 - **V6, a log that admits no candidate document**: the edited log must still replay
   to the quote's RTMR3, or V5 fails first; that takes a CVM, not an edit.
 
 The archive holds no version-1 bundle (every gateway record on file is version 3),
-so the set has none. `v3-no-collateral` serves as the incomplete aggregate case:
+so the set has none. `v2-no-collateral` serves as the incomplete aggregate case:
 it is a certificate whose only record lacks collateral. `README.md` in the vector
 directory says how the set is generated.
 
@@ -683,15 +705,15 @@ directory says how the set is generated.
 
 | Invariant | Archiver | Verifier |
 |-----------|----------|----------|
-| bundle internally consistent (V2, V4 without DCAP) | SHOULD refuse to store, to catch damaged fetches early | **MUST** (§6) — the archiver is untrusted |
+| bundle internally consistent (V1, V3 without DCAP) | SHOULD refuse to store, to catch damaged fetches early | **MUST** (§6) — the archiver is untrusted |
 | bundle fetched from a per-CVM address, not the domain (§5.1) | **MUST** | cannot check: the record does not prove where it came from, which is why nothing in §6 depends on it |
 | no record replaces another (§5.1) | **MUST** | partly: a missing genuine record shows as `no_record` / `attestation_*`, never as `attested` |
 | collateral captured near first sight (§5.2) | **MUST** | uses whatever is there; a late capture can only cause a false negative, and an early one is held to the timestamp (§7) |
-| timestamp obtained in the same run (§5.4) | **MUST** | takes the earliest that verifies; none leaves V3 incomplete, a late one can only cause a false negative |
+| timestamp obtained in the same run (§5.4) | **MUST** | takes the earliest that verifies; none leaves V2 incomplete, a late one can only cause a false negative |
 | record names equal recomputed hashes (V1) | by construction | **MUST** |
 | `app-compose/` files named by their SHA-256 (§5.1) | by construction | recomputes (§4) |
 | `index.json` lists every record (§5.3) | SHOULD | MUST NOT rely on it for completeness; takes only paths from it |
-| every remaining step (V3–V7) | MAY, for early warning | **MUST** |
+| every remaining step (V2–V6) | MAY, for early warning | **MUST** |
 
 ## 11. Open questions
 

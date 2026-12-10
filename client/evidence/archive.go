@@ -48,8 +48,18 @@ const (
 	NoRecord              Status = "no_record"
 )
 
-// Step names, in order.
-var StepNames = [...]string{"V1", "V2", "V3", "V4", "V5", "V6", "V7"}
+// Step names, in order (§6.2).
+var StepNames = [...]string{"V1", "V2", "V3", "V4", "V5", "V6"}
+
+// The steps, as indexes into StepNames and RecordResult.Steps.
+const (
+	StepEvidence     = iota // V1: the record holds the certificate under test, unaltered
+	StepQuote               // V2: Intel signed the quote
+	StepBinding             // V3: the quote binds the bundle
+	StepOSImage             // V4: the OS image is approved
+	StepEventLog            // V5: the event log replays to RTMR3
+	StepCodeIdentity        // V6: the compose hash is approved
+)
 
 // StepResult is one step of one record.
 type StepResult struct {
@@ -62,7 +72,7 @@ type StepResult struct {
 type CurrentQuoteCheck struct {
 	// Ran is false when current collateral could not be obtained.
 	Ran bool
-	// Revoked fails V3: Intel has revoked the quote's PCK certificate or its CA.
+	// Revoked fails V2: Intel has revoked the quote's PCK certificate or its CA.
 	Revoked bool
 	// Err is the verification error under current collateral, or why it did not run.
 	Err error
@@ -74,15 +84,15 @@ type ArchiveConfig struct {
 	// bytes) at the evaluation time §7 defines, max(floor, the capture's issue date),
 	// where floor is the latest of the leaf's notBefore and the quote's timestamp, and
 	// returns that time. incomplete reports a check that could not run (a capture
-	// lacking an item, an unsupported quote version); otherwise a non-nil err fails V3.
+	// lacking an item, an unsupported quote version); otherwise a non-nil err fails V2.
 	VerifyQuote func(raw, capture []byte, floor time.Time) (t time.Time, incomplete bool, err error)
 	// VerifyTimestamp verifies one timestamp file (§5.4) as a Sigstore bundle over the
 	// artifact whose SHA-256 is digest, and returns the instant it shows the artifact
 	// existed by, and who obtained it (for the report). An error makes the file not
 	// count; it never fails the record, since anyone can add one. Nil: no timestamp is
-	// checked, which leaves V3 at best incomplete.
+	// checked, which leaves V2 at best incomplete.
 	VerifyTimestamp func(digest [32]byte, bundle []byte) (t time.Time, signer string, err error)
-	// CurrentQuote, when set, checks raw against current collateral (§6.2 V3, §7). Nil
+	// CurrentQuote, when set, checks raw against current collateral (§6.2 V2, §7). Nil
 	// is an offline run: the check is reported as not run.
 	CurrentQuote func(raw []byte) CurrentQuoteCheck
 	// Releases are the approved compose files (§8 stand-in): a compose hash is approved
@@ -95,11 +105,11 @@ type ArchiveConfig struct {
 	// entirely never reads the list. It is called once per record that needs it, so it
 	// should remember its answer.
 	LoadReleases func() ([]ExpectedCompose, error)
-	// OSImages are the approved OS images (§8 stand-in). Empty leaves V7 incomplete
+	// OSImages are the approved OS images (§8 stand-in). Empty leaves V4 incomplete
 	// when the stand-in decides.
 	OSImages []OSImage
 	// Registry, when set, checks a record against the registry (§8) for a certificate
-	// issued at issued (zero: the leaf embeds no SCT). It decides V6 and V7 for every
+	// issued at issued (zero: the leaf embeds no SCT). It decides V4 and V6 for every
 	// certificate it covers; the stand-in decides the rest. Nil: the stand-in decides
 	// everything, as before the registry existed (tests, and builds that pin no chain).
 	Registry func(kind uint8, digest [32]byte, issued time.Time) registry.Verdict
@@ -116,7 +126,7 @@ type RecordResult struct {
 	NotBefore       time.Time
 	NotAfter        time.Time
 	DCAPTime        time.Time // §7 evaluation time of the capture that passed
-	Capture         string    // the capture file that passed V3
+	Capture         string    // the capture file that passed V2
 	Timestamp       time.Time // the earliest verified timestamp over quote.json (§5.4)
 	TimestampFile   string    // the file it came from
 	TimestampSigner string    // who obtained it
@@ -135,7 +145,7 @@ type RecordResult struct {
 	KMSNode     string
 	// Issued is the leaf's issuance time (§8): its earliest embedded SCT.
 	Issued time.Time
-	// ComposeApproval and OSImageApproval say which source decided V6 and V7 (§8):
+	// ComposeApproval and OSImageApproval say which source decided V6 and V4 (§8):
 	// the registry's verdict, or nil for the stand-in.
 	ComposeApproval *registry.Verdict
 	OSImageApproval *registry.Verdict
@@ -239,96 +249,94 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 	}
 	defer func() { r.Outcome = recordOutcome(r.Steps[:]) }()
 
-	// V1 — names.
+	// V1 — evidence on file: the names, the manifest, the domain.
+	var leaf *x509.Certificate
 	certPEM, certErr := read(certName(domain))
 	quoteJSON, quoteErr := read(quoteName)
-	var leaf *x509.Certificate
-	switch {
-	case certErr != nil:
-		set(0, failf("%s: %v", certName(domain), certErr))
-	case quoteErr != nil:
-		set(0, failf("%s: %v", quoteName, quoteErr))
-	default:
+	manifest, manifestErr := read(manifestName)
+	set(StepEvidence, func() StepResult {
+		switch {
+		case certErr != nil:
+			return failf("%s: %v", certName(domain), certErr)
+		case quoteErr != nil:
+			return failf("%s: %v", quoteName, quoteErr)
+		}
 		chain, err := parseCertChain(certPEM)
 		if err != nil {
-			set(0, failf("%s: %v", certName(domain), err))
-			break
+			return failf("%s: %v", certName(domain), err)
 		}
 		leaf = chain[0]
 		r.NotBefore, r.NotAfter = leaf.NotBefore.UTC(), leaf.NotAfter.UTC()
 		r.Issued, _ = IssuanceTime(leaf)
 		certSum, quoteSum := sha256.Sum256(leaf.Raw), sha256.Sum256(quoteJSON)
-		switch c, q := hex.EncodeToString(certSum[:]), hex.EncodeToString(quoteSum[:]); {
-		case c != certDir:
-			set(0, failf("filed under certificate %s but holds %s", certDir, c))
-		case q != quoteDir:
-			set(0, failf("filed under quote %s but holds %s", quoteDir, q))
-		default:
-			set(0, pass("directory names are the certificate's and quote.json's SHA-256"))
+		if c := hex.EncodeToString(certSum[:]); c != certDir {
+			return failf("filed under certificate %s but holds %s", certDir, c)
 		}
-	}
+		if q := hex.EncodeToString(quoteSum[:]); q != quoteDir {
+			return failf("filed under quote %s but holds %s", quoteDir, q)
+		}
+		if manifestErr != nil {
+			return failf("%s: %v", manifestName, manifestErr)
+		}
+		return checkBundleFiles(manifest, read, domain, leaf)
+	}())
 
-	// V2 — bundle integrity.
-	manifest, err := read(manifestName)
-	if err != nil {
-		set(1, failf("%s: %v", manifestName, err))
-	} else {
-		set(1, checkBundleFiles(manifest, read, domain, leaf))
-	}
-
-	// V3 — quote authenticity.
+	// V2 — quote authenticity.
 	if quoteErr != nil {
-		notRun(2, "no quote.json")
+		notRun(StepQuote, "no quote.json")
 		return r
 	}
 	raw, err := attest.DecodeQuoteResponse(quoteJSON)
 	if err != nil {
-		set(2, failf("%v", err))
-		notRun(3, "the quote does not decode")
+		set(StepQuote, failf("%v", err))
+		notRun(StepBinding, "the quote does not decode")
 		return r
 	}
 	if len(raw) < 2 || raw[0] != 4 || raw[1] != 0 {
-		set(2, incompletef("quote version is not 4, the only one this version of the spec defines"))
-		notRun(3, "the quote is not version 4")
+		set(StepQuote, incompletef("quote version is not 4, the only one this version of the spec defines"))
+		notRun(StepBinding, "the quote is not version 4")
 		return r
 	}
 	if leaf == nil {
-		set(2, incompletef("no certificate to take the evaluation time from"))
+		set(StepQuote, incompletef("no certificate to take the evaluation time from"))
 	} else {
-		set(2, checkQuote(fsys, dir, raw, quoteJSON, leaf.NotBefore, cfg, &r))
+		set(StepQuote, checkQuote(fsys, dir, raw, quoteJSON, leaf.NotBefore, cfg, &r))
 	}
 
-	// Everything below reads the quote body. If V3 did not pass these are computed for
+	// Everything below reads the quote body. If V2 did not pass these are computed for
 	// the report but cannot make the record pass (§6.2).
 	body, err := attest.ParseTDXQuoteBody(raw)
 	if err != nil {
-		notRun(3, err.Error())
+		notRun(StepBinding, err.Error())
 		return r
 	}
 	r.RTMR0 = hex.EncodeToString(body.Measurement.RTMR0[:])
 
-	// V4 — binding.
+	// V3 — binding.
 	switch {
 	case manifest == nil:
-		set(3, incompletef("no %s to bind", manifestName))
+		set(StepBinding, incompletef("no %s to bind", manifestName))
 	default:
 		if err := attest.VerifyEvidenceReportData(body.ReportData, manifest); err != nil {
-			set(3, failf("%v", err))
+			set(StepBinding, failf("%v", err))
 		} else {
-			set(3, pass("report_data == SHA-256(%s) ‖ 0×32", manifestName))
+			set(StepBinding, pass("report_data == SHA-256(%s) ‖ 0×32", manifestName))
 		}
 	}
+
+	// V4 — OS image. Before the event log and code identity, which both rest on it.
+	set(StepOSImage, checkOSImageArchived(body.Measurement, cfg, &r))
 
 	// V5 — event log, needed only by a version-3 mr_config_id.
 	r.MRConfigVersion = int(body.MRConfigID[0])
 	if r.MRConfigVersion != 3 {
-		set(4, StepResult{Skipped, fmt.Sprintf("mr_config_id version %d does not need the event log", r.MRConfigVersion)})
+		set(StepEventLog, StepResult{Skipped, fmt.Sprintf("mr_config_id version %d does not need the event log", r.MRConfigVersion)})
 	} else if log, err := replayRTMR3(quoteJSON, body.Measurement.RTMR3); errors.Is(err, ErrNoEventLog) {
-		set(4, incompletef("quote.json carries no event log"))
+		set(StepEventLog, incompletef("quote.json carries no event log"))
 	} else if err != nil {
-		set(4, failf("%v", err))
+		set(StepEventLog, failf("%v", err))
 	} else {
-		set(4, pass("the event log replays to RTMR3"))
+		set(StepEventLog, pass("the event log replays to RTMR3"))
 		// The boot events, as the V3 document is rebuilt from them (mrconfig.go):
 		// nothing after system-ready names the CVM.
 		f := bootFactsFrom(log)
@@ -337,19 +345,16 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 	}
 
 	// V6 — code identity.
-	if r.Steps[4].Outcome == Fail || r.Steps[4].Outcome == Incomplete {
-		set(5, incompletef("not checked: the event log did not replay"))
+	if o := r.Steps[StepEventLog].Outcome; o == Fail || o == Incomplete {
+		set(StepCodeIdentity, incompletef("not checked: the event log did not replay"))
 	} else {
-		set(5, checkCodeIdentityArchived(fsys, quoteJSON, body, cfg, &r))
+		set(StepCodeIdentity, checkCodeIdentityArchived(fsys, quoteJSON, body, cfg, &r))
 	}
-
-	// V7 — OS image.
-	set(6, checkOSImageArchived(body.Measurement, cfg, &r))
 	return r
 }
 
-// checkBundleFiles is V2: the manifest parses, names what it must, and every file it
-// lists is in the bundle with that digest; the leaf names the domain.
+// checkBundleFiles is the rest of V1: the manifest parses, names what it must, and
+// every file it lists is in the bundle with that digest; the leaf names the domain.
 func checkBundleFiles(manifest []byte, read func(string) ([]byte, error), domain string, leaf *x509.Certificate) StepResult {
 	entries, err := parseManifest(manifest)
 	if err != nil {
@@ -381,7 +386,7 @@ func checkBundleFiles(manifest []byte, read func(string) ([]byte, error), domain
 	return failf("the leaf does not name %s (names: %s)", domain, strings.Join(leaf.DNSNames, ", "))
 }
 
-// checkQuote is V3: some collateral capture in the record verifies the quote at its
+// checkQuote is V2: some collateral capture in the record verifies the quote at its
 // §7 time, and, when online, Intel has not revoked its PCK certificate since.
 func checkQuote(fsys fs.FS, dir string, raw, quoteJSON []byte, notBefore time.Time, cfg ArchiveConfig, r *RecordResult) StepResult {
 	if cfg.CurrentQuote != nil {
@@ -534,7 +539,7 @@ func checkCodeIdentityArchived(fsys fs.FS, quoteJSON []byte, body attest.QuoteBo
 	return pass("compose hash %s is release %s", r.ComposeHash, label)
 }
 
-// checkOSImageArchived is V7: the guest OS approved (§8), by the registry when it covers
+// checkOSImageArchived is V4: the guest OS approved (§8), by the registry when it covers
 // the certificate, otherwise by the stand-in allowlist.
 func checkOSImageArchived(m attest.Measurement, cfg ArchiveConfig, r *RecordResult) StepResult {
 	if v, decided := registryDecides(cfg, registry.KindOSImage, OSImageDigest(attest.BootChainOf(m)), r); decided {

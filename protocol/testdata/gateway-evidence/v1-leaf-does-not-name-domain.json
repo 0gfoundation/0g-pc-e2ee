@@ -1,6 +1,6 @@
 {
-  "name": "v2-leaf-does-not-name-domain",
-  "description": "A staging bundle renamed as a router-api.0g.ai bundle: the leaf does not name the domain. V4 fails too.",
+  "name": "v1-leaf-does-not-name-domain",
+  "description": "A staging bundle renamed as a router-api.0g.ai bundle: the leaf does not name the domain. V3 fails too.",
   "domain": "router-api.0g.ai",
   "cert_sha256": "e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
   "records": [
@@ -50,13 +50,12 @@
       {
         "outcome": "fail",
         "steps": {
-          "V1": "pass",
-          "V2": "fail",
-          "V3": "pass",
-          "V4": "fail",
+          "V1": "fail",
+          "V2": "pass",
+          "V3": "fail",
+          "V4": "pass",
           "V5": "pass",
-          "V6": "incomplete",
-          "V7": "pass"
+          "V6": "incomplete"
         }
       }
     ]

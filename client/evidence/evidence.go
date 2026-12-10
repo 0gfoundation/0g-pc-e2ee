@@ -28,7 +28,13 @@
 //     can be told apart from a real trust failure. Separate does not mean optional:
 //     it is what rules out an interceptor presenting its own attested CVM (see
 //     Report.ChainTrustErr).
-//  6. **Code identity** — *which* configuration, and therefore which container
+//  6. **OS image** — `mr_config_id` is chosen by the untrusted host, so step 7
+//     stands up only because the guest OS refuses to boot when that register
+//     disagrees with the app-compose actually delivered. Trusting that means
+//     trusting the OS doing it, so the quote's image registers (MRTD, RTMR1, RTMR2)
+//     must be ones this verifier accepts. RTMR0 is excluded: it records the VM shape,
+//     which this check does not depend on. See OSImageCheck and Config.OSImages.
+//  7. **Code identity** — *which* configuration, and therefore which container
 //     images, the CVM booted. The verified quote's `mr_config_id` carries the
 //     dstack `compose_hash` (SHA-256 over the bytes of the CVM's
 //     `app-compose.json`), so this needs no event-log replay: the register is
@@ -36,29 +42,23 @@
 //     `sha256 == compose_hash` authenticates them, and the `docker_compose_file`
 //     they carry is then compared against the manifest that was published. See
 //     CodeIdentity.
-//  7. **OS image** — `mr_config_id` is chosen by the untrusted host, so step 6
-//     stands up only because the guest OS refuses to boot when that register
-//     disagrees with the app-compose actually delivered. Trusting that means
-//     trusting the OS doing it, so the quote's image registers (MRTD, RTMR1, RTMR2)
-//     must be ones this verifier accepts. RTMR0 is excluded: it records the VM shape,
-//     which this check does not depend on. See OSImageCheck and Config.OSImages.
 //
 // # What a pass means
 //
 // Steps 1–5 are self-contained: point Check at a domain and it answers "is a
 // genuine TEE serving the certificate its own quote committed to".
 //
-// Step 6 needs material, because a hash has no preimage of its own: the app-compose
+// Step 7 needs material, because a hash has no preimage of its own: the app-compose
 // bytes (Config.AppCompose, or fetched — Config.BaseDomain, or derived from DNS) and
 // the compose text to compare against (Config.ExpectComposeFiles). Their source need
 // not be trusted, since the compose_hash from the quote anchors them; but without
 // them compose_hash and app_id are only opaque values to eyeball — enough to notice
 // that a deployment changed, not enough to say what it runs.
 //
-// Step 7 needs an allowlist, which ships embedded (see Config.OSImages) so a caller
+// Step 6 needs an allowlist, which ships embedded (see Config.OSImages) so a caller
 // supplies nothing. While it is empty the step reports "not pinned" rather than
 // failing, and code identity is evidence rather than proof: nothing then establishes
-// that the guest enforced step 6's binding at all.
+// that the guest enforced step 7's binding at all.
 //
 // Report.Note carries whichever of these caveats apply, so a partial result cannot be
 // presented as a full one. One survives even a complete run: an image referenced by a
@@ -67,7 +67,7 @@
 // text it authenticates.
 //
 // Everything here is read-only: HTTP GETs of the public evidence files and (for
-// step 6) the platform's guest-agent Info endpoint, one TLS handshake, plus
+// step 7) the platform's guest-agent Info endpoint, one TLS handshake, plus
 // whatever collateral the DCAP verifier fetches.
 package evidence
 
@@ -171,7 +171,7 @@ type Config struct {
 	// NoDNSDiscovery disables the DNS lookups — the base domain and the app_id. Set
 	// it to keep the run to the endpoint and the inputs given.
 	NoDNSDiscovery bool
-	// OSImages is the allowlist of acceptable OS-image boot chains (step 7). Nil loads
+	// OSImages is the allowlist of acceptable OS-image boot chains (step 6). Nil loads
 	// the embedded builtin, which is what makes the check need no configuration; pass
 	// an explicitly empty slice to disable it, or your own entries to override.
 	//
@@ -410,7 +410,7 @@ type Report struct {
 	// ReportData is the verified quote's raw report_data, surfaced for diagnosis.
 	ReportData [64]byte
 	// MRConfigID is the verified quote's mr_config_id, which carries the dstack
-	// compose_hash (step 6). MRConfigIDErr is set if it could not be re-read from
+	// compose_hash (step 7). MRConfigIDErr is set if it could not be re-read from
 	// the verified quote bytes.
 	MRConfigID    [48]byte
 	MRConfigIDErr error
@@ -454,11 +454,11 @@ type Report struct {
 	ChainTrustErr error
 
 	// Code is the code-identity result: which configuration — and therefore which
-	// container images — the CVM booted (step 6). Only the checks the caller asked
+	// container images — the CVM booted (step 7). Only the checks the caller asked
 	// for are performed; see CodeIdentity.
 	Code CodeIdentity
 
-	// OSImage is the OS-image check (step 7): whether MRTD/RTMR1/RTMR2 are an
+	// OSImage is the OS-image check (step 6): whether MRTD/RTMR1/RTMR2 are an
 	// OS image this verifier accepts. It is what makes Code meaningful rather than
 	// self-reported — see Config.OSImages.
 	OSImage OSImageCheck
@@ -740,7 +740,7 @@ func (c *Checker) Check(ctx context.Context, domain string) (rep Report, err err
 			rep.QuoteErr = verr
 		} else {
 			rep.Measurement, rep.ReportData = m, rd
-			// mr_config_id (for step 6) is not on the QuoteParser seam, which carries only
+			// mr_config_id (for step 7) is not on the QuoteParser seam, which carries only
 			// what SPEC §4.4 needs. Re-read it structurally from the same bytes — safe
 			// ONLY here, after the parser above has verified the signature, and over
 			// exactly the bytes it verified. A structural parse of unverified bytes would
@@ -766,17 +766,17 @@ func (c *Checker) Check(ctx context.Context, domain string) (rep Report, err err
 	// matches is useful either way, and Pass already requires both.
 	c.checkServedCert(ctx, sess, host, name, certPEM, &rep)
 
-	// Step 6 — code identity, from the same verified quote.
-	c.checkCodeIdentity(ctx, &rep, sess, host)
-
-	// Step 7 — is the OS that enforced step 6's binding one we accept? Only meaningful
-	// once the quote verified; before that there is no measurement to compare.
+	// Step 6 — is the OS that will enforce step 7's binding one we accept? Only
+	// meaningful once the quote verified; before that there is no measurement to compare.
 	if rep.QuoteErr == nil {
 		rep.OSImage = CheckOSImage(c.osImages, rep.Measurement)
 	} else {
 		rep.OSImage = OSImageCheck{Configured: len(c.osImages) > 0,
 			Err: errors.New("not checked: the quote did not verify")}
 	}
+
+	// Step 7 — code identity, from the same verified quote.
+	c.checkCodeIdentity(ctx, &rep, sess, host)
 	return rep, nil
 }
 

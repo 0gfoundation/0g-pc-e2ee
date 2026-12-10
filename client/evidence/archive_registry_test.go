@@ -13,7 +13,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 )
 
-// The registry decides V6 and V7 for a certificate it covers, and the stand-in for one
+// The registry decides V4 and V6 for a certificate it covers, and the stand-in for one
 // it does not (§8). Run on a real record, with the registry's verdicts stubbed: the
 // registry's own reading of the chain is tested in client/registry.
 func TestArchiveRegistryDecides(t *testing.T) {
@@ -32,10 +32,10 @@ func TestArchiveRegistryDecides(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		outcome      registry.Outcome
-		standIn      bool // the stand-in has no approvals: it would leave V6, V7 incomplete
-		noDeployment bool // the registry gave up before choosing a deployment
-		v6, v7       evidence.Outcome
-		v6Has, v7Has string
+		standIn      bool             // the stand-in has no approvals: it would leave V4, V6 incomplete
+		noDeployment bool             // the registry gave up before choosing a deployment
+		v4, v6       evidence.Outcome // OS image, code identity
+		v4Has, v6Has string
 		cert         evidence.Status
 	}{
 		{"approved", registry.Approved, true, false, evidence.Pass, evidence.Pass, "mainnet registry 0x5FbDB", "mainnet registry 0x5FbDB", evidence.Attested},
@@ -45,7 +45,7 @@ func TestArchiveRegistryDecides(t *testing.T) {
 		// reached or is on the wrong chain, the finalized block cannot be read, or the
 		// leaf has no SCT.
 		{"unknown before a deployment is chosen", registry.Unknown, false, true, evidence.Incomplete, evidence.Incomplete, "could not be read: why", "could not be read: why", evidence.AttestationIncomplete},
-		{"not covered: the stand-in decides", registry.NotCovered, false, false, evidence.Pass, evidence.Pass, "is release", "dstack-0.6.5", evidence.Attested},
+		{"not covered: the stand-in decides", registry.NotCovered, false, false, evidence.Pass, evidence.Pass, "dstack-0.6.5", "is release", evidence.Attested},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fsys, cfg := vectorInput(t, v)
@@ -82,19 +82,21 @@ func TestArchiveRegistryDecides(t *testing.T) {
 			for i, want := range []struct {
 				o   evidence.Outcome
 				has string
-			}{{c.v6, c.v6Has}, {c.v7, c.v7Has}} {
-				s := r.Steps[5+i]
+			}{{c.v4, c.v4Has}, {c.v6, c.v6Has}} {
+				k := []int{evidence.StepOSImage, evidence.StepCodeIdentity}[i]
+				s := r.Steps[k]
 				if s.Outcome != want.o || !strings.Contains(s.Detail, want.has) {
-					t.Errorf("%s: %s %q, want %s containing %q", evidence.StepNames[5+i], s.Outcome, s.Detail, want.o, want.has)
+					t.Errorf("%s: %s %q, want %s containing %q", evidence.StepNames[k], s.Outcome, s.Detail, want.o, want.has)
 				}
 			}
-			if len(asked) != 2 || asked[0] != (ask{registry.KindGateway, composeHash}) || asked[1].kind != registry.KindOSImage {
+			// The OS image first: V4 comes before V6.
+			if len(asked) != 2 || asked[0].kind != registry.KindOSImage || asked[1] != (ask{registry.KindGateway, composeHash}) {
 				t.Fatalf("asked %+v", asked)
 			}
 			// SHA-256(MRTD ‖ RTMR1 ‖ RTMR2) of the record's registers, computed with
 			// Python's hashlib from the second os_images entry of the vector.
-			if asked[1].digest != osImageDigest {
-				t.Errorf("os image digest %s, want %s", asked[1].digest, osImageDigest)
+			if asked[0].digest != osImageDigest {
+				t.Errorf("os image digest %s, want %s", asked[0].digest, osImageDigest)
 			}
 			decidedByRegistry := c.outcome != registry.NotCovered
 			if (loads > 0) == decidedByRegistry {
@@ -107,7 +109,7 @@ func TestArchiveRegistryDecides(t *testing.T) {
 	}
 }
 
-// An RPC node that cannot be reached leaves V6 and V7 incomplete (§8), through the real
+// An RPC node that cannot be reached leaves V4 and V6 incomplete (§8), through the real
 // registry client: it gives up before choosing a deployment, so its verdict names none.
 func TestArchiveRegistryUnreachable(t *testing.T) {
 	v := loadVector(t, "positive-mainnet-side-b.json")
@@ -133,7 +135,7 @@ func TestArchiveRegistryUnreachable(t *testing.T) {
 		t.Errorf("status %s, want %s", res.Status, evidence.AttestationIncomplete)
 	}
 	r := res.Records[0]
-	for i := 5; i <= 6; i++ {
+	for _, i := range []int{evidence.StepOSImage, evidence.StepCodeIdentity} {
 		if s := r.Steps[i]; s.Outcome != evidence.Incomplete || !strings.Contains(s.Detail, "could not be read") {
 			t.Errorf("%s: %s %q, want incomplete: could not be read", evidence.StepNames[i], s.Outcome, s.Detail)
 		}

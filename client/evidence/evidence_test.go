@@ -318,7 +318,7 @@ func (f *fixture) checker(t *testing.T, cfg Config) *Checker {
 	}
 	// The fixture's quote carries synthetic measurements, which will never be in the
 	// real embedded allowlist — and now that the allowlist has entries, nil would mean
-	// "load the builtin" and fail step 7 in every test that never asked about it. An
+	// "load the builtin" and fail step 6 in every test that never asked about it. An
 	// explicitly empty slice disables the check; the osimage tests exercise it directly.
 	if cfg.OSImages == nil {
 		cfg.OSImages = []OSImage{}

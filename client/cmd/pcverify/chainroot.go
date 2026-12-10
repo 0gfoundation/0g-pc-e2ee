@@ -9,7 +9,7 @@ package main
 // compose limits the choice to the networks built into the gateway, and the gateway
 // reports the one it got at /v1/gateway/identity. So the report is read here, over a
 // connection pinned to the certificate step 4 bound to the quote: what answers is the
-// attested code, and it is believed exactly as far as code identity (step 6) says
+// attested code, and it is believed exactly as far as code identity (step 7) says
 // which code that is.
 
 import (
@@ -139,7 +139,7 @@ func reportChain(ctx context.Context, out io.Writer, cc chainCheck, rep endpoint
 	case errors.Is(err, errNoChainReport):
 		// Builds from before the report could not be pointed off mainnet at all: their
 		// compose referenced no network, RPC or contract variable, so the defaults
-		// compiled into them were the only root. Which compose is the one step 6 says.
+		// compiled into them were the only root. Which compose is the one step 7 says.
 		ok := cc.want == chain.NetworkMainnet
 		fmt.Fprintf(out, "%s chain              mainnet, the only network a build that does not report one can use (want %s)\n",
 			mark(ok), cc.want)

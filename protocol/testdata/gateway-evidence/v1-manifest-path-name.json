@@ -1,6 +1,6 @@
 {
-  "name": "v2-manifest-escaped-name",
-  "description": "The manifest gains a GNU-escaped entry. V4 fails too: the quote binds the original manifest.",
+  "name": "v1-manifest-path-name",
+  "description": "The manifest gains an entry whose name is a path. V3 fails too.",
   "domain": "router-api-staging.0g.ai",
   "cert_sha256": "e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
   "records": [
@@ -9,7 +9,7 @@
         "bundle/acme-account.json": "sha256:bb201fc9eef0594878cc156c70ddb5d3569197dd4d0644511893fb71699a8d5a",
         "bundle/cert-router-api-staging.0g.ai.pem": "sha256:2ba497ef3087577d167e2ee37d9757248b0aa73d020de900ba49374270959250",
         "bundle/quote.json": "sha256:32f3691f019ea690996b93a33498044637243fecf8646f56605c93984d32b374",
-        "bundle/sha256sum.txt": "sha256:6e275e3a1b1d4d6b60e05c99842676b5e4b27dfaa0e3f33d81c342b7d2c247d3",
+        "bundle/sha256sum.txt": "sha256:7ef5cfc10d2359a20e8de747d184ef0f46af669a955b52c1365d6cc9c8bd9fcc",
         "collateral/20261207T072019Z.json": "sha256:310b864b6d933e895a737f35d4f75fc14858116a7a7f253e225541bd231432cc",
         "timestamps/20261207T133919Z.sigstore.json": "sha256:b0361572537dd7269ad6f6b294c4a46d975cb92ff19e60715ecfbbd21120d705"
       },
@@ -52,13 +52,12 @@
       {
         "outcome": "fail",
         "steps": {
-          "V1": "pass",
-          "V2": "fail",
-          "V3": "pass",
-          "V4": "fail",
+          "V1": "fail",
+          "V2": "pass",
+          "V3": "fail",
+          "V4": "pass",
           "V5": "pass",
-          "V6": "pass",
-          "V7": "pass"
+          "V6": "pass"
         }
       }
     ]
