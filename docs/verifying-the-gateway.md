@@ -92,6 +92,7 @@ gateway            router-api.0g.ai
   issuer           CN=E5,O=Let's Encrypt,C=US
   not after        2026-11-05T14:35:22Z
 ✓ chain trust        validates for router-api.0g.ai
+✓ os image           dstack-nvidia-0.5.4.1
 ✓ compose_hash       55d872aa…
   app_id           08f84bbaee1e78db04d3623eb564ad486b41f7fe (_dstack-app-address TXT)
   key provider     kms, which holds this app's keys (not judged)
@@ -101,7 +102,6 @@ gateway            router-api.0g.ai
   app name         0g-pc-gateway-a-1
   allowed_envs     ZG_GATEWAY_ROUTER_URL DNS_SETUP_MODE DOMAIN …
 ✓ compose file       matches release-2026.08.07.1 byte-for-byte
-✓ os image           dstack-nvidia-0.5.4.1
 ✓ chain              mainnet, as the gateway reports it (want mainnet)
   rpc              https://evmrpc.0g.ai
   contract         0x47340d900bdFec2BD393c626E12ea0656F938d84
@@ -125,7 +125,7 @@ A matched `os image` prints only the name. An image **not** in the allowlist is 
 
 The names in parentheses are what the allowlist **contains** — every entry, not what was
 observed; the four lines under them are the observation. `rtmr0` is listed apart because nothing compares
-it (see step 7).
+it (see step 6).
 
 The last line, `chain`, is the one value the evidence bundle cannot show: which 0G
 network the gateway grounds providers against (trust-chain hop 5). A deployment
@@ -251,7 +251,26 @@ CA roots, exactly as your browser would check it. This ties the connection to th
 you asked for; without it, someone who can intercept your traffic and runs their own
 enclave satisfies every other check with their own quote, bundle and matching certificate.
 
-**6. Code identity.** The quote's `mr_config_id` register carries
+**6. OS image.** `mr_config_id` is supplied by the (untrusted) host when the enclave is
+built, so code identity (step 7) needs one more thing to stand up: the guest OS reads its own quote at
+boot, compares `mr_config_id` against the manifest it actually received, and **refuses to
+boot on a mismatch**. Trusting that means trusting the code doing it — which is what the
+quote's `MRTD`, `RTMR1` and `RTMR2` record: the virtual firmware, the kernel, and the
+kernel cmdline (carrying the rootfs dm-verity hash) plus the initrd. Between them they
+cover every piece of code that performs the boot-time check. The tool compares them
+against an allowlist built into the binary, so nobody has to supply a value; see
+[current limits](#current-limits) for whether the deployment you are checking is covered
+yet.
+
+Two of the five registers are deliberately *not* pinned. **`RTMR3`** carries
+per-application and per-instance runtime events, so it legitimately differs between two
+replicas of one deployment — and step 7 pins the application, more precisely.
+**`RTMR0`** records the *VM shape* (vCPU count, memory, device and ACPI layout), which
+this step does not need to establish: changing the vCPU count does not change the code
+that enforces the binding. It is printed, so a shape change stays visible; it just is not
+compared.
+
+**7. Code identity.** The quote's `mr_config_id` register carries
 `compose_hash` — the SHA-256 of the CVM's `app-compose.json`, the manifest that
 embeds the `docker-compose` text verbatim. So the quote commits to the deployment
 configuration, and therefore to the container image digests. Fetch that manifest
@@ -268,25 +287,6 @@ this against the newest 5 by default and reports **which** release is live.
 > across compose upgrades, so `compose_hash[:20]` is the app_id only until the first
 > upgrade, if ever. It is read from DNS (`_dstack-app-address`) and used only to locate the
 > manifest, never as evidence.
-
-**7. OS image.** `mr_config_id` is supplied by the (untrusted) host when the enclave is
-built, so step 6 needs one more thing to stand up: the guest OS reads its own quote at
-boot, compares `mr_config_id` against the manifest it actually received, and **refuses to
-boot on a mismatch**. Trusting that means trusting the code doing it — which is what the
-quote's `MRTD`, `RTMR1` and `RTMR2` record: the virtual firmware, the kernel, and the
-kernel cmdline (carrying the rootfs dm-verity hash) plus the initrd. Between them they
-cover every piece of code that performs the boot-time check. The tool compares them
-against an allowlist built into the binary, so nobody has to supply a value; see
-[current limits](#current-limits) for whether the deployment you are checking is covered
-yet.
-
-Two of the five registers are deliberately *not* pinned. **`RTMR3`** carries
-per-application and per-instance runtime events, so it legitimately differs between two
-replicas of one deployment — and step 6 already pins the application, more precisely.
-**`RTMR0`** records the *VM shape* (vCPU count, memory, device and ACPI layout), which
-this step does not need to establish: changing the vCPU count does not change the code
-that enforces the binding. It is printed, so a shape change stays visible; it just is not
-compared.
 
 ---
 
@@ -556,7 +556,7 @@ report, and the route is not mounted at all).
 TDX is broken, this collapses — as does every other confidential-computing claim.
 This is the irreducible assumption.
 
-**The dstack OS image, and whoever published it.** Step 7 above. What you are trusting is
+**The dstack OS image, and whoever published it.** Step 6 above. What you are trusting is
 that the measurements in the allowlist really are the audited dstack OS — checkable rather
 than asserted: [`client/evidence/osimages.json`](../client/evidence/osimages.json)
 records, per entry, the exact release it was computed from and that release's
@@ -641,7 +641,7 @@ safest. Run with `-strict` to make the skips fatal outright. What you must not d
 treat `3` as success: an unreachable GitHub would then read as a full pass on the very
 check that catches a deployment running unpublished code.
 
-**The OS-image allowlist covers the images 0G deploys on, and nothing else.** Step 7
+**The OS-image allowlist covers the images 0G deploys on, and nothing else.** Step 6
 checks against [`client/evidence/osimages.json`](../client/evidence/osimages.json), which
 is populated — but only with images whose measurements were **derived from the published
 release**, never copied off a running machine, and then confirmed against a live quote.
@@ -736,9 +736,9 @@ offline.
 
 If you would rather not run our binary, steps 1, 4 and 5 are four tools — `curl`,
 `openssl`, `jq`, `sha256sum`. The others depend on something more, called out where they
-appear: step 2 needs a DCAP verifier, steps 3 and 6 need the verified quote body it
+appear: step 2 needs a DCAP verifier, steps 3 and 7 need the verified quote body it
 produces (reading those registers from the unsigned copies in `quote.json` would make the
-exercise circular), and step 7 needs `dstack-mr` and the image. `DOMAIN`
+exercise circular), and step 6 needs `dstack-mr` and the image. `DOMAIN`
 is the gateway; the checks are numbered as above.
 
 ```bash
@@ -784,7 +784,7 @@ them would make the whole exercise circular. In the verified body, `report_data`
 32-byte `compose_hash`, then zero padding.
 
 ```bash
-# --- 6. code identity ---
+# --- 7. code identity ---
 # The app_id is the name the PLATFORM routes by. It is NOT compose_hash[:20]: dstack
 # fixes it when the app is created and keeps it across upgrades, so the two agree only
 # until the first redeploy. Read it from the record the platform itself routes this

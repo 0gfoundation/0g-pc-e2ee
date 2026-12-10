@@ -1,15 +1,16 @@
 {
-  "name": "v3-no-collateral",
-  "description": "A genuine record without a collateral capture: the quote cannot be verified offline.",
+  "name": "v1-file-altered",
+  "description": "acme-account.json altered after archiving; the manifest (and so the binding) is unchanged.",
   "domain": "router-api-staging.0g.ai",
   "cert_sha256": "e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
   "records": [
     {
       "files": {
-        "bundle/acme-account.json": "sha256:bb201fc9eef0594878cc156c70ddb5d3569197dd4d0644511893fb71699a8d5a",
+        "bundle/acme-account.json": "sha256:403c8e981958eb365e334bcd48f19b7b48c6fb55a58b7c43394b594548863c62",
         "bundle/cert-router-api-staging.0g.ai.pem": "sha256:2ba497ef3087577d167e2ee37d9757248b0aa73d020de900ba49374270959250",
         "bundle/quote.json": "sha256:32f3691f019ea690996b93a33498044637243fecf8646f56605c93984d32b374",
         "bundle/sha256sum.txt": "sha256:1a87d04f07cb4f76e4bb118686e6918bde65db815403c0a2fbc6618a244f511e",
+        "collateral/20261207T072019Z.json": "sha256:310b864b6d933e895a737f35d4f75fc14858116a7a7f253e225541bd231432cc",
         "timestamps/20261207T133919Z.sigstore.json": "sha256:b0361572537dd7269ad6f6b294c4a46d975cb92ff19e60715ecfbbd21120d705"
       },
       "dir": {
@@ -46,18 +47,17 @@
   "sigstore_trusted_root": "sha256:6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66",
   "online": false,
   "expect": {
-    "status": "attestation_incomplete",
+    "status": "attestation_failed",
     "records": [
       {
-        "outcome": "incomplete",
+        "outcome": "fail",
         "steps": {
-          "V1": "pass",
+          "V1": "fail",
           "V2": "pass",
-          "V3": "incomplete",
+          "V3": "pass",
           "V4": "pass",
           "V5": "pass",
-          "V6": "pass",
-          "V7": "pass"
+          "V6": "pass"
         }
       }
     ]

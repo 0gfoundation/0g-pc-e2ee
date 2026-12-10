@@ -11,11 +11,12 @@ package main
 // by its SHA-256 (the value Certificate Transparency shows), or by a PEM/DER file whose
 // leaf is hashed; -all verifies every certificate the archive has for the domain.
 //
-// Every record is checked from its bytes: names (V1), bundle integrity (V2), the quote's
-// DCAP signature against the collateral captured when the record was filed (V3), the
-// quote's binding of the bundle (V4), the event log (V5), the compose hash (V6) and the
-// OS image (V7) against the approval registry, or for a certificate it does not cover,
-// the published releases and the embedded allowlist (§8). V3
+// Every record is checked from its bytes: that it holds the certificate, unaltered
+// (V1), the quote's DCAP signature against the collateral captured when the record was
+// filed (V2), the quote's binding of the bundle (V3), the OS image (V4), the event log
+// (V5) and the compose hash (V6). V4 and V6 are judged by the approval registry, or for
+// a certificate it does not cover, the published releases and the embedded allowlist
+// (§8). V2
 // evaluates the collateral at the instant §7 derives from Intel-signed dates and from
 // the record's Sigstore timestamp, which bounds when the quote was made; a record with
 // no timestamp is at best incomplete. A certificate is attested when one of its records
@@ -24,7 +25,7 @@ package main
 // The registry is that of the domain's environment (router-api.0g.ai: mainnet,
 // router-api-staging.0g.ai: staging; any other domain needs -environment), read at the
 // chain's latest finalized block through -rpc-url (by default the chain's public
-// endpoint); an unreachable endpoint leaves V6 and V7 incomplete.
+// endpoint); an unreachable endpoint leaves V4 and V6 incomplete.
 //
 // Offline as far as Intel goes, by default: the network is used for the registry, for
 // Sigstore's trust root over TUF (the snapshot embedded in this build when TUF cannot be
@@ -319,14 +320,14 @@ func reportCert(out io.Writer, res evidence.CertResult, online bool) {
 		}
 		for i, s := range r.Steps {
 			fmt.Fprintf(out, "%s %s %-14s %s\n", outcomeMark(s.Outcome), evidence.StepNames[i], certcheck.StepTitles[i], alignAt(codeValueIndent, s.Detail))
-			if (i == 5 || i == 6) && s.Outcome != "" && !strings.HasPrefix(s.Detail, "not checked") {
+			if (i == evidence.StepOSImage || i == evidence.StepCodeIdentity) && s.Outcome != "" && !strings.HasPrefix(s.Detail, "not checked") {
 				v := r.ComposeApproval
-				if i == 6 {
+				if i == evidence.StepOSImage {
 					v = r.OSImageApproval
 				}
 				fmt.Fprintf(out, "  decided by       %s\n", certcheck.ApprovalSource(v))
 			}
-			if i == 2 {
+			if i == evidence.StepQuote {
 				if !r.Timestamp.IsZero() {
 					fmt.Fprintf(out, "  timestamp        quote.json existed by %s (timestamps/%s, obtained by %s)\n",
 						r.Timestamp.Format(time.RFC3339), r.TimestampFile, orUnknown(r.TimestampSigner))

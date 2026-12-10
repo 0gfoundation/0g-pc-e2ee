@@ -73,7 +73,7 @@ func TestRegistryReadsShareTheRunDeadline(t *testing.T) {
 	}
 	start := time.Now()
 	issued := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	for i := 0; i < 6; i++ { // three certificates' V6 and V7
+	for i := 0; i < 6; i++ { // three certificates' V4 and V6
 		if v := cfg.Registry(uint8(i%2), [32]byte{1}, issued); v.Outcome != registry.Unknown {
 			t.Fatalf("read %d: %s %q, want unknown", i, v.Outcome, v.Detail)
 		}

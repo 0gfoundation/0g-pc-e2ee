@@ -209,7 +209,7 @@ func newEvidenceChecker(ctx context.Context, out io.Writer, g gatewayConfig) (*e
 // zero/non-zero cannot tell them apart. Deliberate skips count — -releases 0 and
 // -no-dns-discovery are choices to check less, not reasons to call a run complete.
 func incompleteReason(rep evidence.Report, expect expectSource) string {
-	// The OS image grounds step 6: without it, compose_hash is a register the
+	// The OS image grounds step 7: without it, compose_hash is a register the
 	// untrusted host wrote. An empty allowlist reports "not pinned" and passes.
 	if !rep.OSImage.Configured {
 		return "the OS image was not pinned"
@@ -335,10 +335,7 @@ func reportGateway(ctx context.Context, out io.Writer, ec evidenceChecker, domai
 		fmt.Fprintf(out, "%s chain trust        %v\n", mark(false), rep.ChainTrustErr)
 	}
 
-	// Step 6 — code identity.
-	reportCodeIdentity(out, rep.Code, expect)
-
-	// Step 7 — the OS image that enforced step 6's binding. The boot-chain registers
+	// Step 6 — the OS image that enforces step 7's binding. The boot-chain registers
 	// are printed only when they are the reader's next action: to record a value that
 	// is not pinned yet, or to diagnose one that did not match. A clean match needs
 	// only the name.
@@ -354,6 +351,9 @@ func reportGateway(ctx context.Context, out io.Writer, ec evidenceChecker, domai
 	default:
 		fmt.Fprintf(out, "%s os image           %s\n", mark(true), rep.OSImage.Matched)
 	}
+
+	// Step 7 — code identity.
+	reportCodeIdentity(out, rep.Code, expect)
 
 	// Step 8 — the network the gateway grounds providers against (chainroot.go).
 	chainFailed, chainSkipped := reportChain(ctx, out, cc, endpointBound{

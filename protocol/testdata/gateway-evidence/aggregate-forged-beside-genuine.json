@@ -1,6 +1,6 @@
 {
   "name": "aggregate-forged-beside-genuine",
-  "description": "Two records for one certificate: one fails V3, one is genuine. The certificate is attested and the failing record is reported.",
+  "description": "Two records for one certificate: one fails V2, one is genuine. The certificate is attested and the failing record is reported.",
   "domain": "router-api-staging.0g.ai",
   "cert_sha256": "e129f3d41625f2b9fccf571ca94d532309a7f9c83718c864deadfa8c7042fcfd",
   "records": [
@@ -67,12 +67,11 @@
         "outcome": "fail",
         "steps": {
           "V1": "pass",
-          "V2": "pass",
-          "V3": "fail",
+          "V2": "fail",
+          "V3": "pass",
           "V4": "pass",
           "V5": "pass",
-          "V6": "pass",
-          "V7": "pass"
+          "V6": "pass"
         }
       },
       {
@@ -83,8 +82,7 @@
           "V3": "pass",
           "V4": "pass",
           "V5": "pass",
-          "V6": "pass",
-          "V7": "pass"
+          "V6": "pass"
         },
         "compose_hash": "bb19c75e19907b84121b77e6803ceb99b42bc0acf9f4289cd5149d233412650c",
         "mr_config_version": 3,
