@@ -510,6 +510,12 @@ produced it. What the name is worth is the audit behind that allowlist entry: wh
 its registers were recomputed from a published release or copied off a running provider
 (`client/evidence/brokerimages.json` records the provenance of each entry, and
 `pcverify -provider` prints the same name for a provider you check yourself).
+Beside it, `verdicts.provider_os_record` is the 0G Private Computer registry's answer on
+the same image: the boot chain's digest (SHA-256 of MRTD, RTMR1 and RTMR2) looked up as a
+`PROVIDER_OS_IMAGE` record, with `provider_os_record_id` the record looked up. Its values
+read as `provider_record`'s below. It is observed only — the allowlist is what decides
+hop 3 — while the two are compared on the live fleet; `pcverify -provider` prints the
+same lookup as its `registry os` line.
 
 `onchain_signer` is `not_checked` unless the deployment runs with `ZG_GATEWAY_ONCHAIN`.
 On the deployed gateway, which also runs `ZG_GATEWAY_ONCHAIN_ENFORCE`, a `no_match` here

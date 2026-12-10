@@ -3796,13 +3796,91 @@
       }
     },
     {
+      "id": 405,
+      "type": "timeseries",
+      "title": "Provider OS record checks by verdict and allowlist (observe only)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 108,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (verdict, list) (rate(zg_gateway_provider_os_record_checks_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "registry {{verdict}} / allowlist {{list}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "The provider's guest OS image looked up as a PROVIDER_OS_IMAGE record in the 0G Private Computer registry, labelled with what the built-in allowlist (hop 3) said about the same quote. Observe only: the allowlist decides. Registry pass with allowlist pass is agreement; any series where one is pass and the other is not is a disagreement, logged at warn."
+    },
+    {
       "id": 23,
       "type": "row",
       "title": "Warmer & DCAP collateral",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 108,
+        "y": 114,
         "w": 24,
         "h": 1
       },
@@ -3818,7 +3896,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 109,
+        "y": 115,
         "w": 6,
         "h": 6
       },
@@ -3885,7 +3963,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 109,
+        "y": 115,
         "w": 9,
         "h": 6
       },
@@ -3973,7 +4051,7 @@
       },
       "gridPos": {
         "x": 15,
-        "y": 109,
+        "y": 115,
         "w": 9,
         "h": 6
       },
@@ -4061,7 +4139,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 115,
+        "y": 121,
         "w": 12,
         "h": 8
       },
@@ -4146,7 +4224,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 123,
+        "y": 129,
         "w": 24,
         "h": 1
       },
@@ -4162,7 +4240,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 124,
+        "y": 130,
         "w": 8,
         "h": 6
       },
@@ -4239,7 +4317,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 124,
+        "y": 130,
         "w": 8,
         "h": 6
       },
@@ -4316,7 +4394,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 124,
+        "y": 130,
         "w": 8,
         "h": 6
       },

@@ -1,0 +1,153 @@
+package route
+
+import (
+	"context"
+	"encoding/hex"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
+)
+
+// fakeOSRecords is a registry answering one verdict for every OS image, and keeping the
+// digests it was asked about. With gate set, a read waits for it (or for its context).
+type fakeOSRecords struct {
+	mu     sync.Mutex
+	answer registry.Verdict
+	asked  [][32]byte
+	gate   chan struct{}
+	calls  atomic.Int32
+}
+
+func (f *fakeOSRecords) CheckProviderOS(ctx context.Context, digest [32]byte) registry.Verdict {
+	f.calls.Add(1)
+	if f.gate != nil {
+		select {
+		case <-f.gate:
+		case <-ctx.Done():
+			return registry.Verdict{Outcome: registry.Unknown, Detail: ctx.Err().Error()}
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, digest)
+	return f.answer
+}
+
+// osSettled reads address's record once the registry has answered for its OS image, or
+// fails after a few seconds.
+func osSettled(t *testing.T, r *Router, address string) ProviderIdentity {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if id, ok := r.ProviderIdentity(address); ok && !r.judgeOSRecord(id.record.os, false).pending {
+			id, _ = r.ProviderIdentity(address)
+			return id
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no registry answer for %s's OS image", address)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// What the registry answers is what the record reports, and it is asked about the digest
+// of the verified quote's boot chain, under the PROVIDER_OS_IMAGE kind with no scope.
+// The allowlist's verdict is untouched: it still decides.
+func TestProviderOSRecord_Verdicts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer registry.Verdict
+		want   Verdict
+	}{
+		{"in force", prApproved, VerdictPass},
+		{"revoked", prRevoked, VerdictNoMatch},
+		{"no record", prAbsent, VerdictNoBaseline},
+		{"no registry deployed", prNotCovered, VerdictNoBaseline},
+		{"unreadable", prUnreadable, VerdictUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recs := &fakeOSRecords{answer: tc.answer}
+			r, _ := rtRouterAt(t, prTestnetProvider, rtVector(t, "testnet-rehearsal-v0.5.4", nil), fleetStub(),
+				WithProviderOSRecords(recs, discardLogger()))
+			if err := rtServe(r); err != nil {
+				t.Fatal(err)
+			}
+			id := osSettled(t, r, prTestnetProvider)
+			if id.ProviderOSRecord != tc.want {
+				t.Fatalf("provider_os_record = %q, want %q", id.ProviderOSRecord, tc.want)
+			}
+			if !id.record.os.have || id.record.os.digest == ([32]byte{}) {
+				t.Fatal("the verification recorded no boot chain digest")
+			}
+			if id.record.os.list != id.Measurement {
+				t.Fatalf("the allowlist's verdict kept beside it is %q, the record's measurement %q",
+					id.record.os.list, id.Measurement)
+			}
+			recs.mu.Lock()
+			asked := append([][32]byte(nil), recs.asked...)
+			recs.mu.Unlock()
+			if len(asked) != 1 || asked[0] != id.record.os.digest {
+				t.Fatalf("asked about %x, want the quote's boot chain digest %x once", asked, id.record.os.digest)
+			}
+			rid := registry.RecordID(registry.KindProviderOSImage, registry.PlatformDstack, id.record.os.digest, nil)
+			if id.ProviderOSRecordID != "0x"+hex.EncodeToString(rid[:]) {
+				t.Fatalf("provider_os_record_id = %q, want 0x%x", id.ProviderOSRecordID, rid)
+			}
+		})
+	}
+}
+
+// Without a registry the check is reported as not made, and no id is computed.
+func TestProviderOSRecord_NotConfigured(t *testing.T) {
+	r, _ := rtRouterAt(t, prTestnetProvider, rtVector(t, "testnet-rehearsal-v0.5.4", nil), fleetStub())
+	if err := rtServe(r); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := r.ProviderIdentity(prTestnetProvider)
+	if !ok || id.ProviderOSRecord != VerdictNotChecked || id.ProviderOSRecordID != "" {
+		t.Fatalf("got %q / %q", id.ProviderOSRecord, id.ProviderOSRecordID)
+	}
+}
+
+// The registry is read once per verification, off the request path, and a disagreement
+// with the allowlist is logged once. Whatever the registry says, the request is served:
+// the check only observes.
+func TestProviderOSRecord_DisagreementLoggedOnceNeverRefuses(t *testing.T) {
+	for _, answer := range []registry.Verdict{prApproved, prRevoked} {
+		recs := &fakeOSRecords{answer: answer, gate: make(chan struct{})}
+		logs := &logCounter{n: map[string]int{}}
+		r, _ := rtRouterAt(t, prTestnetProvider, rtVector(t, "testnet-rehearsal-v0.5.4", nil), fleetStub(),
+			WithProviderOSRecords(recs, discardLogger()), func(r *Router) { r.logger = slog.New(logs) })
+		for i := 0; i < 3; i++ {
+			if err := rtServe(r); err != nil {
+				t.Fatalf("%s: request %d, with the registry read in flight: %v", answer.Detail, i, err)
+			}
+		}
+		close(recs.gate)
+		id := osSettled(t, r, prTestnetProvider)
+		if err := rtServe(r); err != nil {
+			t.Fatalf("%s: served no more once the registry answered: %v", answer.Detail, err)
+		}
+		const msg = "provider's OS image: the registry and the built-in allowlist disagree (the allowlist decides)"
+		want := 0
+		if (id.ProviderOSRecord == VerdictPass) != (id.Measurement == VerdictPass) {
+			want = 1
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for want > 0 && logs.count(msg) == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := logs.count(msg); got != want {
+			t.Fatalf("%s (allowlist %q, registry %q): logged %d times, want %d", answer.Detail, id.Measurement,
+				id.ProviderOSRecord, got, want)
+		}
+		if got := recs.calls.Load(); got != 1 {
+			t.Fatalf("%s: the registry was read %d times, want once", answer.Detail, got)
+		}
+	}
+}

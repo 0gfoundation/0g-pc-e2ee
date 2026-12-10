@@ -130,6 +130,10 @@ type providerIdentityDoc struct {
 	// by in the registry, whatever the verdict. Null when none could be computed: no
 	// compose hash, or a gateway with the check off.
 	ProviderRecordID *string `json:"provider_record_id"`
+	// ProviderOSRecordID is the id of the registry record verdicts.provider_os_record
+	// looked up (PROVIDER_OS_IMAGE, the boot chain's digest), 0x-hex. Null when none could
+	// be computed: a gateway with the check off.
+	ProviderOSRecordID *string `json:"provider_os_record_id"`
 	// Verify is providerVerifyNote. See the file comment.
 	Verify string `json:"verify"`
 }
@@ -233,6 +237,14 @@ type providerVerdicts struct {
 	// been yet; "not_checked" the gateway does not make the check
 	// (route.ProviderIdentity.ProviderRecord).
 	ProviderRecord route.Verdict `json:"provider_record"`
+	// ProviderOSRecord: the OS image the provider's CVM booted against the registry's
+	// PROVIDER_OS_IMAGE record for it. OBSERVED ONLY, beside measurement: the built-in
+	// allowlist behind measurement still decides, so nothing here refused or admitted the
+	// provider. "pass" a record for this image is in force; "no_match" it exists and is not
+	// in force; "no_baseline" there is none, or the registry has no deployment;
+	// "unavailable" the registry could not be read or has not been yet; "not_checked" the
+	// gateway does not make the check (route.ProviderIdentity.ProviderOSRecord).
+	ProviderOSRecord route.Verdict `json:"provider_os_record"`
 }
 
 // providerIdentityHandler serves one provider's record from src.
@@ -255,19 +267,21 @@ func providerIdentityHandler(src route.ProviderIdentitySource) http.Handler {
 			Address:  id.Address,
 			Endpoint: id.Endpoint,
 			Verdicts: providerVerdicts{
-				QuoteDCAP:      id.QuoteDCAP,
-				OnChainSigner:  id.OnChainSigner,
-				Measurement:    id.Measurement,
-				RuntimeRelease: id.RuntimeRelease,
-				ProviderRecord: id.ProviderRecord,
+				QuoteDCAP:        id.QuoteDCAP,
+				OnChainSigner:    id.OnChainSigner,
+				Measurement:      id.Measurement,
+				RuntimeRelease:   id.RuntimeRelease,
+				ProviderRecord:   id.ProviderRecord,
+				ProviderOSRecord: id.ProviderOSRecord,
 			},
-			OSImage:          optional(id.OSImage),
-			ComposeHash:      optional(id.ComposeHash),
-			Containers:       providerContainersOf(id.Containers),
-			RunningBroker:    optional(id.RunningBroker),
-			RunningRelease:   optional(id.RunningRelease),
-			ProviderRecordID: optional(id.ProviderRecordID),
-			Verify:           providerVerifyNote(id.QuoteURL),
+			OSImage:            optional(id.OSImage),
+			ComposeHash:        optional(id.ComposeHash),
+			Containers:         providerContainersOf(id.Containers),
+			RunningBroker:      optional(id.RunningBroker),
+			RunningRelease:     optional(id.RunningRelease),
+			ProviderRecordID:   optional(id.ProviderRecordID),
+			ProviderOSRecordID: optional(id.ProviderOSRecordID),
+			Verify:             providerVerifyNote(id.QuoteURL),
 		}, "", "  ")
 		if err != nil {
 			// Nothing in the document can fail to marshal; a 500 here would be a bug in

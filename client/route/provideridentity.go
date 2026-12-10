@@ -293,6 +293,14 @@ type ProviderIdentity struct {
 	// ProviderRecordID is the id of the registry record that was looked up, 0x-hex, or
 	// "" when none could be (no compose hash, or no registry).
 	ProviderRecordID string
+	// ProviderOSRecord is the verdict on the OS image the CVM booted against the
+	// registry's PROVIDER_OS_IMAGE record for it (provideros.go, judgeOSRecord). OBSERVED
+	// ONLY, beside Measurement: the built-in allowlist behind Measurement still decides
+	// hop 3, so a no_match or no_baseline here did not stop the gateway from sealing.
+	ProviderOSRecord Verdict
+	// ProviderOSRecordID is the id of the PROVIDER_OS_IMAGE record looked up, 0x-hex, or
+	// "" when none could be.
+	ProviderOSRecordID string
 
 	// runtime is what RuntimeRelease and the two fields after it are judged from, and
 	// record what ProviderRecord is.
@@ -539,6 +547,8 @@ func (r *Router) ProviderIdentity(address string) (ProviderIdentity, bool) {
 	id.RuntimeRelease, id.RunningBroker, id.RunningRelease = v.verdict, v.running, v.release
 	rec := r.judgeRecord(id.Address, id.record, false)
 	id.ProviderRecord, id.ProviderRecordID = rec.verdict, rec.recordID
+	osr := r.judgeOSRecord(id.record.os, false)
+	id.ProviderOSRecord, id.ProviderOSRecordID = osr.verdict, osr.recordID
 	return id, true
 }
 

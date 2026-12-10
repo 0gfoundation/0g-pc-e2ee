@@ -553,8 +553,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 				logger))
 		}
 		if regEnv != "" {
-			routeOpts = append(routeOpts, route.WithProviderRecords(providerRecords(label, regEnv, *f.providerRegRPC,
-				*f.providerEnforce, logger), logger))
+			p := providerRecords(label, regEnv, *f.providerRegRPC, *f.providerEnforce, logger)
+			// The same registry judges the provider's OS image too, observed only: the
+			// built-in allowlist (newVerifier) still decides hop 3.
+			routeOpts = append(routeOpts, route.WithProviderRecords(p, logger), route.WithProviderOSRecords(p, logger))
 		}
 		if *f.providerEnforce {
 			routeOpts = append(routeOpts, route.WithProviderEnforce(true))
