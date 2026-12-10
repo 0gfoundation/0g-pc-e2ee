@@ -273,3 +273,48 @@ func TestProviderOSDecides_WaitsForAFirstRead(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// An OS image's answer outlives failed reads for osRecordGrace — far longer than the
+// compose check's hour — and is reported as a failure only past it.
+func TestOSRecordJudge_HoldsAnAnswerThroughAnOutage(t *testing.T) {
+	recs := &fakeOSRecords{answer: prApproved}
+	j := newOSRecordJudge(recs, discardLogger())
+	now := time.Unix(1_800_000_000, 0)
+	j.now = func() time.Time { return now }
+	key := [32]byte{7}
+	read := func() registry.Verdict {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, ok := j.held(key, false); ok {
+			j.held(key, true) // due: start a read, and wait for it below
+		}
+		j.wait(ctx, key)
+		j.mu.Lock()
+		e := j.m[key]
+		running := e.running
+		done := e.done
+		j.mu.Unlock()
+		if running {
+			<-done
+		}
+		v, _ := j.held(key, false)
+		return v
+	}
+	if v := read(); v.Outcome != registry.Approved {
+		t.Fatalf("first read = %v", v.Outcome)
+	}
+	recs.mu.Lock()
+	recs.answer = prUnreadable
+	recs.mu.Unlock()
+	for _, after := range []time.Duration{2 * time.Hour, osRecordGrace - time.Minute} {
+		now = time.Unix(1_800_000_000, 0).Add(after)
+		if v := read(); v.Outcome != registry.Approved {
+			t.Fatalf("%v after the last read, with the registry unreadable: %v, want the held approval", after, v.Outcome)
+		}
+	}
+	now = time.Unix(1_800_000_000, 0).Add(osRecordGrace + time.Minute)
+	if v := read(); v.Outcome != registry.Unknown {
+		t.Fatalf("past the grace: %v, want the failure reported", v.Outcome)
+	}
+}

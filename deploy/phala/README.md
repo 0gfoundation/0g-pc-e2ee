@@ -1104,8 +1104,9 @@ looks the verified quote's OS image digest — SHA-256 of MRTD, RTMR1 and RTMR2,
 the gateway's own `OS_IMAGE` records use — up as a `PROVIDER_OS_IMAGE` record in the
 registry `ZG_GATEWAY_PROVIDER_REGISTRY` names (`provider_os_record_id` is the record id it
 looked up). The verdicts, the background reads and their cadence are `provider_record`'s,
-with one difference: the record has no provider address in it, since one approved image is
-approved for every provider, so it is read once per image however many providers boot it.
+with two differences: the record has no provider address in it, since one approved image
+is approved for every provider, so it is read once per image however many providers boot
+it; and an answer is held through failed reads for a day rather than an hour (below).
 
 - **Staging (a registry is deployed): the record decides.** `verdicts.measurement` is
   this verdict — `pass` when the record is in force, `no_match` when it is not or when
@@ -1115,10 +1116,16 @@ approved for every provider, so it is read once per image however many providers
   image seen for the first time is waited for (up to 15s), not refused for being new; the
   warmer pays that wait before a request does. The answer is held between reads, a pass
   is read again every 5 minutes, so a revocation takes effect within that plus the 5
-  minutes a verified quote is reused; and a failed read keeps the last answer for up to an
-  hour. **Fail-closed past that hour**: if the registry chain cannot be read for longer, a
-  provider whose quote is re-verified is refused — the check did not run, and enforce
-  does not count that as a pass. The built-in allowlist is still compared, in warn mode,
+  minutes a verified quote is reused; and a failed read keeps the last answer for up to
+  **24 hours** (the compose check's hold is one), because this check is enforced: a
+  revocation made while the registry cannot be read takes effect once it can.
+  **Fail-closed past that**: if the registry chain cannot be read for longer, a provider
+  whose quote is re-verified is refused — the check did not run, and enforce does not
+  count that as a pass. A chain that stops producing blocks is not such an outage: its
+  RPC still answers at the last finalized block. Nothing covers a **cold** gateway: one
+  that starts while the registry cannot be read holds no answer and refuses every
+  provider, so its warmer reports none ready and `/readyz` holds a blue/green cutover
+  back; a restart in place has no such guard. The built-in allowlist is still compared, in warn mode,
   and reported only: `os_image` names the entry it matched, as a label beside a `pass`.
 - **Mainnet (no registry yet): the allowlist decides**, as before, and this verdict is
   observed only — `no_baseline` on every provider until mainnet's registry is deployed.
