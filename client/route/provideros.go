@@ -24,7 +24,7 @@ package route
 // FAIL-CLOSED where it decides, as the provider checks are (enforce.go): no record, a
 // record not in force, and equally a registry that cannot be read refuse the candidate
 // under enforce. What softens it is the judge: an image is read once for every provider
-// on it, its answer is held between reads and survives failed reads for recordGrace, so
+// on it, its answer is held between reads and survives failed reads for osRecordGrace, so
 // only an image never seen before waits on the registry, and that wait is bounded
 // (providerEnforceWait).
 //
@@ -95,9 +95,21 @@ func newOSRecordJudge(c ProviderOSChecker, logger *slog.Logger) *judge[[32]byte,
 	}
 	j := newJudge(ask, recheck, approved, maxRecordChecks, maxJudgedRecords)
 	j.failed = func(v registry.Verdict) bool { return v.Outcome == registry.Unknown }
-	j.grace = recordGrace
+	j.grace = osRecordGrace
 	return j
 }
+
+// osRecordGrace is how long an OS image's answer outlives failures to read the registry
+// again — a day, where the compose check's recordGrace is an hour, because this check
+// decides hop 3 under ZG_GATEWAY_ATTEST_ENFORCE, which is on: past the grace, a registry
+// nobody can read refuses every provider whose quote is verified again, so an RPC
+// outage of a few hours would otherwise be an outage of the gateway. (A chain that stops
+// producing blocks is not one: its RPC still answers at the last finalized block.)
+// Holding an answer
+// longer costs one thing — a record revoked while the registry cannot be read takes
+// effect when it can be read again — and a held answer is never a new approval: it is
+// only what the registry last said, and it is re-read as soon as the chain answers.
+const osRecordGrace = 24 * time.Hour
 
 // osFacts is what one quote verification established for the OS record check.
 type osFacts struct {
