@@ -49,3 +49,15 @@ func (p *Providers) CheckProvider(ctx context.Context, composeHash [32]byte, pro
 	}
 	return g.Check(ctx, KindProviderCompose, composeHash, ProviderScope(provider), time.Now())
 }
+
+// CheckProviderOS reads the PROVIDER_OS_IMAGE record for an OS image digest
+// (SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), evidence.OSImageDigest): whether a provider may boot it.
+// The record has an empty scope, so the answer is the same for every provider on that
+// image. Read afresh at the latest finalized block, as CheckProvider is.
+func (p *Providers) CheckProviderOS(ctx context.Context, digest [32]byte) Verdict {
+	g, err := New(p.Env, p.URL)
+	if err != nil {
+		return Verdict{Outcome: Unknown, Detail: err.Error(), Env: p.Env, ChainID: p.ChainID}
+	}
+	return g.Check(ctx, KindProviderOSImage, digest, nil, time.Now())
+}

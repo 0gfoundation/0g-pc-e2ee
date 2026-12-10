@@ -1098,6 +1098,25 @@ advice for the human reviewing a compose before it is admitted, never a verdict,
 `pcverify -provider` prints them. Counted in
 `zg_gateway_provider_record_checks_total{verdict}`, with a `no_match` logged at warn.
 
+**`verdicts.provider_os_record` is the registry's answer on the provider's guest OS
+image, and for now it is only observed — the built-in allowlist decides.** Hop 3 still
+judges the boot chain against `client/evidence/brokerimages.json` (`measurement` above);
+beside it the gateway looks the same quote's OS image digest — SHA-256 of MRTD, RTMR1 and
+RTMR2, the digest the gateway's own `OS_IMAGE` records use — up as a `PROVIDER_OS_IMAGE`
+record in the registry `ZG_GATEWAY_PROVIDER_REGISTRY` names (`provider_os_record_id` is
+the record id it looked up). The verdicts, the background reads and their cadence are
+`provider_record`'s, with one addition: the record has no provider address in it, since
+one approved image is approved for every provider. It is counted in
+`zg_gateway_provider_os_record_checks_total{verdict,list}`, where `list` is what the
+allowlist said about the same quote (`pass`, `no_match`, `no_baseline`), and a provider on
+which the two disagree — one `pass`, the other not — is logged at warn, once per answer.
+It gates nothing, under any setting, including `ZG_GATEWAY_PROVIDER_ENFORCE`. It is how
+the allowlist gets replaced: once every routed provider reads `pass` in both, the
+registry can decide where one is deployed, and the allowlist can go once mainnet has a
+registry. Until a provider's image is published `no_baseline` is the expected answer;
+staging has records for `dstack-nvidia-0.5.15` and `dstack-0.6.5`, the two images its
+providers run.
+
 **`ZG_GATEWAY_PROVIDER_ENFORCE` makes the two a gate, together and only together**: the
 runtime check says nothing about a provider that never swapped (`not_checked`), and only
 the registry record judges what it booted, so a `not_checked` there passes only beside a

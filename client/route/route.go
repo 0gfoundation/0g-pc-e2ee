@@ -266,6 +266,9 @@ type Router struct {
 	// freshProvider). Separate from quoteSF because what it guards begins before the
 	// verification: the cache re-check and the throttle stamp.
 	refreshSF singleflight.Group
+	// osRecords judges each verified provider's OS image against its PROVIDER_OS_IMAGE
+	// record (provideros.go), beside the built-in allowlist; nil when off. Observed only.
+	osRecords *judge[[32]byte, registry.Verdict]
 	// releases, when non-nil, judges the broker build each verified provider's CVM runs
 	// now (runtimerelease.go). Observed, unless providerEnforce makes it a gate.
 	releases *releaseJudge
@@ -1290,7 +1293,9 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 		// image to name — see attest.Verified.MeasurementImage.
 		osImage: verified.MeasurementImage,
 	}
-	facts.record = recordFacts{hash: composeHash, have: haveHash, observed: newObservation()}
+	facts.record = recordFacts{hash: composeHash, have: haveHash, observed: newObservation(),
+		os: osFacts{digest: evidence.OSImageDigest(attest.BootChainOf(verified.Measurement)), have: true,
+			list: facts.measurement, image: facts.osImage}}
 	if haveHash {
 		facts.composeHash = hex.EncodeToString(composeHash[:])
 		facts.containers = r.containersOf(appCompose, composeHash, quoteURL)

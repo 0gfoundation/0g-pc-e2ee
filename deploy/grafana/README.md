@@ -246,6 +246,12 @@ screen:
    compose, for the moment its provenance is fetched or the registry read in the
    background) say nothing against a provider, and until providers' composes are
    admitted `no_baseline` is all the provider-record panel shows.
+   The row's second line is the provider's guest OS image looked up as a
+   `PROVIDER_OS_IMAGE` record (`zg_gateway_provider_os_record_checks_total{verdict,list}`),
+   split by what the built-in allowlist said about the same quote. It is observe-only —
+   the allowlist decides hop 3 — and it is the survey for replacing that allowlist with
+   the registry: agreement is `pass`/`pass`; a series where one side is `pass` and the
+   other is not is a disagreement, and the warn log names the provider and the image.
 9. **Warmer & DCAP collateral**: warmer last-success age (with alert-colored
    thresholds), sweep/provider outcomes, collateral cache + fetch latency.
 10. **Process runtime**: goroutines, resident memory, CPU. These are the panels

@@ -115,10 +115,19 @@ func (s stubQuote) withManifest(t *testing.T, composeText string, extra map[stri
 const cleanCompose = "services:\n  broker:\n    image: ghcr.io/0gfoundation/broker@sha256:" +
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    restart: always\n"
 
-// stubRecords is a registry answering v for every lookup, and keeping what it was asked.
+// stubRecords is a registry answering v for every compose lookup, and keeping what it was
+// asked; os answers the OS image lookups (nil: approved).
 type stubRecords struct {
 	v     registry.Verdict
 	asked *[]recordAsk
+	os    *registry.Verdict
+}
+
+func (s stubRecords) CheckProviderOS(context.Context, [32]byte) registry.Verdict {
+	if s.os != nil {
+		return *s.os
+	}
+	return admitted.v
 }
 
 type recordAsk struct {
@@ -357,6 +366,42 @@ func TestReport_ProviderVerdicts(t *testing.T) {
 					}
 					if !strings.Contains(out.String(), tc.says) {
 						t.Fatalf("output missing %q:\n%s", tc.says, out.String())
+					}
+				}
+			})
+		}
+	})
+
+	// The OS image's record is looked up beside the allowlist, which still decides: only a
+	// record that exists and is not in force changes the run. The report names the record
+	// it looked up, keyed by the boot chain's digest and no scope.
+	t.Run("the OS image's record is reported beside the allowlist", func(t *testing.T) {
+		trusted := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
+			withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
+		id := registry.RecordID(registry.KindProviderOSImage, registry.PlatformDstack,
+			evidence.OSImageDigest(attest.BootChainOf(trusted.v.Measurement)), nil)
+		for _, tc := range []struct {
+			name string
+			os   registry.Verdict
+			code int
+			says string
+		}{
+			{"in force", admitted.v, 0, "✓ registry os      approved: its PROVIDER_OS_IMAGE record is in force in test"},
+			{"revoked", revoked.v, 1, "✗ registry os      its record in test is not in force: record 0xab was revoked at block 7"},
+			{"no record", noRecord.v, 0, "- registry os      test has no PROVIDER_OS_IMAGE record for this image (the allowlist decides)"},
+			{"no registry deployed", notCovered.v, 0, "- registry os      not checked: test has no registry deployed (the allowlist decides)"},
+			{"unreadable", unreadable.v, 0, "- registry os      could not be read: eth_call: connection refused (the allowlist decides)"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var out bytes.Buffer
+				code := report(context.Background(), &out, stubService{info: acked}, trusted, prov, contract, "", "",
+					providerOpts{records: stubRecords{v: admitted.v, os: &tc.os}, registry: "test"})
+				if code != tc.code {
+					t.Fatalf("code = %d, want %d\n%s", code, tc.code, out.String())
+				}
+				for _, want := range []string{tc.says, fmt.Sprintf("os record id     0x%x", id)} {
+					if !strings.Contains(out.String(), want) {
+						t.Fatalf("output missing %q:\n%s", want, out.String())
 					}
 				}
 			})

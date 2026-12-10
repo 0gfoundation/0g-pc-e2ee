@@ -401,6 +401,13 @@ var (
 		Namespace: namespace, Subsystem: subsystem, Name: "provider_record_checks_total",
 		Help: "Provider quote verifications (once per verification and provider) by the verdict on the provider's compose against its registry record.",
 	}, []string{"verdict"})
+	// The OS image a provider's CVM booted against its PROVIDER_OS_IMAGE record in the
+	// registry (route/provideros.go), labelled with the built-in allowlist's verdict on the
+	// same quote. Observe only; counted like providerRecord.
+	providerOSRecord = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "provider_os_record_checks_total",
+		Help: "Provider quote verifications (once per verification and provider) by the verdict on the provider's OS image against its registry record (verdict), and by the built-in allowlist's verdict on the same image (list).",
+	}, []string{"verdict", "list"})
 
 	// On-chain signer grounding (route.groundSignerOnChain, trust-chain hop 5).
 	// The outcome label separates the two classes an operator must not conflate:
@@ -484,7 +491,7 @@ func init() {
 		previewAttempts, previewCalls, previewDuration, previewRetrySuppressed,
 		upstreamAttempts, upstreamDuration, streamTTFF, candidateFallbacks, keyRefreshes, walkBudgetExhausted,
 		signatureFetchCalls, signatureFetchDuration,
-		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerEnforceRefusals,
+		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
@@ -684,6 +691,12 @@ func ProviderEnforceRefusal(check string) { providerEnforceRefusals.WithLabelVal
 // ProviderRecord counts one provider verification by the verdict on its compose against
 // its registry record: pass, no_match, no_baseline, unavailable or not_checked.
 func ProviderRecord(verdict string) { providerRecord.WithLabelValues(verdict).Inc() }
+
+// ProviderOSRecord counts one provider verification by the verdict on its OS image against
+// the registry's PROVIDER_OS_IMAGE record, beside the built-in allowlist's verdict on the
+// same image: where the two labels differ, switching hop 3 to the registry would change
+// the decision.
+func ProviderOSRecord(verdict, list string) { providerOSRecord.WithLabelValues(verdict, list).Inc() }
 
 // OnChainGrounding records the outcome of one on-chain signer-grounding attempt.
 // outcome is a fixed low-cardinality label: ok, ok_stale, mismatch,

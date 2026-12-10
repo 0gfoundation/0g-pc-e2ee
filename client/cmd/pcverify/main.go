@@ -583,6 +583,9 @@ func report(ctx context.Context, out io.Writer, sr serviceReader, qc quoteChecke
 			reportShapeRegister(out, v.Measurement)
 			ok = false
 		}
+		if reportOSRecord(ctx, out, v.Measurement, opts) {
+			ok = false
+		}
 		fmt.Fprintf(out, "  report_data enc  %x\n", v.EncPub)
 		fmt.Fprintf(out, "  report_data sgnr %s\n", v.SignerAddr)
 
@@ -889,10 +892,44 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// providerRecords reads the registry's answer for one provider's compose now
-// (registry.Providers).
+// providerRecords reads the registry's answers for one provider now: its compose, and
+// its OS image (registry.Providers).
 type providerRecords interface {
 	CheckProvider(ctx context.Context, composeHash [32]byte, provider [20]byte) registry.Verdict
+	CheckProviderOS(ctx context.Context, digest [32]byte) registry.Verdict
+}
+
+// reportOSRecord looks the boot chain the verified quote reports up in the registry, as a
+// PROVIDER_OS_IMAGE record, and prints the answer beside the allowlist line above it — the
+// lookup the gateway observes (route/provideros.go). The built-in allowlist still decides
+// hop 3, so only a record that exists and is not in force — revoked, marked compromised,
+// retired, or still in its timelock — changes the run: ✗, it fails. No record, no
+// registry, or one that cannot be read is said and leaves the verdict to the allowlist.
+func reportOSRecord(ctx context.Context, out io.Writer, m attest.Measurement, opts providerOpts) (failed bool) {
+	if opts.records == nil {
+		fmt.Fprintf(out, "- registry os      not checked (-registry none)\n")
+		return false
+	}
+	digest := evidence.OSImageDigest(attest.BootChainOf(m))
+	id := registry.RecordID(registry.KindProviderOSImage, registry.PlatformDstack, digest, nil)
+	v := opts.records.CheckProviderOS(ctx, digest)
+	switch {
+	case v.Outcome == registry.Approved:
+		fmt.Fprintf(out, "%s registry os      approved: its PROVIDER_OS_IMAGE record is in force in %s\n", mark(true),
+			opts.registry)
+	case v.Outcome == registry.NotCovered:
+		fmt.Fprintf(out, "- registry os      not checked: %s has no registry deployed (the allowlist decides)\n", opts.registry)
+	case v.Outcome == registry.Rejected && v.Record == nil:
+		fmt.Fprintf(out, "- registry os      %s has no PROVIDER_OS_IMAGE record for this image (the allowlist decides)\n",
+			opts.registry)
+	case v.Outcome == registry.Rejected:
+		fmt.Fprintf(out, "%s registry os      its record in %s is not in force: %s\n", mark(false), opts.registry, v.Detail)
+		failed = true
+	default:
+		fmt.Fprintf(out, "- registry os      could not be read: %s (the allowlist decides)\n", v.Detail)
+	}
+	fmt.Fprintf(out, "  os record id     0x%x\n", id)
+	return failed
 }
 
 // recordResult is what the registry lookup established.

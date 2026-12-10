@@ -118,6 +118,9 @@ type recordFacts struct {
 	// mr_config_id exposes none.
 	hash [32]byte
 	have bool
+	// os is what the OS image record check judges (provideros.go): the verified boot
+	// chain's digest, and the built-in allowlist's verdict on it.
+	os osFacts
 	// observed is shared by every holder of this verification's facts — each request
 	// that joined it through the singleflight, every later cache hit, and a warmer sweep
 	// that joined it — and says which providers it has been observed for.
@@ -225,6 +228,7 @@ func (r *Router) observeRecord(address string, f recordFacts) bool {
 	if !f.observed.first(address) {
 		return false
 	}
+	r.observeOSRecord(address, f.os)
 	v := r.judgeRecord(address, f, true)
 	if !v.pending {
 		r.countRecord(address, v)

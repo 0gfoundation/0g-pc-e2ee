@@ -41,6 +41,7 @@ const (
 	KindGateway         uint8 = 0
 	KindOSImage         uint8 = 1
 	KindProviderCompose uint8 = 2
+	KindProviderOSImage uint8 = 3
 )
 
 // PlatformDstack is "dstack" as a left-aligned, zero-padded bytes32.
