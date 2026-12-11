@@ -14,40 +14,50 @@ import (
 // strict — so that is what the preview carries, with every caller-chosen string
 // replaced.
 
+// toolChoiceForms is the tool_choice signal for each input: what the signal
+// must be (TestToolChoiceSignalKeepsTheFormOnly) and what the rules must read
+// the same way in the value and its signal (TestFormSignalsMatchTheRules).
+var toolChoiceForms = []struct {
+	profile wire.Profile
+	in      string
+	want    string
+}{
+	{wire.ProfileChat, `"none"`, `"none"`},
+	{wire.ProfileChat, `"auto"`, `"auto"`},
+	{wire.ProfileChat, `"required"`, `"required"`},
+	{wire.ProfileChat, `"transfer_funds"`, `"_"`},
+	{wire.ProfileChat, `{"type":"function","function":{"name":"transfer_funds"}}`, `{"type":"function","function":{"name":"_"}}`},
+	{wire.ProfileChat, `{"type":"allowed_tools","allowed_tools":{"tools":[{"name":"transfer_funds"}]}}`, `{"type":"_"}`},
+	// OpenAI's newer chat forms: the rules give them no class (unknown), so
+	// the signal is unknown too; their mode is not carried, since "auto" or
+	// "required" in its place would read as a class the value does not have
+	{wire.ProfileChat, `{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"transfer_funds"}}]}}`, `{"type":"_"}`},
+	{wire.ProfileChat, `{"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[]}}`, `{"type":"_"}`},
+	{wire.ProfileChat, `{"type":"custom","custom":{"name":"transfer_funds"}}`, `{"type":"_"}`},
+	// duplicates: the last wins, as the router and the rules read it
+	{wire.ProfileChat, `{"type":"none","type":"function","function":{"name":"f"}}`, `{"type":"function","function":{"name":"_"}}`},
+	{wire.ProfileChat, `{"type":"function","type":"none"}`, `{"type":"_"}`},
+	// a non-null case variant: either way, so unknown
+	{wire.ProfileChat, `{"type":"function","Type":"none"}`, `{"type":"_"}`},
+	{wire.ProfileChat, `{"type":"function","Type":null}`, `{"type":"function","function":{"name":"_"}}`},
+	{wire.ProfileChat, `[1]`, `{"type":"_"}`},
+	{wire.ProfileAnthropic, `{"type":"auto"}`, `{"type":"auto"}`},
+	{wire.ProfileAnthropic, `{"type":"any"}`, `{"type":"any"}`},
+	{wire.ProfileAnthropic, `{"type":"any","disable_parallel_tool_use":null}`, `{"disable_parallel_tool_use":null,"type":"any"}`},
+	{wire.ProfileAnthropic, `{"type":"none"}`, `{"type":"none"}`},
+	{wire.ProfileAnthropic, `{"type":"tool","name":"transfer_funds"}`, `{"name":"_","type":"tool"}`},
+	{wire.ProfileAnthropic, `{"type":"auto","disable_parallel_tool_use":true}`, `{"disable_parallel_tool_use":true,"type":"auto"}`},
+	{wire.ProfileAnthropic, `{"type":"any","disable_parallel_tool_use":"transfer_funds"}`, `{"disable_parallel_tool_use":1,"type":"any"}`},
+	{wire.ProfileAnthropic, `"auto"`, `"_"`}, // Anthropic takes only the object form
+	{wire.ProfileAnthropic, `{"type":"whatever"}`, `{"type":"_"}`},
+	{wire.ProfileAnthropic, `{"type":"any","Type":"none"}`, `{"type":"_"}`},
+	// disable_parallel_tool_use is read whatever the type is, and its case variant is "either way"
+	{wire.ProfileAnthropic, `{"type":"x","disable_parallel_tool_use":true}`, `{"disable_parallel_tool_use":true,"type":"_"}`},
+	{wire.ProfileAnthropic, `{"type":"auto","Disable_Parallel_Tool_Use":true}`, `{"disable_parallel_tool_use":1,"type":"auto"}`},
+}
+
 func TestToolChoiceSignalKeepsTheFormOnly(t *testing.T) {
-	cases := []struct {
-		profile wire.Profile
-		in      string
-		want    string
-	}{
-		{wire.ProfileChat, `"none"`, `"none"`},
-		{wire.ProfileChat, `"auto"`, `"auto"`},
-		{wire.ProfileChat, `"required"`, `"required"`},
-		{wire.ProfileChat, `"transfer_funds"`, `"_"`},
-		{wire.ProfileChat, `{"type":"function","function":{"name":"transfer_funds"}}`, `{"type":"function","function":{"name":"_"}}`},
-		{wire.ProfileChat, `{"type":"allowed_tools","allowed_tools":{"tools":[{"name":"transfer_funds"}]}}`, `{"type":"_"}`},
-		// duplicates: the last wins, as the router and the rules read it
-		{wire.ProfileChat, `{"type":"none","type":"function","function":{"name":"f"}}`, `{"type":"function","function":{"name":"_"}}`},
-		{wire.ProfileChat, `{"type":"function","type":"none"}`, `{"type":"_"}`},
-		// a non-null case variant: either way, so unknown
-		{wire.ProfileChat, `{"type":"function","Type":"none"}`, `{"type":"_"}`},
-		{wire.ProfileChat, `{"type":"function","Type":null}`, `{"type":"function","function":{"name":"_"}}`},
-		{wire.ProfileChat, `[1]`, `{"type":"_"}`},
-		{wire.ProfileAnthropic, `{"type":"auto"}`, `{"type":"auto"}`},
-		{wire.ProfileAnthropic, `{"type":"any"}`, `{"type":"any"}`},
-		{wire.ProfileAnthropic, `{"type":"any","disable_parallel_tool_use":null}`, `{"disable_parallel_tool_use":null,"type":"any"}`},
-		{wire.ProfileAnthropic, `{"type":"none"}`, `{"type":"none"}`},
-		{wire.ProfileAnthropic, `{"type":"tool","name":"transfer_funds"}`, `{"name":"_","type":"tool"}`},
-		{wire.ProfileAnthropic, `{"type":"auto","disable_parallel_tool_use":true}`, `{"disable_parallel_tool_use":true,"type":"auto"}`},
-		{wire.ProfileAnthropic, `{"type":"any","disable_parallel_tool_use":"transfer_funds"}`, `{"disable_parallel_tool_use":1,"type":"any"}`},
-		{wire.ProfileAnthropic, `"auto"`, `"_"`}, // Anthropic takes only the object form
-		{wire.ProfileAnthropic, `{"type":"whatever"}`, `{"type":"_"}`},
-		{wire.ProfileAnthropic, `{"type":"any","Type":"none"}`, `{"type":"_"}`},
-		// disable_parallel_tool_use is read whatever the type is, and its case variant is "either way"
-		{wire.ProfileAnthropic, `{"type":"x","disable_parallel_tool_use":true}`, `{"disable_parallel_tool_use":true,"type":"_"}`},
-		{wire.ProfileAnthropic, `{"type":"auto","Disable_Parallel_Tool_Use":true}`, `{"disable_parallel_tool_use":1,"type":"auto"}`},
-	}
-	for _, tc := range cases {
+	for _, tc := range toolChoiceForms {
 		got := string(toolChoiceSignal(tc.profile, json.RawMessage(tc.in)))
 		if got != tc.want {
 			t.Errorf("%s %s: signal %s, want %s", tc.profile, tc.in, got, tc.want)
@@ -55,47 +65,63 @@ func TestToolChoiceSignalKeepsTheFormOnly(t *testing.T) {
 	}
 }
 
+// responseFormatForms is the response_format signal for each input, used as
+// toolChoiceForms is.
+var responseFormatForms = []struct{ in, want string }{
+	{`{"type":"text"}`, `{"type":"text"}`},
+	{`{"type":"json_object"}`, `{"type":"json_object"}`},
+	{`{"type":"json_schema","json_schema":{"name":"payroll","strict":true,"schema":{"properties":{"iban":{}}}}}`,
+		`{"json_schema":{"name":"_","strict":true},"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":{"name":"payroll","schema":{}}}`, `{"json_schema":{"name":"_"},"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":{"name":"payroll","strict":false}}`, `{"json_schema":{"name":"_","strict":false},"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":{"name":"payroll","strict":"yes"}}`, `{"json_schema":{"name":"_","strict":1},"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":{"strict":true,"strict":false}}`, `{"json_schema":{"name":"_","strict":false},"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":{"strict":true,"Strict":false}}`, `{"json_schema":{"name":"_","strict":1},"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":{"Strict":true}}`, `{"json_schema":{"name":"_","strict":1},"type":"json_schema"}`},
+	{`{"type":"json_schema","Json_Schema":{"strict":true}}`, `{"json_schema":1,"type":"json_schema"}`},
+	{`{"type":"json_schema","Strict":true}`, `{"strict":1,"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":null}`, `{"json_schema":null,"type":"json_schema"}`},
+	{`{"type":"json_schema","json_schema":"payroll"}`, `{"json_schema":1,"type":"json_schema"}`},
+	{`{"type":"json_schema","strict":true}`, `{"strict":true,"type":"json_schema"}`},
+	{`{"type":"json_schema"}`, `{"type":"json_schema"}`},
+	// null strict is "not strict" to the rules, not "either": kept as null
+	{`{"type":"json_schema","json_schema":{"name":"p","strict":null}}`, `{"json_schema":{"name":"_","strict":null},"type":"json_schema"}`},
+	{`{"type":"json_schema","strict":null}`, `{"strict":null,"type":"json_schema"}`},
+	{`{"type":"payroll_format"}`, `{"type":"_"}`},
+	{`{"type":"json_object","type":"text"}`, `{"type":"json_object","type":"text"}`},
+	{`{"type":"text","type":"json_object"}`, `{"type":"text","type":"json_object"}`},
+	{`{"type":"json_object","Type":"text"}`, `{"type":"json_object","Type":"text"}`},
+	// "type" repeated or in another case: the members in the caller's order,
+	// each value reduced to its class, so every reader reads the signal as
+	// it reads the caller's value
+	{`{"Type":"json_object"}`, `{"Type":"json_object"}`},
+	{`{"type":"text","Type":"json_schema"}`, `{"type":"text","Type":"json_schema"}`},
+	{`{"Type":"json_object","type":1}`, `{"Type":"json_object","type":1}`},
+	{`{"type":"json_object","type":null}`, `{"type":"json_object","type":null}`},
+	{`{"type":"json_schema","json_schema":{"strict":true},"type":null}`, `{"type":"json_schema","type":null}`},
+	{`{"type":1,"type":"json_object"}`, `{"type":1,"type":"json_object"}`},
+	{`{"type":"json_object","type":5}`, `{"type":"json_object","type":1}`},
+	{`{"type":"text","type":null}`, `{"type":"text","type":null}`},
+	{`{"type":"payroll","TYPE":"invoice"}`, `{"type":"_","TYPE":"_"}`},
+	{`{"type":"text","type":"json_schema","json_schema":{"name":"p","strict":true}}`, `{"type":"text","type":"json_schema","json_schema":{"name":"_","strict":true}}`},
+	{`"json_object"`, `{"type":"_"}`},
+	// "type" once but not a string, or missing: every reader reads these
+	// alike (the rules: unknown; the router: no structured output), so one
+	// unknown form serves them all
+	{`{"type":null}`, `{"type":"_"}`},
+	{`{"type":5}`, `{"type":"_"}`},
+	{`{"type":{"x":"payroll"}}`, `{"type":"_"}`},
+	{`{}`, `{"type":"_"}`},
+	{`{"json_schema":{"name":"p","strict":true}}`, `{"type":"_"}`},
+	// "type" only in another case: the rules read it as unknown whatever
+	// strict says, and the router reads the type but never strict, so strict
+	// is not carried
+	{`{"Type":"json_schema","json_schema":{"name":"p","strict":true}}`, `{"Type":"json_schema"}`},
+	{`{"Type":"json_schema","strict":true}`, `{"Type":"json_schema"}`},
+}
+
 func TestResponseFormatSignalKeepsTypeAndStrictOnly(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{`{"type":"text"}`, `{"type":"text"}`},
-		{`{"type":"json_object"}`, `{"type":"json_object"}`},
-		{`{"type":"json_schema","json_schema":{"name":"payroll","strict":true,"schema":{"properties":{"iban":{}}}}}`,
-			`{"json_schema":{"name":"_","strict":true},"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":{"name":"payroll","schema":{}}}`, `{"json_schema":{"name":"_"},"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":{"name":"payroll","strict":false}}`, `{"json_schema":{"name":"_","strict":false},"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":{"name":"payroll","strict":"yes"}}`, `{"json_schema":{"name":"_","strict":1},"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":{"strict":true,"strict":false}}`, `{"json_schema":{"name":"_","strict":false},"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":{"strict":true,"Strict":false}}`, `{"json_schema":{"name":"_","strict":1},"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":{"Strict":true}}`, `{"json_schema":{"name":"_","strict":1},"type":"json_schema"}`},
-		{`{"type":"json_schema","Json_Schema":{"strict":true}}`, `{"json_schema":1,"type":"json_schema"}`},
-		{`{"type":"json_schema","Strict":true}`, `{"strict":1,"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":null}`, `{"json_schema":null,"type":"json_schema"}`},
-		{`{"type":"json_schema","json_schema":"payroll"}`, `{"json_schema":1,"type":"json_schema"}`},
-		{`{"type":"json_schema","strict":true}`, `{"strict":true,"type":"json_schema"}`},
-		{`{"type":"json_schema"}`, `{"type":"json_schema"}`},
-		// null strict is "not strict" to the rules, not "either": kept as null
-		{`{"type":"json_schema","json_schema":{"name":"p","strict":null}}`, `{"json_schema":{"name":"_","strict":null},"type":"json_schema"}`},
-		{`{"type":"json_schema","strict":null}`, `{"strict":null,"type":"json_schema"}`},
-		{`{"type":"payroll_format"}`, `{"type":"_"}`},
-		{`{"type":"json_object","type":"text"}`, `{"type":"json_object","type":"text"}`},
-		{`{"type":"text","type":"json_object"}`, `{"type":"text","type":"json_object"}`},
-		{`{"type":"json_object","Type":"text"}`, `{"type":"json_object","Type":"text"}`},
-		// "type" repeated or in another case: the members in the caller's order,
-		// each value reduced to its class, so every reader reads the signal as
-		// it reads the caller's value
-		{`{"Type":"json_object"}`, `{"Type":"json_object"}`},
-		{`{"type":"text","Type":"json_schema"}`, `{"type":"text","Type":"json_schema"}`},
-		{`{"Type":"json_object","type":1}`, `{"Type":"json_object","type":1}`},
-		{`{"type":"json_object","type":null}`, `{"type":"json_object","type":null}`},
-		{`{"type":"json_schema","json_schema":{"strict":true},"type":null}`, `{"type":"json_schema","type":null}`},
-		{`{"type":1,"type":"json_object"}`, `{"type":1,"type":"json_object"}`},
-		{`{"type":"json_object","type":5}`, `{"type":"json_object","type":1}`},
-		{`{"type":"text","type":null}`, `{"type":"text","type":null}`},
-		{`{"type":"payroll","TYPE":"invoice"}`, `{"type":"_","TYPE":"_"}`},
-		{`{"type":"text","type":"json_schema","json_schema":{"name":"p","strict":true}}`, `{"type":"text","type":"json_schema","json_schema":{"name":"_","strict":true}}`},
-		{`"json_object"`, `{"type":"_"}`},
-	}
-	for _, tc := range cases {
+	for _, tc := range responseFormatForms {
 		got := string(responseFormatSignal(wire.ProfileChat, json.RawMessage(tc.in)))
 		if got != tc.want {
 			t.Errorf("%s: signal %s, want %s", tc.in, got, tc.want)
@@ -310,8 +336,16 @@ func TestSignalsMatchTheRoutersReading(t *testing.T) {
 		},
 		"tool_choice": {`"auto"`, `"required"`, `{"type":"function","function":{"name":"f"}}`, `{"Type":"x"}`, `"zz"`},
 	}
+	// and every chat input of the form tables
+	for _, tc := range toolChoiceForms {
+		if tc.profile == wire.ProfileChat {
+			inputs["tool_choice"] = append(inputs["tool_choice"], tc.in)
+		}
+	}
+	for _, tc := range responseFormatForms {
+		inputs["response_format"] = append(inputs["response_format"], tc.in)
+	}
 	for field, ins := range inputs {
-		sig := previewCapabilitySignals[field]
 		for _, in := range ins {
 			out, ok := capabilitySignalFor(wire.ProfileChat, field, json.RawMessage(in))
 			if !ok {
@@ -320,7 +354,6 @@ func TestSignalsMatchTheRoutersReading(t *testing.T) {
 			if got, want := routerDetects(field, out), routerDetects(field, json.RawMessage(in)); got != want {
 				t.Errorf("%s %s: router reads the signal %s as %q, the value as %q", field, in, out, got, want)
 			}
-			_ = sig
 		}
 	}
 }
@@ -444,6 +477,152 @@ func TestSignalsSurviveNumbersBeyondFloat64(t *testing.T) {
 		out, ok := capabilitySignalFor(tc.profile, tc.field, json.RawMessage(tc.in))
 		if !ok || string(out) != tc.want {
 			t.Errorf("%s %s %s: signal %s (sent %v), want %s", tc.profile, tc.field, tc.in, out, ok, tc.want)
+		}
+	}
+}
+
+// rulesFormClass is a copy of how the parameter rules class tool_choice and
+// response_format (0g-param-normalization classify.go toolChoice, outputFormat
+// and member; unchanged from v0.3.1 to v0.4.0, which the router uses), on
+// /v1/chat/completions or /v1/messages. "" is "not sent" (null), "?" unknown.
+// For /v1/messages tool_choice it also gives what disable_parallel_tool_use
+// adds as parallel_tool_calls. Checked against the library itself outside this
+// repository (it is not a dependency here); recheck it when the router takes a
+// library whose classify.go changed. The router reads these classes only
+// through the library (its own filters read response_format's type and
+// tool_choice's presence, never strict), so a signal that carries less than
+// the value — strict beside a case-variant "type", the mode of allowed_tools —
+// is safe only while this copy still says the library ignores it.
+func rulesFormClass(profile wire.Profile, field string, raw json.RawMessage) string {
+	if isNullJSON(raw) {
+		return ""
+	}
+	messages := profile == wire.ProfileAnthropic
+	var obj map[string]json.RawMessage
+	isObj := json.Unmarshal(raw, &obj) == nil && obj != nil
+	member := func(o map[string]json.RawMessage, key string) (json.RawMessage, bool, bool) {
+		r, ok := o[key]
+		amb := false
+		for k, v := range o {
+			if k != key && strings.EqualFold(k, key) && !isNullJSON(v) {
+				amb = true
+			}
+		}
+		return r, ok, amb
+	}
+	switch field {
+	case "tool_choice":
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			if !messages && (s == "none" || s == "auto" || s == "required") {
+				return s
+			}
+			return "?"
+		}
+		if !isObj {
+			return "?"
+		}
+		typRaw, _, amb := member(obj, "type")
+		var typ string
+		_ = json.Unmarshal(typRaw, &typ)
+		class := "?"
+		switch {
+		case amb:
+		case typ == "function" && !messages:
+			class = "function"
+		case messages && typ == "tool":
+			class = "function"
+		case messages && typ == "any":
+			class = "required"
+		case messages && (typ == "auto" || typ == "none"):
+			class = typ
+		}
+		if messages {
+			dp, ok, amb := member(obj, "disable_parallel_tool_use")
+			switch {
+			case amb:
+				class += ";parallel=?"
+			case ok:
+				switch strings.TrimSpace(string(dp)) {
+				case "true":
+					class += ";parallel=present"
+				case "false", "null":
+				default:
+					class += ";parallel=?"
+				}
+			}
+		}
+		return class
+	case "response_format":
+		if !isObj {
+			return "?"
+		}
+		typRaw, _, amb := member(obj, "type")
+		var typ string
+		_ = json.Unmarshal(typRaw, &typ)
+		strict, strictAmb := false, false
+		isTrue := func(o map[string]json.RawMessage) {
+			r, ok, a := member(o, "strict")
+			t := strings.TrimSpace(string(r))
+			strictAmb = strictAmb || a || (ok && t != "true" && t != "false" && t != "null")
+			strict = strict || (ok && t == "true")
+		}
+		isTrue(obj)
+		if js, ok, a := member(obj, "json_schema"); a {
+			strictAmb = true
+		} else if ok {
+			var inner map[string]json.RawMessage
+			if json.Unmarshal(js, &inner) == nil && inner != nil {
+				isTrue(inner)
+			} else if !isNullJSON(js) {
+				strictAmb = true
+			}
+		}
+		switch {
+		case amb:
+		case typ == "text":
+			return "" // plain text is the default: nothing asked for
+		case typ == "json_object":
+			return typ
+		case typ == "json_schema" && strictAmb:
+		case typ == "json_schema" && strict:
+			return "json_schema_strict"
+		case typ == "json_schema":
+			return "json_schema"
+		}
+		return "?"
+	}
+	panic("rulesFormClass: " + field)
+}
+
+func isNullJSON(raw json.RawMessage) bool {
+	t := strings.TrimSpace(string(raw))
+	return t == "" || t == "null"
+}
+
+// The rules must class each typed signal as they class the caller's value:
+// every input of the form tables, through the preview's own signal path.
+func TestFormSignalsMatchTheRules(t *testing.T) {
+	type input struct {
+		profile   wire.Profile
+		field, in string
+	}
+	var inputs []input
+	for _, tc := range toolChoiceForms {
+		inputs = append(inputs, input{tc.profile, "tool_choice", tc.in})
+	}
+	for _, tc := range responseFormatForms {
+		inputs = append(inputs, input{wire.ProfileChat, "response_format", tc.in})
+	}
+	for _, c := range inputs {
+		sig, sent := capabilitySignalFor(c.profile, c.field, json.RawMessage(c.in))
+		want := rulesFormClass(c.profile, c.field, json.RawMessage(c.in))
+		got := ""
+		if sent {
+			got = rulesFormClass(c.profile, c.field, sig)
+		}
+		if got != want {
+			t.Errorf("%s %s %s: the rules read the signal %s as %q, the value as %q", c.profile, c.field, c.in, sig, got, want)
 		}
 	}
 }
