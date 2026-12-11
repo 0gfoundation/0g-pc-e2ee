@@ -318,6 +318,18 @@ func TestValidateUnboundFieldsForMatchesWhatSealEnforces(t *testing.T) {
 			name:    "response_format unbound is fine for chat",
 			profile: wire.ProfileChat,
 			unbound: []string{"model", "response_format"},
+			// chat seals response_format by default (SPEC §5.1, not yet
+			// required); a sender that leaves it cleartext may unbind it
+			sealed: []string{"messages", "tools"},
+		},
+		{
+			// …but not while sealing it: a field cannot be both sealed and
+			// outside the AAD, so a configuration that unbinds a field the
+			// default seals is refused up front
+			name:    "chat's default seals response_format, so it cannot also be unbound",
+			profile: wire.ProfileChat,
+			unbound: []string{"model", "response_format"},
+			wantErr: true,
 		},
 		{
 			name:    "response_format unbound is refused for image (pinned cleartext)",
@@ -332,9 +344,10 @@ func TestValidateUnboundFieldsForMatchesWhatSealEnforces(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			// "user" used to be the example; it is sealed by default now
 			name:    "an ordinary unbound field is fine",
 			profile: wire.ProfileImage,
-			unbound: []string{"model", "user"},
+			unbound: []string{"model", "n"},
 		},
 		{
 			// The Anthropic profile pins no cleartext field, so response_format is

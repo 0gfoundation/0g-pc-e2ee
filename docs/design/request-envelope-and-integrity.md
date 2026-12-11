@@ -140,7 +140,7 @@ by the transport crypto — so nothing security-relevant may depend on them.
 | `signer_addr` | The pinned recipient's on-chain TEE signer address (`0x…`). Client asserts "I sealed to *this* provider/gateway." | Recipient checks `signer_addr == self`; a router cannot silently reroute to another provider. **Bound.** |
 | `client_eph_pub` | Client's **ephemeral** X25519 public key; the enclave seals the **response** to it (§7). | Stored at request time, used at response time. **Must be bound** — else a MITM swaps its own key and reads the response. |
 | `enc` | HPKE **encapsulated key** (sender's ephemeral KEM output). Recipient derives the shared secret from `enc` + its private key. | **Bound.** |
-| `sealed_fields` | **Allowlist** of which fields were encrypted ({`messages`, `tools`, `tool_choice`} by default for chat; per profile, see SPEC §5.1, which also covers narrowing the default to the fields a request actually carries). After `Open`, decrypted keys must equal this set exactly; must include `messages`. | **Bound** — prevents lying about what was sealed. Fail-open on unknown fields is accepted (D6). |
+| `sealed_fields` | **Allowlist** of which fields were encrypted ({`messages`, `tools`, `tool_choice`} plus the fields sealed by default but not yet required — `response_format`, `metadata`, `user`, `prompt_cache_key`, `stop`, `logit_bias` — for chat; per profile, see SPEC §5.1, which also covers narrowing the default to the fields a request actually carries). After `Open`, decrypted keys must equal this set exactly; must include `messages`. | **Bound** — prevents lying about what was sealed. Fail-open on unknown fields is accepted (D6). |
 | `unbound_fields` 🆕 | **Denylist** of cleartext fields intermediaries may add/modify/remove; these are **excluded from the AAD**. Everything else (except `ciphertext`) is bound by default. | The **list itself is bound** (it lives in `_e2ee`), so a router cannot enlarge it. Must be disjoint from `sealed_fields`. |
 | `ciphertext` | AEAD output (sealed body + tag), base64url. | The one field **always** excluded from the AAD (can't bind the ciphertext into its own AAD). |
 
@@ -244,8 +244,16 @@ intermediary-owned metadata only.
 The mirror of D3 for confidentiality (seal-by-default via a `visible_fields`
 allowlist) was **considered and declined**. Sealing keeps today's model:
 `sealed_fields` explicitly lists what is **encrypted** ({`messages`, `tools`,
-`tool_choice`} by default for chat; per profile, see SPEC §5.1), and unknown/new
-fields stay **cleartext** — fail-*open*.
+`tool_choice`} by default for chat, plus the fields sealed by default but not
+yet required; per profile, see SPEC §5.1), and unknown/new fields stay
+**cleartext** — fail-*open*.
+
+*Update:* on the profiles that carry them — `user` on chat, image,
+async-image and embedding; `metadata` on chat and `/v1/messages`; with `response_format`,
+`stop`, `prompt_cache_key`, `logit_bias` on chat and `stop_sequences` on
+`/v1/messages` — these are now in the DEFAULT sealed set, without being required — SPEC §5.1, "Sealed
+by default, not yet required". The argument below for leaving them to the
+developer is kept as the record of the original decision.
 
 Rationale for accepting fail-open:
 
@@ -323,7 +331,8 @@ Beyond the field model above, these deserve a decision (some already tracked):
 - **Sealing default is fail-*open* — DECIDED (D6): accepted.** Sealing keeps the
   `sealed_fields` allowlist; unknown/new fields stay cleartext. Accepted because
   the sensitive fields it would catch (`user`, `metadata`) are developer-added,
-  never auto-injected, and the content is always sealed. See D6.
+  never auto-injected, and the content is always sealed. See D6. (Since then
+  those fields are sealed by default, not yet required — SPEC §5.1.)
 - **Request↔response binding — RESOLVED.** Confirmed present: the §8 signature
   covers the request hash (not just the response), so a router cannot splice a
   different or stale response. `client_eph_pub` additionally scopes
