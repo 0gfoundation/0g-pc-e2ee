@@ -331,6 +331,10 @@ jobs:
       # state): approved, not_covered, absent, pending, revoked, compromised,
       # retired, unknown; empty if it never asked.
       record: ${{ steps.record.outputs.state }}
+      # The platform's pre-launch script in that app-compose: the version it states
+      # and its SHA-256, or none. provision.cjs refused any not in its list
+      # (deploy/phala/app-compose.cjs); this is for the record's reviewer.
+      pre_launch: ${{ steps.record.outputs.pre_launch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -470,6 +474,13 @@ jobs:
           [ -s "$f" ] || { echo "no app-compose: deploy-side.sh stopped before provisioning"; exit 0; }
           hash="$(sha256sum "$f" | cut -d' ' -f1)"
           echo "compose_hash=${hash}" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -r '.pre_launch_script // "" | length' "$f")" = 0 ]; then
+            pre=none
+          else
+            pre="$(jq -j .pre_launch_script "$f" | grep -o 'Pre-Launch Script v[0-9][0-9.]*' | head -n1 | sed 's/.* //')"
+            pre="${pre:-no version line}, sha256 $(jq -j .pre_launch_script "$f" | sha256sum | cut -d' ' -f1)"
+          fi
+          echo "pre_launch=${pre}" >> "$GITHUB_OUTPUT"
           v="$RUNNER_TEMP/verdict.json"
           [ -s "$v" ] || { echo "no verdict: deploy-side.sh stopped before the registry answered"; exit 0; }
           cat "$v"
@@ -483,6 +494,18 @@ jobs:
           name: app-compose-${{ inputs.target }}
           path: ${{ runner.temp }}/app-compose/app-compose.json
           if-no-files-found: error
+
+      # One provision.cjs refused for its content (a pre-launch script not in
+      # app-compose.cjs, say): kept for whoever has to read it, under another name
+      # than the record's artifact. blue-green.md, *When Phala changes its
+      # pre-launch script*.
+      - name: Upload the refused app-compose
+        if: ${{ always() && steps.record.outputs.compose_hash == '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: app-compose-refused-${{ inputs.target }}
+          path: ${{ runner.temp }}/app-compose/app-compose.refused.json
+          if-no-files-found: ignore
 
       # Through the side's own -443s host, before any traffic points at it: that
       # host serves the served domain's certificate, so --insecure, and the key
@@ -555,6 +578,7 @@ jobs:
           TARGET: ${{ inputs.target }}
           TAG: ${{ needs.plan.outputs.tag }}
           HASH: ${{ needs.deploy.outputs.compose_hash }}
+          PRE_LAUNCH: ${{ needs.deploy.outputs.pre_launch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HAS_APP: ${{ vars.TRUST_APP_ID != '' }}
         run: |
@@ -566,6 +590,8 @@ jobs:
             echo '```json'
             echo "{\"kind\": \"GATEWAY\", \"version\": \"${TAG}\", \"file\": \"gateway/${TAG}-${HASH:0:12}.json\"}"
             echo '```'
+            echo
+            echo "Its pre-launch script, the platform's, which the CVM runs as root before the compose: **${PRE_LAUNCH:-unknown}**. provision.cjs accepted it only as one listed in \`deploy/phala/app-compose.cjs\`, and accepted the file only with this release's compose, these env keys in this order, the settings it sent and Phala's KMS; the record's reviewer still compares the file with the last GATEWAY record."
             echo
             if [ "$HAS_APP" = true ]; then
               echo "The next step opens its pull request in 0g-pc-trust."

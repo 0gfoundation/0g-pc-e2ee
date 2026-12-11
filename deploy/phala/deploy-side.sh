@@ -698,16 +698,29 @@ info "instance    : ${PHALA_INSTANCE_TYPE}, node ${NODE}, image ${PHALA_OS_IMAGE
 # --- prepare and the registry gate --------------------------------------------
 # prepare: the provision call, which creates nothing. Writes the app-compose the
 # platform built ($TMP/app-compose.json, its SHA-256 the compose hash) and the
-# state commit needs. Sets COMPOSE_HASH.
+# state commit needs; provision.cjs has refused one whose content is not what it
+# asked for (app-compose.cjs). Sets COMPOSE_HASH and PRE_LAUNCH (the platform's
+# pre-launch script in it: version and SHA-256, or none).
 prepare() {
   local out rc=0
   out="$("$NODE_BIN" "${prepare_args[@]}" --state "$TMP/state.json" --app-compose "$TMP/app-compose.json")" || rc=$?
-  [ "$rc" = 0 ] || die "provision.cjs prepare failed (exit ${rc}), its reason above; nothing was created"
+  if [ "$rc" != 0 ]; then
+    # An app-compose prepare refused for its content: keep it beside
+    # --app-compose-out, to be read (blue-green.md, a new pre-launch script).
+    if [ -n "$APP_COMPOSE_OUT" ] && [ -f "$TMP/app-compose.json.refused" ] \
+      && cp -- "$TMP/app-compose.json.refused" "${APP_COMPOSE_OUT%.json}.refused.json"; then
+      warn "the app-compose prepare refused is in ${APP_COMPOSE_OUT%.json}.refused.json"
+    fi
+    die "provision.cjs prepare failed (exit ${rc}), its reason above; nothing was created"
+  fi
   COMPOSE_HASH="$(jq -r '.compose_hash // empty' <<<"$out" 2>/dev/null || true)"
   [[ "$COMPOSE_HASH" =~ ^[0-9a-f]{64}$ ]] || die "could not read a compose_hash from provision.cjs prepare's output:
 ${out}"
   [ "$(sha256sum "$TMP/app-compose.json" | cut -d' ' -f1)" = "$COMPOSE_HASH" ] \
     || die "the app-compose provision.cjs wrote does not hash to its compose_hash ${COMPOSE_HASH}"
+  PRE_LAUNCH="$(jq -r 'if .pre_launch_script then "\(.pre_launch_script.version) (sha256 \(.pre_launch_script.sha256))" else "none" end' <<<"$out" 2>/dev/null || true)"
+  [ -n "$PRE_LAUNCH" ] || die "could not read the pre-launch script from provision.cjs prepare's output:
+${out}"
 }
 
 # registry_verdict: the §8 answer for a certificate issued now, as pcverify record's
@@ -743,6 +756,7 @@ Nothing was created or deleted."
 
 prepare
 info "app-compose : compose_hash ${COMPOSE_HASH}"
+info "pre-launch  : ${PRE_LAUNCH}"
 if [ -n "$APP_COMPOSE_OUT" ]; then
   cp -- "$TMP/app-compose.json" "$APP_COMPOSE_OUT" || die "could not write ${APP_COMPOSE_OUT}"
   info "app-compose written to ${APP_COMPOSE_OUT}"

@@ -42,7 +42,11 @@
 // The env file is deploy-side.sh's: KEY='VALUE' per line. prepare reads only its
 // keys; commit encrypts its values, and refuses keys other than prepare's.
 //
-// prepare prints {"app_id":…,"compose_hash":…}; the provision creates nothing, and
+// prepare refuses an app-compose that is not what it asked for (app-compose.cjs):
+// another compose, other keys or another order, other settings, another KMS, or a
+// pre-launch script not in its list. It prints {"app_id":…,"compose_hash":…,
+// "pre_launch_script":{"sha256":…,"version":…},"key_provider_id":…}; the
+// provision creates nothing, and
 // one that is never committed is simply left unused. commit prints
 // {"success":true,"vm_uuid":…,"name":…,"app_id":…}, the shape `phala deploy
 // --json` prints. Errors go to stderr: the API's status and detail, never the
@@ -51,6 +55,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const { checkAppCompose } = require('./app-compose.cjs');
 
 function fail(msg) {
   process.stderr.write(`provision: ${msg}\n`);
@@ -196,6 +201,19 @@ async function prepare(opts) {
   if (digest !== prov.compose_hash) {
     fail(`the app-compose provision returned hashes to ${digest}, not its compose_hash ${prov.compose_hash}`);
   }
+  // And that only says the answer agrees with itself: the file and the hash come
+  // from the same response. What it holds is checked too (app-compose.cjs): our
+  // compose, our keys in our order, the settings above, Phala's KMS, and a
+  // pre-launch script someone has read.
+  let checked;
+  try {
+    checked = checkAppCompose(prov.compose_file, { compose, keys });
+  } catch (err) {
+    // Kept for whoever has to read it (a new pre-launch script, say), never under
+    // the name the caller takes a record or a deploy from.
+    writeFile(`${opts['app-compose']}.refused`, prov.compose_file);
+    fail(`${err.message}\nIt is in ${opts['app-compose']}.refused; nothing was created.`);
+  }
 
   writeFile(opts['app-compose'], prov.compose_file);
   writeFile(opts.state, `${JSON.stringify({
@@ -205,7 +223,12 @@ async function prepare(opts) {
     name: opts.name,
     env_keys: keys,
   }, null, 2)}\n`);
-  process.stdout.write(`${JSON.stringify({ app_id: prov.app_id, compose_hash: prov.compose_hash }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({
+    app_id: prov.app_id,
+    compose_hash: prov.compose_hash,
+    pre_launch_script: checked.pre_launch_script,
+    key_provider_id: checked.key_provider_id,
+  }, null, 2)}\n`);
 }
 
 async function commit(opts) {
