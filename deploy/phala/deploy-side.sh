@@ -77,7 +77,11 @@
 # overrides: CVM_ENV_ZG_GATEWAY_ROUTER_URL=… reaches the CVM as
 # ZG_GATEWAY_ROUTER_URL=…), in name order; and then one per line of
 # CVM_SECRET_ENV (KEY=VALUE lines), for a value that should stay out of the
-# repository — in the workflow it is a deploy-<target> secret. DNS_SETUP_MODE
+# repository — in the workflow it is a deploy-<target> secret — in the order of
+# its lines. allowed_envs is a list, so the order is measured too: reordering
+# CVM_SECRET_ENV's lines alone gives another app-compose, which needs its own
+# GATEWAY record. They are not sorted here on purpose: sorting would change the
+# app-compose of every deployment whose record exists. DNS_SETUP_MODE
 # is not configurable: every blue/green side must run `print`, and under the
 # default `wait` the ingress blocks on a one-hop CNAME check that never passes.
 # The values are encrypted to the CVM by the CLI, written to a 0600 temp file
@@ -764,7 +768,7 @@ Nothing to propose: run again once that block is finalized." ;;
   revoked|compromised|retired)
     refuse "${about}: its GATEWAY record was ${STATE} — ${VERDICT_DETAIL}.
 The registry never approves it again, and proposing the same app-compose publishes nothing: deploy a compose
-(or env key set) whose record is in force." ;;
+(or env key list: keys and their order) whose record is in force." ;;
   unknown)
     refuse "${about}: the registry could not answer — ${VERDICT_DETAIL}. Retry." ;;
   *)

@@ -254,7 +254,11 @@ jobs:
           gh release download "$TAG" --repo "$REPO" --pattern docker-compose.release.yml --dir "$W"
           curl -fsS --retry 3 -o "$W/records.json" "${TRUST}/${TARGET}/records.json" \
             || { echo "::error::could not read registry/${TARGET}/records.json from 0g-pc-trust"; exit 1; }
-          found="" pending="" status=""
+          # Of the records listed for this compose: approved (found), published but
+          # not in force yet (pending), listed but not on chain yet — merged, and
+          # registry records not yet run or approved (unpublished), or not readable
+          # now (unknown).
+          found="" pending="" unpublished="" unknown="" status=""
           while IFS=$'\t' read -r version file; do
             curl -fsS --retry 3 -o "$W/rec.json" "${TRUST}/${TARGET}/${file}" || continue
             jq -j '.docker_compose_file // empty' "$W/rec.json" > "$W/rec.compose" 2>/dev/null || continue
@@ -262,19 +266,32 @@ jobs:
             out="$("$PCVERIFY" record -environment "$TARGET" -json "$W/rec.json")" || true
             state="$(jq -r '.state // "error"' <<<"$out" 2>/dev/null || echo error)"
             status+="\`${version}\` (\`$(sha256sum "$W/rec.json" | cut -c1-12)…\`): ${state}; "
-            [ "$state" = approved ] && found="$version"
-            [ "$state" = pending ] && pending="$version"
+            case "$state" in
+              approved) found="$version" ;;
+              pending) pending="$version" ;;
+              absent) unpublished="$version" ;;
+              *) unknown="$version" ;;
+            esac
           done < <(jq -r '.records[] | select(.kind == "GATEWAY") | [.version, .file] | @tsv' "$W/records.json")
           if [ -n "$found" ]; then
             say "**Gateway record:** in force — ${status}"
-            say "Matched by the release's compose only. The env key set is part of the app-compose too, so a key added or removed since that record (env file or \`CVM_SECRET_ENV\`) gives another hash: deploy-side.sh checks the exact one, and refuses it without a record of its own."
+            say "Matched by the release's compose only. The env key set is part of the app-compose too, so a key added, removed or moved since that record (env file or \`CVM_SECRET_ENV\`, whose lines keep their order) gives another hash: deploy-side.sh checks the exact one, and refuses it without a record of its own."
+          elif [ -n "$unknown" ]; then
+            # Not a missing record: the chain did not answer (or pcverify failed). The
+            # deploy job's deploy-side.sh reads it again for the exact hash and
+            # refuses if it still cannot, so going on risks nothing.
+            say "**Gateway record:** could not be read now (${status}). The deploy goes on: deploy-side.sh checks the exact hash again before creating, and refuses if the registry still does not answer."
+            echo "::warning title=Gateway record not read::the registry did not answer for ${unknown}; deploy-side.sh checks again before creating"
           elif [ -n "$pending" ]; then
             say "**Gateway record:** **not in force yet**: ${status}. Published, waiting for its block to be finalized: run again shortly."
             [ "$DRY_RUN" = true ] && exit 0
             echo "::error title=Gateway record not in force yet::the GATEWAY record ${pending} for ${TAG} is published but not in force at the finalized block; run again once it is."
             exit 1
-          elif [ "$DRY_RUN" = true ]; then
-            say "**Gateway record:** none in force for this release${status:+ (${status})}. This dry run produces it: see the **record** job."
+          elif [ -n "$unpublished" ]; then
+            say "**Gateway record:** **listed, not published yet**: ${status}. 0g-pc-trust's records.json has it, but the registry does not yet: wait for **registry records** to publish it (its \`registry-${TARGET}\` approval), then run again. No new record is needed."
+            [ "$DRY_RUN" = true ] && exit 0
+            echo "::error title=Gateway record not published yet::${unpublished} is in 0g-pc-trust registry/${TARGET}/records.json but not in the registry yet: wait for the registry records run to publish it, then deploy."
+            exit 1
           else
             say "**Gateway record:** **none in force**${status:+ (${status})}. Run a dry run first."
             echo "::error title=No gateway record::0g-pc-trust registry/${TARGET} has no GATEWAY record in force for ${TAG}'s compose. Run this workflow as a dry run first: it yields the app-compose and the record's pull request; deploy once that is merged and published (blue-green.md, Publish the gateway record first)."
@@ -544,7 +561,7 @@ jobs:
           {
             echo "#### Gateway record for \`$TAG\` on $TARGET: none"
             echo
-            echo "The registry has no GATEWAY record for the app-compose this CVM boots with, compose hash \`$HASH\`, so a real deploy is refused. It is this run's artifact \`app-compose-${TARGET}\`; its line in 0g-pc-trust \`registry/${TARGET}/records.json\` (the file is named by the hash too, since the same release with another env key set is another app-compose):"
+            echo "The registry has no GATEWAY record for the app-compose this CVM boots with, compose hash \`$HASH\`, so a real deploy is refused. It is this run's artifact \`app-compose-${TARGET}\`; its line in 0g-pc-trust \`registry/${TARGET}/records.json\` (the file is named by the hash too, since the same release with other env keys, or the same keys in another order, is another app-compose):"
             echo
             echo '```json'
             echo "{\"kind\": \"GATEWAY\", \"version\": \"${TAG}\", \"file\": \"gateway/${TAG}-${HASH:0:12}.json\"}"
