@@ -21,7 +21,10 @@ go run ./evidence/internal/vectorgen -archive <evidence checkout> -out ../protoc
 
 Generation is deterministic, so a rerun against the same records changes nothing.
 The generator fetches the approved releases' `docker-compose.release.yml` from GitHub;
-everything else comes from the records.
+everything else comes from the records. Every release a vector names is a fixed tag in
+the generator, never "the newest" of anything, so a release published since does not
+change the set; a tag that is no longer published stops the generator rather than
+being replaced.
 
 The expected step outcomes are written by hand in the generator, not recorded from
 a run: a vector whose outcome changes is a finding, not something to regenerate away.

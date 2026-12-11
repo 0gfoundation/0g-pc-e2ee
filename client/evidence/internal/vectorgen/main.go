@@ -18,6 +18,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -576,13 +577,13 @@ func main() {
 	}
 	// V6.
 	{
-		var wrong vrelease
-		for _, a := range assets {
-			if a.Tag != b.release && a.Tag != other.release {
-				wrong = rel(a.Tag)
-				break
-			}
+		// A fixed release, not "the newest that does not match": that pick moves with
+		// every release published, and the vector with it.
+		const wrongTag = "release-2026.11.20.3"
+		if bytes.Equal(releaseByTag[wrongTag], releaseByTag[b.release]) {
+			log.Fatalf("%s has the same compose file as %s: the vector would pass", wrongTag, b.release)
 		}
+		wrong := rel(wrongTag)
 		v := mk("v6-compose-matches-no-release",
 			"A genuine record checked against a release list that does not contain its compose file.",
 			b, []*record{b.rec}, failRec("pppppf"))
