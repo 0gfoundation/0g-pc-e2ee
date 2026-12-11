@@ -125,13 +125,18 @@ func (c *Client) attemptRekeying(ctx context.Context, walk *candidateWalk, fail 
 		walk.charge(time.Since(start))
 		fail.record(tierAttempt, err)
 		if !isKeyMismatch(err) {
+			if !declined(err) {
+				walk.notDeclined = true
+			}
 			return retry, err
 		}
 		if rekeyed || canceledBy(ctx) || walk.exhausted() {
+			walk.notDeclined = true
 			return true, err
 		}
 		fresh, ok := c.rekey(ctx, walk, cands, i, provider)
 		if !ok {
+			walk.notDeclined = true
 			return true, err
 		}
 		provider = fresh
