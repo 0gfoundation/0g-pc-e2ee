@@ -1,11 +1,15 @@
 package openaiproxy
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,6 +98,56 @@ func TestLimitInFlight_ShedsOverTheCap(t *testing.T) {
 	case <-entered:
 		t.Error("over-cap request reached the handler; it must be shed, not queued")
 	default:
+	}
+}
+
+// TestLimitInFlight_ShedDoesNotWaitForTheBody: a request shed while its body is
+// still arriving is answered at once. Without "Connection: close" on the shed
+// reply, net/http reads the unread body before writing the 503 (to keep the
+// connection reusable), so a client that sent its headers and stopped got no
+// answer until its body came in or the server's read timeout fired — none here,
+// so it would never come.
+func TestLimitInFlight_ShedDoesNotWaitForTheBody(t *testing.T) {
+	release := make(chan struct{})
+	h, entered := blockingHandler(release)
+	srv := httptest.NewServer(LimitInFlight(1, h))
+	defer srv.Close()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(release)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		resp, err := http.Get(srv.URL)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not receive the first request")
+	}
+
+	// Headers promising 100 bytes, two of them, then nothing.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprint(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"")
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("the shed request got no answer while its body was outstanding: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
+	}
+	if !resp.Close {
+		t.Error("the shed reply does not close the connection")
 	}
 }
 

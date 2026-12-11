@@ -59,6 +59,21 @@ func retryAfterSeconds() int {
 // ones who would rather have been told to retry. A fast 503 is information; a
 // slow 200 is not.
 //
+// AND CLOSE. The shed response carries "Connection: close", because without it
+// the refusal is not fast for the one caller it matters most for. A shed request
+// never reads its body, and net/http, before writing a response to a request
+// whose body is unread, reads up to 256 KiB of the rest of it so the connection
+// can be reused (response.WriteHeader → body.Close, net/http's
+// maxPostHandlerReadBytes). A client that sent its headers and is trickling the
+// body therefore got its 503 only once the body arrived, or at the listener's
+// read timeout (the gateway's is 90 s): a connection and a goroutine held, no
+// slot, and a refusal that said nothing until then. A reply that closes the
+// connection skips that read, so the 503 is written at once, whatever the body
+// is doing. The cost is a new connection for the retry, which Retry-After puts
+// seconds away in any case. (The gateway listens on HTTP/1.1; on HTTP/2 the
+// header would instead start a graceful shutdown of the whole connection.)
+// Pinned by TestLimitInFlight_ShedDoesNotWaitForTheBody.
+//
 // 503, not 429. This says "the server is full", not "you sent too much" — the
 // caller may have sent exactly one request. Retry-After marks it retryable, and
 // OpenAI-compatible clients already back off on both codes. The value is
@@ -99,6 +114,8 @@ func LimitInFlight(maxInFlight int, h http.Handler) http.Handler {
 			// Set before the status line, like every other header the proxy
 			// emits on an error path.
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds()))
+			// Answer now, not once the unread body has arrived (AND CLOSE above).
+			w.Header().Set("Connection", "close")
 			WriteError(w, http.StatusServiceUnavailable, "gateway",
 				"gateway at capacity; retry shortly")
 			return

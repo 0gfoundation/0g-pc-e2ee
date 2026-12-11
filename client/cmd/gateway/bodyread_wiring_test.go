@@ -77,6 +77,10 @@ func TestGatewayBodyRead_FreesTheSlotATrickledBodyHolds(t *testing.T) {
 	// probe after it then passes and the loop ran out its deadline (CI, 2026-11-19).
 	// So when a probe gets through, look for an answer already waiting on the trickled
 	// connection: if there is one, that request is finished, and a fresh one is sent.
+	// That 503 is only there to find because the shed closes the connection: before
+	// it did, net/http read the unread body before writing the 503, so a shed trickle
+	// was never answered at all, and the loop waited on it until the deadline (CI,
+	// 2026-12-11; openaiproxy.LimitInFlight, "AND CLOSE").
 	// The bound is 2s, not 300ms, for the same runner: a probe has to land inside it.
 	deadline := time.Now().Add(15 * time.Second)
 	for {
