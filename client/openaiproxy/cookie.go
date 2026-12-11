@@ -131,7 +131,8 @@ func AcceptCookieCredential(origins []string, h http.Handler) http.Handler {
 		}
 		origin := r.Header.Get("Origin")
 		if origin == "" || !originAllowed(origin, origins) {
-			WriteError(w, http.StatusForbidden, "gateway",
+			// Before the body is read: answer now (RefuseUnread).
+			RefuseUnread(w, r, http.StatusForbidden,
 				"origin not allowed for cookie authentication; send the credential as an "+
 					"Authorization bearer header instead")
 			return

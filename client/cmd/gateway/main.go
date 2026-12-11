@@ -1166,7 +1166,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 		// the prompt of a surface this build cannot seal.
 		path := ep.Path
 		unserved := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			openaiproxy.WriteError(w, http.StatusNotImplemented, "gateway",
+			openaiproxy.RefuseUnread(w, r, http.StatusNotImplemented,
 				fmt.Sprintf("sealed POST %s is not served by this gateway build", path))
 		})
 		mux.Handle("POST "+path, unserved)
@@ -1187,7 +1187,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// succeeds, so a client would never notice the first request gave the key away.
 	mux.Handle(openaiproxy.AsyncJobsPrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(strings.TrimPrefix(r.URL.Path, openaiproxy.AsyncJobsPrefix), ".") {
-			openaiproxy.WriteError(w, http.StatusBadRequest, "gateway",
+			openaiproxy.RefuseUnread(w, r, http.StatusBadRequest,
 				"a job id carrying a key is polled with GET "+openaiproxy.AsyncJobsPrefix+"{id} only; this request is refused rather than forwarded")
 			return
 		}

@@ -26,6 +26,10 @@ const (
 //     router's RejectMgmtKey)
 //   - everything else         -> forwarded to the wrapped handler
 //
+// Both refusals come before the body is read, so they go out through
+// RefuseUnread: a caller trickling its body is answered at once rather than once
+// the body arrives.
+//
 // Inference keys (sk-…) pass on their prefix alone: the key body's length has
 // changed over time, so only the prefix is stable enough to gate on, and the
 // router's DB lookup is what actually authenticates it. JWT and Privy tokens
@@ -40,11 +44,11 @@ func RequireInferenceCredential(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := bearerToken(r)
 		if tok == "" {
-			WriteError(w, http.StatusUnauthorized, "gateway", "missing API key")
+			RefuseUnread(w, r, http.StatusUnauthorized, "missing API key")
 			return
 		}
 		if strings.HasPrefix(tok, mgmtKeyPrefix) {
-			WriteError(w, http.StatusForbidden, "gateway",
+			RefuseUnread(w, r, http.StatusForbidden,
 				"management keys cannot be used for inference; use an inference API key (sk-…)")
 			return
 		}
