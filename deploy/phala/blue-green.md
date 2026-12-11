@@ -102,7 +102,7 @@ below.
 
 ```sh
                              # 0. the release's GATEWAY record is in force in the registry
-                             #    (once per release and env key set; see below)
+                             #    (once per release and env key list; see below)
 ./switch.sh acme b           # 1. aim the issuance switch at side b FIRST
 ./deploy-side.sh b ...       # 2. deploy side b — a NEW app (=> its own app_id),
                              #    DELEGATION_ZONE=b.integratenetwork.work, DNS_SETUP_MODE=print
@@ -612,8 +612,8 @@ It moves no traffic. A release is then:
 
 0. the release's GATEWAY record in force: a dry run, then its record's pull request
    merged in 0g-pc-trust ([Publish the gateway record first](#publish-the-gateway-record-first)).
-   Once per release (and per env key set): the next side of the same release finds
-   the record there already;
+   Once per release (and per env key list, keys and order): the next side of the
+   same release finds the record there already;
 1. delete the inactive side's previous CVM — tick `replace` in step 2 to have the run
    do it, or by hand (`phala cvms delete`, or the dashboard). `replace`
    (`deploy-side.sh --replace`) deletes only a CVM that is unambiguously that
@@ -736,8 +736,13 @@ app_id and the release. A side that fails is left running for inspection.
 **Changing the environment** of a running deployment is a release of the same build:
 change the env file (merged to `main`) or the secret, run **Phala deploy** on the standby side with
 `release` set to the tag that is live now (not `latest`, which may be newer), then
-`switch`. A change to the key set (a key added or removed, not a value) changes the
-app-compose, so it needs its own GATEWAY record first: a dry run gives it. Not an in-place update of the live CVM: that restarts it, and a changed key
+`switch`. A change to the key list — a key added, removed, or moved (not a value) —
+changes the app-compose, so it needs its own GATEWAY record first: a dry run gives
+it. The order counts: `allowed_envs` is measured as a list. `CVM_ENV_*` keys are
+sorted by name, but `CVM_SECRET_ENV`'s keep the order of the secret's lines, so
+reordering those lines alone is a new app-compose. Do not reorder them casually; and
+do not "fix" this by sorting them in the script — that would change the app-compose,
+and the hash, of every deployment whose record already exists. Not an in-place update of the live CVM: that restarts it, and a changed key
 set changes its `compose_hash`, with no previous side to roll back to. Each new
 side issues a certificate, against the 5-per-week limit for the hostname, so
 batch environment changes with releases where you can.
@@ -754,9 +759,9 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
 1. it asks Phala Cloud to **provision** the CVM ([`provision.cjs`](./provision.cjs)
    `prepare`), which creates nothing and answers with the app-compose the CVM would
    boot with and its SHA-256, the compose hash. That app-compose depends only on the
-   compose, the env keys (not their values) and the platform's pre-launch script and
-   KMS — not on the app_id, the name or the node — so the same release and key set
-   give the same hash every time, dry run or not;
+   compose, the env keys and their order (not their values) and the platform's
+   pre-launch script and KMS — not on the app_id, the name or the node — so the same
+   release and key list give the same hash every time, dry run or not;
 2. `pcverify record -environment <REGISTRY_ENV> <app-compose.json>` reads the
    registry at its finalized block, and its `state` decides, before `--replace`
    deletes anything:
@@ -767,7 +772,7 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    | `not_covered` | the environment's registry is not deployed (mainnet today): warns and creates |
    | `absent` | no record: refused. The one case a record is proposed for (below) |
    | `pending` | published, not in force at the finalized block yet: refused; run again shortly |
-   | `revoked`, `compromised`, `retired` | never approved again: refused, and proposing the same app-compose would publish nothing. Deploy a compose (or key set) whose record is in force |
+   | `revoked`, `compromised`, `retired` | never approved again: refused, and proposing the same app-compose would publish nothing. Deploy a compose (or key list) whose record is in force |
    | `unknown` | the chain could not be read: refused; retry |
 
    The workflow acts on the answer `deploy-side.sh` acted on (`--verdict-out`), not a
@@ -783,9 +788,12 @@ A release's record, then, is made from a **dry run**:
    `absent`, the **record** job's summary gives its `records.json` line and the
    command that proposes it. The plan job already says whether 0g-pc-trust lists a
    record in force for the release's compose, and a real run without one stops
-   there, before any approval. It matches the compose only: a key added to or
-   removed from the env since that record is another app-compose, which the deploy
-   job then finds `absent` (the same release can have several records).
+   there, before any approval. It matches the compose only: a key added to, removed
+   from or moved in the env since that record is another app-compose, which the
+   deploy job then finds `absent` (the same release can have several records). A
+   record that the registry cannot be read for (`unknown`) does not stop it: the
+   deploy job checks again; one listed in 0g-pc-trust but not yet published, or not
+   yet in force, stops a real run with "wait", not "propose".
 2. **The pull request in 0g-pc-trust.** With the App set up (step 3 above), the
    record job has opened it, assigned to you. Otherwise, from a clone of 0g-pc-trust:
 
