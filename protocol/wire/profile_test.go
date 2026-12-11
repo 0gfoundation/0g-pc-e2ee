@@ -251,7 +251,7 @@ func TestProfileDefaults(t *testing.T) {
 		// ties a result to its request (§7.5.1), so the request default may not be
 		// narrowed to omit it. The response is image's: the binding keys the
 		// result's HPKE context (§7.6) rather than riding in the frame.
-		wire.ProfileAsyncImage: {request: []string{"prompt", "_bind"}, response: []string{"data"}},
+		wire.ProfileAsyncImage: {request: []string{"prompt", "_bind", "user"}, response: []string{"data"}},
 		wire.ProfileAnthropic: {
 			request:  []string{"messages", "system", "tools", "tool_choice", "metadata", "stop_sequences"},
 			response: []string{},

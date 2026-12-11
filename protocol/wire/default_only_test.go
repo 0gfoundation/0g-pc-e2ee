@@ -40,6 +40,11 @@ var defaultOnlyCases = []struct {
 		extra:   []string{"user"},
 	},
 	{
+		profile: wire.ProfileAsyncImage,
+		body:    `{"model":"m","prompt":"a cat","response_format":"b64_json","_bind":"AA","user":"end-user-42"}`,
+		extra:   []string{"user"},
+	},
+	{
 		profile: wire.ProfileEmbedding,
 		body:    `{"model":"m","input":["chunk"],"user":"end-user-42"}`,
 		extra:   []string{"user"},

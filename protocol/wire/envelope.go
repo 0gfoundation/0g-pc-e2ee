@@ -694,6 +694,9 @@ var profiles = map[Profile]profileSpec{
 		// the broker persist the images and serve them from a plain URL, outside
 		// the sealed channel — and on the async path, for the whole result TTL.
 		pinned: []pinnedField{{field: fieldResponseFormat, permitted: []string{"b64_json"}}},
+		// Same default-only field as ProfileImage (SPEC §5.1): the request body
+		// is the same, so is the end-user id it may carry.
+		defaultOnly: []string{"user"},
 		// Same billable count as ProfileImage (§7.1). The router bills the
 		// completed poll on it, on the user's poll and the reconcile worker alike.
 		requiredResponseCleartext: []cleartextQuantity{{

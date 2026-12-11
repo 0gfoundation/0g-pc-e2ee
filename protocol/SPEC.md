@@ -274,7 +274,7 @@ signed-text format.)
 | `speech` | `/v1/audio/transcriptions` (JSON-ified, §5.3) | `file_base64`, **and `filename` / `language` / `prompt` whenever present** | `response_format` ∈ {`json`, `verbose_json`} (§5.3.2); `stream` = `false` **when present** (§5.3.3) | `file_base64`, `filename`, `language`, `prompt` | `text`, **and `segments` / `words` / `language` whenever present** (§7.3) |
 | `embedding` | `/v1/embeddings` | `input` | — | `input`; *not yet required:* `user` | `data` (§7.4) |
 | `decisions` | `/v1/decisions` | `state`, `questions` | — | `state`, `questions` | `answers` (§7.7) |
-| `async-image` | `/v1/async/images/generations` (result returned by `GET /v1/async/jobs/{id}`) | `prompt` **and `_bind`** | `response_format` = `b64_json` (§7.1) | `prompt`, `_bind` | `data`, `_bind` (§7.5) |
+| `async-image` | `/v1/async/images/generations` (result returned by `GET /v1/async/jobs/{id}`) | `prompt` **and `_bind`** | `response_format` = `b64_json` (§7.1) | `prompt`, `_bind`; *not yet required:* `user` | `data`, `_bind` (§7.5) |
 
 A **pinned cleartext field** is one that stays readable but may hold only a
 **permitted value** in a sealed request — one value, or a small set of them
@@ -319,7 +319,7 @@ on the value rather than the absence.
 
 A profile whose cleartext fields are merely *metadata about* the request pins
 nothing, and `embedding` is the table's example of one. `user` is sealed by
-default on `chat`, `image` and `embedding` (not yet required, below); on a
+default on `chat`, `image`, `async-image` and `embedding` (not yet required, below); on a
 profile that does not name it a caller sending a real end-user identifier
 SHOULD add it to its own `sealed_fields`, which §5.1 permits.
 

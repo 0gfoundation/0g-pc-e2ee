@@ -166,9 +166,10 @@ func TestDerivedSignalsAreDetected(t *testing.T) {
 // are absent from the preview unless they have a signal.
 func TestPreviewWithholdsDefaultSealedFieldsOnEverySurface(t *testing.T) {
 	extra := map[wire.Profile]map[string]string{
-		wire.ProfileAnthropic: {"metadata": `{"user_id":"customer-42"}`, "stop_sequences": `["customer-42"]`},
-		wire.ProfileImage:     {"user": `"customer-42"`},
-		wire.ProfileEmbedding: {"user": `"customer-42"`},
+		wire.ProfileAnthropic:  {"metadata": `{"user_id":"customer-42"}`, "stop_sequences": `["customer-42"]`},
+		wire.ProfileImage:      {"user": `"customer-42"`},
+		wire.ProfileAsyncImage: {"user": `"customer-42"`},
+		wire.ProfileEmbedding:  {"user": `"customer-42"`},
 	}
 	for _, ep := range endpoint.All {
 		fields, ok := extra[ep.Profile]
@@ -178,7 +179,7 @@ func TestPreviewWithholdsDefaultSealedFieldsOnEverySurface(t *testing.T) {
 		t.Run(string(ep.Profile), func(t *testing.T) {
 			req := wire.Request{"model": json.RawMessage(`"m"`)}
 			switch ep.Profile {
-			case wire.ProfileImage:
+			case wire.ProfileImage, wire.ProfileAsyncImage:
 				req["prompt"] = json.RawMessage(`"a cat"`)
 				req["response_format"] = json.RawMessage(`"b64_json"`)
 			case wire.ProfileEmbedding:
@@ -195,7 +196,7 @@ func TestPreviewWithholdsDefaultSealedFieldsOnEverySurface(t *testing.T) {
 			if strings.Contains(string(body), "customer-42") {
 				t.Errorf("a default-sealed value reached the preview: %s", body)
 			}
-			if ep.Profile == wire.ProfileImage && string(preview["response_format"]) != `"b64_json"` {
+			if (ep.Profile == wire.ProfileImage || ep.Profile == wire.ProfileAsyncImage) && string(preview["response_format"]) != `"b64_json"` {
 				t.Errorf("image's pinned response_format must stay in the preview: %s", preview["response_format"])
 			}
 			if ep.Profile == wire.ProfileAnthropic && string(preview["stop_sequences"]) != `["_"]` {
