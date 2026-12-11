@@ -22,8 +22,9 @@
 #   commit_fails       likewise for `commit`
 #   hash_lies          if present, prepare reports a compose_hash its file does not have
 #   app_compose_salt.N if present, the Nth prepare's app-compose differs (its content)
-#   verdict            what `pcverify record` answers: approved (if absent), rejected,
-#                      unknown, not_covered, or broken (it fails to ask)
+#   verdict            the state `pcverify record` answers: approved (if absent),
+#                      absent, pending, revoked, compromised, retired, unknown,
+#                      not_covered; broken (it fails to ask); stateless (no state)
 #   events             prepare / pcverify / delete / commit, one per line, in order
 #   cluster            the cluster a created CVM lands in (in1.phala.network if absent)
 #   published          if present, the serving CNAME the ingress writes instead of
@@ -186,11 +187,14 @@ echo pcverify >>"$S/events"
 printf '%s\n' "$@" >"$S/pcverify.args"
 v="$(cat "$S/verdict" 2>/dev/null || echo approved)"
 case "$v" in
-  approved) rc=0 ;; rejected) rc=1 ;; unknown|not_covered) rc=3 ;;
+  approved) rc=0 o=approved ;;
+  absent|pending|revoked|compromised|retired|stateless) rc=1 o=rejected ;;
+  unknown|not_covered) rc=3 o=$v ;;
   *) echo "pcverify record: no default RPC endpoint"; exit 2 ;;
 esac
-jq -n --arg e "$3" --arg d "$(sha256sum "$5" | cut -d' ' -f1)" --arg o "$v" \
-  '{environment: $e, kind: "gateway", digest: $d, record_id: "00", outcome: $o, detail: ("fake " + $o)}'
+jq -n --arg e "$3" --arg d "$(sha256sum "$5" | cut -d' ' -f1)" --arg o "$o" --arg s "$v" \
+  '{environment: $e, kind: "gateway", digest: $d, record_id: "00", outcome: $o,
+    found: ($s != "absent"), state: $s, detail: ("fake " + $s)} | if $s == "stateless" then del(.state) else . end'
 exit "$rc"
 FAKE_PCVERIFY
 
@@ -524,17 +528,34 @@ check "…writing the app-compose the platform built" [ -s "$WORK/app-compose.js
 check "…the file whose hash it reports" err_has "compose_hash $(sha256sum "$WORK/app-compose.json" | cut -d' ' -f1)"
 not_created "--app-compose-out dry run"
 
-for v in rejected unknown; do
+fresh; echo absent >"$S/verdict"
+run b --compose "$COMPOSE" --yes
+expect_err "no record refuses the create" "no GATEWAY record"
+check "…saying how to publish one" err_has "Publish the record first"
+not_created "absent record"
+for v in pending revoked compromised retired unknown; do
   fresh; echo "$v" >"$S/verdict"
   run b --compose "$COMPOSE" --yes
-  expect_err "a ${v} record refuses the create" "registry does not approve this app-compose"
-  check "…saying how to publish one" err_has "Publish the record first"
+  expect_err "a ${v} record refuses the create" "compose_hash"
+  check_not "…without asking for a record to be proposed" err_has "Publish the record first"
   not_created "${v} record"
 done
-fresh; echo rejected >"$S/verdict"
-run b --compose "$COMPOSE" --dry-run --app-compose-out "$WORK/app-compose.json"
+fresh; echo pending >"$S/verdict"; run b --compose "$COMPOSE" --yes
+check "pending says to wait" err_has "not in force yet"
+fresh; echo revoked >"$S/verdict"; run b --compose "$COMPOSE" --yes
+check "revoked says it is never approved again" err_has "never approves it again"
+fresh; echo unknown >"$S/verdict"; run b --compose "$COMPOSE" --yes
+check "unknown says to retry" err_has "could not answer"
+fresh; echo stateless >"$S/verdict"; run b --compose "$COMPOSE" --yes
+expect_err "a pcverify without state is refused" "reported no state"
+fresh; echo absent >"$S/verdict"
+run b --compose "$COMPOSE" --dry-run --app-compose-out "$WORK/app-compose.json" --verdict-out "$WORK/verdict.json"
 expect_rc "a dry run without a record still passes" 0
-check "…warning that a real run would be refused" err_has "a real run is refused until its GATEWAY record is published"
+check "…warning that a real run would be refused" err_has "a real run is refused here"
+check "…and --verdict-out holds the answer it acted on" [ "$(jq -r .state "$WORK/verdict.json")" = absent ]
+fresh; echo approved >"$S/verdict"
+run b --compose "$COMPOSE" --yes --verdict-out "$WORK/verdict2.json"
+check "--verdict-out on a real run" [ "$RC:$(jq -r .state "$WORK/verdict2.json")" = 0:approved ]
 
 fresh; echo not_covered >"$S/verdict"
 run b --compose "$COMPOSE" --yes
@@ -561,9 +582,9 @@ expect_err "…and must name a registry environment" "not staging or mainnet"
 
 # With --replace the gate comes before the delete, and the provision is made again
 # after it: its compose_hash must be the one approved.
-fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"; echo rejected >"$S/verdict"
+fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"; echo absent >"$S/verdict"
 run b --compose "$COMPOSE" --replace --yes
-expect_err "--replace without a record is refused" "registry does not approve"
+expect_err "--replace without a record is refused" "no GATEWAY record"
 check "…before deleting anything" [ ! -f "$S/deleted" ]
 fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"
 run b --compose "$COMPOSE" --replace --yes

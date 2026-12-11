@@ -39,8 +39,8 @@ func TestRecord(t *testing.T) {
 		has     string
 	}{
 		{"approved", []string{"-environment", "staging", "-json", file}, registry.Approved, nil, 0, `"outcome": "approved"`},
-		{"rejected", []string{"-environment", "staging", "-json", file}, registry.Rejected, nil, 1, `"outcome": "rejected"`},
-		{"unreadable chain", []string{"-environment", "staging", file}, registry.Unknown, nil, 3, "outcome:   unknown"},
+		{"rejected", []string{"-environment", "staging", "-json", file}, registry.Rejected, nil, 1, `"state": "absent"`},
+		{"unreadable chain", []string{"-environment", "staging", file}, registry.Unknown, nil, 3, "outcome:   unknown (unknown)"},
 		{"not deployed", []string{"-environment", "mainnet", "-json", file}, registry.NotCovered, nil, 3, `"outcome": "not_covered"`},
 		{"unknown environment", []string{"-environment", "nowhere", file}, "", os.ErrNotExist, 2, "pcverify record:"},
 		{"no environment", []string{file}, "", nil, 2, "-environment and one app-compose file are required"},
@@ -81,5 +81,30 @@ func TestRecord(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only "absent" is a record to propose; a rejected record that exists says why.
+func TestRecordState(t *testing.T) {
+	fin := registry.Block{Number: 100}
+	rec := func(r registry.Record) *registry.Record { return &r }
+	for _, tc := range []struct {
+		v    registry.Verdict
+		want string
+	}{
+		{registry.Verdict{Outcome: registry.Approved, Record: rec(registry.Record{Eff: 10})}, "approved"},
+		{registry.Verdict{Outcome: registry.NotCovered}, "not_covered"},
+		{registry.Verdict{Outcome: registry.Unknown, Record: rec(registry.Record{})}, "unknown"},
+		{registry.Verdict{Outcome: registry.Rejected, Finalized: fin}, "absent"},
+		{registry.Verdict{Outcome: registry.Rejected, Finalized: fin, Record: rec(registry.Record{Eff: 101})}, "pending"},
+		{registry.Verdict{Outcome: registry.Rejected, Finalized: fin, Record: rec(registry.Record{Eff: 10, Rev: 50})}, "revoked"},
+		{registry.Verdict{Outcome: registry.Rejected, Finalized: fin, Record: rec(registry.Record{Eff: 10, Rev: 50, CompromisedFrom: 20})}, "compromised"},
+		{registry.Verdict{Outcome: registry.Rejected, Finalized: fin, Record: rec(registry.Record{Eff: 10, Ret: 50})}, "retired"},
+		// Compromise and revocation outrank "not in force yet", as in Check.
+		{registry.Verdict{Outcome: registry.Rejected, Finalized: fin, Record: rec(registry.Record{Eff: 101, Rev: 90})}, "revoked"},
+	} {
+		if got := recordState(tc.v); got != tc.want {
+			t.Errorf("recordState(%+v) = %q, want %q", tc.v, got, tc.want)
+		}
 	}
 }

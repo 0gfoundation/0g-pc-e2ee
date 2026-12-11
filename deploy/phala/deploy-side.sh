@@ -39,11 +39,13 @@
 #     that certificate to the record in force at issuance (GATEWAY-EVIDENCE.md
 #     §6.2, §8), so a CVM created before its record takes effect serves a
 #     certificate that fails verification until it is replaced. An environment
-#     whose registry is not deployed (not_covered) is warned about and created;
-#     a record that is missing, retired, not yet in force, or a chain that could
-#     not be read, is refused. --dry-run writes the app-compose
-#     (--app-compose-out) a record is made from (blue-green.md, "Publish the
-#     gateway record first"). Checked before --replace deletes anything.
+#     whose registry is not deployed (not_covered) is warned about and created.
+#     Refused, each with its own reason: no record (publish one: --dry-run
+#     writes the app-compose a record is made from, --app-compose-out;
+#     blue-green.md, "Publish the gateway record first"), a record not in force
+#     yet (wait), a revoked, compromised or retired one (never approved again:
+#     deploy another compose), and a chain that could not be read (retry).
+#     Checked before --replace deletes anything.
 #
 # After creating it waits, all against the side directly and never the served name:
 #   1. the side's ingress publishes _dstack-app-address.<DOMAIN>.<side>.<DZ> with
@@ -118,6 +120,10 @@
 #                    write the app-compose the platform built for this CVM to
 #                    PATH: the file a GATEWAY record is made from. With --dry-run
 #                    it is the point of the run; nothing is created either way.
+#   --verdict-out PATH
+#                    write the registry's answer the run acted on (pcverify record
+#                    -json, with its `state`) to PATH, so a caller acts on the same
+#                    answer instead of asking the chain again.
 #
 # Config (env or env file; the real environment wins over the file):
 #   DOMAIN               served hostname (required — no default, so a staging run
@@ -169,6 +175,7 @@ SIDE=""
 RESOLVE_SIDE=0
 REPLACE=0
 APP_COMPOSE_OUT=""
+VERDICT_OUT=""
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -545,6 +552,8 @@ while [ $# -gt 0 ]; do
     --replace)    REPLACE=1 ;;
     --app-compose-out)   APP_COMPOSE_OUT="${2:?--app-compose-out needs a path}"; shift ;;
     --app-compose-out=*) APP_COMPOSE_OUT="${1#*=}" ;;
+    --verdict-out)       VERDICT_OUT="${2:?--verdict-out needs a path}"; shift ;;
+    --verdict-out=*)     VERDICT_OUT="${1#*=}" ;;
     -h|--help)    usage 0 ;;
     -*)           die "unknown flag: $1 (try --help)" ;;
     *)            POSITIONAL+=("$1") ;;
@@ -697,19 +706,35 @@ ${out}"
     || die "the app-compose provision.cjs wrote does not hash to its compose_hash ${COMPOSE_HASH}"
 }
 
-# registry_verdict: the §8 answer for a certificate issued now. Sets VERDICT
-# (approved|rejected|unknown|not_covered) and VERDICT_DETAIL; dies when pcverify
-# could not ask at all.
+# registry_verdict: the §8 answer for a certificate issued now, as pcverify record's
+# JSON (VERDICT_JSON). Sets STATE, what to do about it — approved, not_covered,
+# absent (no record: propose one), pending (published, not in force yet),
+# revoked | compromised | retired (never approved again), unknown, rejected — and
+# VERDICT_DETAIL. Dies when pcverify could not ask at all.
 registry_verdict() {
-  local out rc=0
-  out="$("$PCVERIFY" record -environment "$REGISTRY_ENV" -json "$TMP/app-compose.json")" || rc=$?
-  VERDICT="$(jq -r '.outcome // empty' <<<"$out" 2>/dev/null || true)"
-  VERDICT_DETAIL="$(jq -r '.detail // empty' <<<"$out" 2>/dev/null || true)"
-  case "$rc:$VERDICT" in
+  local rc=0 outcome
+  VERDICT_JSON="$("$PCVERIFY" record -environment "$REGISTRY_ENV" -json "$TMP/app-compose.json")" || rc=$?
+  outcome="$(jq -r '.outcome // empty' <<<"$VERDICT_JSON" 2>/dev/null || true)"
+  STATE="$(jq -r '.state // empty' <<<"$VERDICT_JSON" 2>/dev/null || true)"
+  VERDICT_DETAIL="$(jq -r '.detail // empty' <<<"$VERDICT_JSON" 2>/dev/null || true)"
+  case "$rc:$outcome" in
     0:approved|1:rejected|3:unknown|3:not_covered) ;;
     *) die "pcverify record failed (exit ${rc}):
-${out}" ;;
+${VERDICT_JSON}" ;;
   esac
+  [ -n "$STATE" ] || die "pcverify record reported no state: it predates this script; rebuild it"
+}
+
+# refuse MESSAGE: a real run stops here, before anything is created or deleted; a
+# dry run reports it and goes on.
+refuse() {
+  if [ "$DRY_RUN" = 1 ]; then
+    warn "$1"
+    warn "  a real run is refused here"
+  else
+    die "$1
+Nothing was created or deleted."
+  fi
 }
 
 prepare
@@ -719,22 +744,31 @@ if [ -n "$APP_COMPOSE_OUT" ]; then
   info "app-compose written to ${APP_COMPOSE_OUT}"
 fi
 registry_verdict
-case "$VERDICT" in
+if [ -n "$VERDICT_OUT" ]; then
+  printf '%s\n' "$VERDICT_JSON" >"$VERDICT_OUT" || die "could not write ${VERDICT_OUT}"
+fi
+about="the ${REGISTRY_ENV} registry, compose_hash ${COMPOSE_HASH}"
+case "$STATE" in
   approved)
     info "registry    : ${REGISTRY_ENV} GATEWAY record in force — ${VERDICT_DETAIL}" ;;
   not_covered)
     warn "registry    : ${REGISTRY_ENV} — ${VERDICT_DETAIL}; this CVM's certificate is not checked against a record" ;;
-  *)
-    msg="the ${REGISTRY_ENV} registry does not approve this app-compose (compose_hash ${COMPOSE_HASH}): ${VERDICT} — ${VERDICT_DETAIL}"
-    if [ "$DRY_RUN" = 1 ]; then
-      warn "$msg"
-      warn "  a real run is refused until its GATEWAY record is published and in force (blue-green.md, \"Publish the gateway record first\")"
-    else
-      die "${msg}.
+  absent)
+    refuse "${about}: no GATEWAY record — ${VERDICT_DETAIL}.
 A CVM created now would serve a certificate that fails verification. Publish the record first: a --dry-run
-writes this app-compose (--app-compose-out), its line goes into 0g-pc-trust registry/${REGISTRY_ENV}/records.json
-(blue-green.md, \"Publish the gateway record first\"). Nothing was created or deleted."
-    fi ;;
+writes this app-compose (--app-compose-out), and its line goes into 0g-pc-trust registry/${REGISTRY_ENV}/records.json
+(blue-green.md, \"Publish the gateway record first\")." ;;
+  pending)
+    refuse "${about}: its GATEWAY record is published but not in force yet — ${VERDICT_DETAIL}.
+Nothing to propose: run again once that block is finalized." ;;
+  revoked|compromised|retired)
+    refuse "${about}: its GATEWAY record was ${STATE} — ${VERDICT_DETAIL}.
+The registry never approves it again, and proposing the same app-compose publishes nothing: deploy a compose
+(or env key set) whose record is in force." ;;
+  unknown)
+    refuse "${about}: the registry could not answer — ${VERDICT_DETAIL}. Retry." ;;
+  *)
+    refuse "${about}: not approved (${STATE}) — ${VERDICT_DETAIL}." ;;
 esac
 
 if [ "$DRY_RUN" = 1 ]; then
