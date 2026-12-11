@@ -21,6 +21,9 @@
 #   deploy_fails       if present, `prepare` fails with it as the API's reason
 #   commit_fails       likewise for `commit`
 #   hash_lies          if present, prepare reports a compose_hash its file does not have
+#   no_pre_launch      if present, prepare reports an app-compose without a pre-launch script
+#   content_refused    if present, prepare refuses the app-compose's content, keeping it
+#                      as <app-compose>.refused
 #   app_compose_salt.N if present, the Nth prepare's app-compose differs (its content)
 #   verdict            the state `pcverify record` answers: approved (if absent),
 #                      absent, pending, revoked, compromised, retired, unknown,
@@ -141,10 +144,19 @@ if [ "$cmd" = prepare ]; then
   n=$(( $(cat "$S/prepare.count" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$S/prepare.count"
   salt=""; [ -f "$S/app_compose_salt.$n" ] && salt="$(cat "$S/app_compose_salt.$n")"
   jq -cn --arg k "$(cut -d= -f1 "$env" | tr '\n' ,)" --arg s "$salt" '{allowed_envs: $k, salt: $s}' | tr -d '\n' >"$out"
+  if [ -f "$S/content_refused" ]; then
+    mv "$out" "$out.refused"
+    echo "provision: the app-compose provision returned is not what was asked for: $(cat "$S/content_refused")" >&2
+    exit 1
+  fi
   hash="$(sha256sum "$out" | cut -d' ' -f1)"
   [ -f "$S/hash_lies" ] && hash="$(printf '%064d' 0)"
   jq -n --arg n "$name" --arg h "$hash" '{app_id: "prov", compose_hash: $h, name: $n}' >"$state"
-  jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h}'
+  if [ -f "$S/no_pre_launch" ]; then
+    jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h, pre_launch_script: null}'
+  else
+    jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h, pre_launch_script: {sha256: ("c4" * 32), version: "v0.0.21"}}'
+  fi
   exit 0
 fi
 [ "$cmd" = commit ] || { echo "fake node: unexpected provision.cjs $cmd" >&2; exit 2; }
@@ -306,6 +318,20 @@ not_created "dry run"
 check "dry run provisions with the pinned node" grep -qx test7 "$S/prepare.args"
 check "…asks the registry about what the platform built" grep -qx mainnet "$S/pcverify.args"
 check "…and reports its compose hash" err_has "app-compose : compose_hash "
+check "…and the pre-launch script in it" err_has "pre-launch  : v0.0.21 (sha256 c4c4"
+fresh; touch "$S/no_pre_launch"; run b --compose "$COMPOSE" --release release-2026.10.28.1 --dry-run
+expect_rc "dry run, app-compose without a pre-launch script" 0
+check "…says there is none" err_has "pre-launch  : none"
+fresh; echo "pre_launch_script is one this deploy does not know" >"$S/content_refused"
+run b --compose "$COMPOSE" --release release-2026.10.28.1 --dry-run --app-compose-out "$WORK/ac.json"
+expect_err "an app-compose prepare refuses stops even a dry run" "provision.cjs prepare failed (exit 1)"
+check "…with prepare's reason" err_has "does not know"
+check "…keeps the refused file beside --app-compose-out" [ -s "$WORK/ac.refused.json" ]
+check "…and says where" err_has "refused is in $WORK/ac.refused.json"
+check "…but not under --app-compose-out itself" [ ! -e "$WORK/ac.json" ]
+check "…and asks the registry nothing" [ ! -f "$S/pcverify.args" ]
+not_created "refused app-compose"
+rm -f "$WORK/ac.refused.json"
 check_not "dry run prints no secret value" grep -q 'cf-secret\|p#ss' <<<"$ERR$OUT"
 
 # `inactive`: the main side traffic is not on, read from DNS.

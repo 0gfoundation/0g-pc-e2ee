@@ -57,3 +57,6 @@ jobs:
 
       - name: provision.cjs parses
         run: node --check deploy/phala/provision.cjs
+
+      - name: app-compose.cjs tests
+        run: node --test deploy/phala/app-compose_test.cjs
