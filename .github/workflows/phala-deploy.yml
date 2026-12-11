@@ -257,7 +257,7 @@ jobs:
           # Of the records listed for this compose: approved (found), published but
           # not in force yet (pending), listed but not on chain yet — merged, and
           # registry records not yet run or approved (unpublished), or not readable
-          # now (unknown).
+          # now (unknown). One revoked, compromised or retired counts as none.
           found="" pending="" unpublished="" unknown="" status=""
           while IFS=$'\t' read -r version file; do
             curl -fsS --retry 3 -o "$W/rec.json" "${TRUST}/${TARGET}/${file}" || continue
@@ -270,6 +270,8 @@ jobs:
               approved) found="$version" ;;
               pending) pending="$version" ;;
               absent) unpublished="$version" ;;
+              # Never approved again: as good as none (the status says which).
+              revoked|compromised|retired) ;;
               *) unknown="$version" ;;
             esac
           done < <(jq -r '.records[] | select(.kind == "GATEWAY") | [.version, .file] | @tsv' "$W/records.json")
@@ -292,6 +294,8 @@ jobs:
             [ "$DRY_RUN" = true ] && exit 0
             echo "::error title=Gateway record not published yet::${unpublished} is in 0g-pc-trust registry/${TARGET}/records.json but not in the registry yet: wait for the registry records run to publish it, then deploy."
             exit 1
+          elif [ "$DRY_RUN" = true ]; then
+            say "**Gateway record:** none in force for this release${status:+ (${status})}. This dry run produces it: see the **record** job."
           else
             say "**Gateway record:** **none in force**${status:+ (${status})}. Run a dry run first."
             echo "::error title=No gateway record::0g-pc-trust registry/${TARGET} has no GATEWAY record in force for ${TAG}'s compose. Run this workflow as a dry run first: it yields the app-compose and the record's pull request; deploy once that is merged and published (blue-green.md, Publish the gateway record first)."

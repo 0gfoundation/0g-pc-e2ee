@@ -804,7 +804,9 @@ A release's record, then, is made from a **dry run**:
    deploy job then finds `absent` (the same release can have several records). A
    record that the registry cannot be read for (`unknown`) does not stop it: the
    deploy job checks again; one listed in 0g-pc-trust but not yet published, or not
-   yet in force, stops a real run with "wait", not "propose".
+   yet in force, stops a real run with "wait", not "propose"; one revoked,
+   compromised or retired counts as none. A dry run is never stopped for want of a
+   record: producing one is what it is for.
 2. **The pull request in 0g-pc-trust.** With the App set up (step 3 above), the
    record job has opened it, assigned to you. Otherwise, from a clone of 0g-pc-trust:
 
