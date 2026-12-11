@@ -34,9 +34,43 @@ type recordAnswer struct {
 	Digest      string `json:"digest"`
 	RecordID    string `json:"record_id"`
 	// approved | rejected | unknown | not_covered (registry.Outcome).
-	Outcome   string `json:"outcome"`
+	Outcome string `json:"outcome"`
+	// Found: the registry holds a record for this digest, whatever its state.
+	Found bool `json:"found"`
+	// State says what a deploy should do about it (recordState).
+	State     string `json:"state"`
 	Detail    string `json:"detail"`
 	Finalized uint64 `json:"finalized_block,omitempty"`
+}
+
+// recordState refines the outcome into what a deploy acts on. Of the rejections,
+// only "absent" is a record to propose: the others are a record that exists and is
+// either on its way ("pending": published, not in force at the finalized block yet)
+// or never to be approved again ("revoked", "compromised", "retired"; proposing the
+// same digest again would publish nothing).
+//
+//	approved | not_covered | unknown   the outcome itself
+//	absent                              no record for this digest
+//	pending                             a record that takes effect after the finalized block
+//	compromised | revoked | retired     a record that will not approve again
+//	rejected                            any other rejection
+func recordState(v registry.Verdict) string {
+	switch {
+	case v.Outcome != registry.Rejected:
+		return string(v.Outcome)
+	case v.Record == nil:
+		return "absent"
+	case v.Record.CompromisedFrom != 0:
+		return "compromised"
+	case v.Record.Rev != 0:
+		return "revoked"
+	case v.Record.Eff > v.Finalized.Number:
+		return "pending"
+	case v.Record.Ret != 0:
+		return "retired"
+	default:
+		return string(registry.Rejected)
+	}
 }
 
 // recordCheck reads one GATEWAY record; a variable so tests can answer for the chain.
@@ -103,7 +137,8 @@ func runRecord(ctx context.Context, out io.Writer, args []string) int {
 	res := recordAnswer{
 		Environment: *environment, Kind: *kind,
 		Digest: hex.EncodeToString(digest[:]), RecordID: hex.EncodeToString(v.RecordID[:]),
-		Outcome: string(v.Outcome), Detail: v.Detail, Finalized: v.Finalized.Number,
+		Outcome: string(v.Outcome), Found: v.Record != nil, State: recordState(v),
+		Detail: v.Detail, Finalized: v.Finalized.Number,
 	}
 	if *jsonOut {
 		enc := json.NewEncoder(out)
@@ -115,7 +150,7 @@ func runRecord(ctx context.Context, out io.Writer, args []string) int {
 		if res.Finalized != 0 {
 			fmt.Fprintf(out, "  read at:   finalized block %d\n", res.Finalized)
 		}
-		fmt.Fprintf(out, "  outcome:   %s — %s\n", res.Outcome, res.Detail)
+		fmt.Fprintf(out, "  outcome:   %s (%s) — %s\n", res.Outcome, res.State, res.Detail)
 	}
 	switch v.Outcome {
 	case registry.Approved:

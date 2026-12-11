@@ -254,18 +254,25 @@ jobs:
           gh release download "$TAG" --repo "$REPO" --pattern docker-compose.release.yml --dir "$W"
           curl -fsS --retry 3 -o "$W/records.json" "${TRUST}/${TARGET}/records.json" \
             || { echo "::error::could not read registry/${TARGET}/records.json from 0g-pc-trust"; exit 1; }
-          found="" status=""
+          found="" pending="" status=""
           while IFS=$'\t' read -r version file; do
             curl -fsS --retry 3 -o "$W/rec.json" "${TRUST}/${TARGET}/${file}" || continue
             jq -j '.docker_compose_file // empty' "$W/rec.json" > "$W/rec.compose" 2>/dev/null || continue
             cmp -s "$W/rec.compose" "$W/docker-compose.release.yml" || continue
             out="$("$PCVERIFY" record -environment "$TARGET" -json "$W/rec.json")" || true
-            outcome="$(jq -r '.outcome // "error"' <<<"$out" 2>/dev/null || echo error)"
-            status+="\`${version}\` (\`$(sha256sum "$W/rec.json" | cut -c1-12)…\`): ${outcome}; "
-            [ "$outcome" = approved ] && found="$version"
+            state="$(jq -r '.state // "error"' <<<"$out" 2>/dev/null || echo error)"
+            status+="\`${version}\` (\`$(sha256sum "$W/rec.json" | cut -c1-12)…\`): ${state}; "
+            [ "$state" = approved ] && found="$version"
+            [ "$state" = pending ] && pending="$version"
           done < <(jq -r '.records[] | select(.kind == "GATEWAY") | [.version, .file] | @tsv' "$W/records.json")
           if [ -n "$found" ]; then
             say "**Gateway record:** in force — ${status}"
+            say "Matched by the release's compose only. The env key set is part of the app-compose too, so a key added or removed since that record (env file or \`CVM_SECRET_ENV\`) gives another hash: deploy-side.sh checks the exact one, and refuses it without a record of its own."
+          elif [ -n "$pending" ]; then
+            say "**Gateway record:** **not in force yet**: ${status}. Published, waiting for its block to be finalized: run again shortly."
+            [ "$DRY_RUN" = true ] && exit 0
+            echo "::error title=Gateway record not in force yet::the GATEWAY record ${pending} for ${TAG} is published but not in force at the finalized block; run again once it is."
+            exit 1
           elif [ "$DRY_RUN" = true ]; then
             say "**Gateway record:** none in force for this release${status:+ (${status})}. This dry run produces it: see the **record** job."
           else
@@ -303,7 +310,10 @@ jobs:
       contents: read
     outputs:
       compose_hash: ${{ steps.record.outputs.compose_hash }}
-      record: ${{ steps.record.outputs.outcome }}
+      # What the registry said, as deploy-side.sh acted on it (pcverify record's
+      # state): approved, not_covered, absent, pending, revoked, compromised,
+      # retired, unknown; empty if it never asked.
+      record: ${{ steps.record.outputs.state }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -406,7 +416,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/app-compose"
           args=("$SIDE" --env-file "deploy/phala/env/${TARGET}.env" --compose "$RUNNER_TEMP/release/docker-compose.release.yml" --release "$TAG"
-            --app-compose-out "$RUNNER_TEMP/app-compose/app-compose.json")
+            --app-compose-out "$RUNNER_TEMP/app-compose/app-compose.json" --verdict-out "$RUNNER_TEMP/verdict.json")
           if [ "$REPLACE" = true ]; then args+=(--replace); fi
           if [ "$DRY_RUN" = true ]; then args+=(--dry-run); else args+=(--yes); fi
           # The log streams to the job log and is kept for the summary; stdout (the
@@ -431,21 +441,23 @@ jobs:
 
       # The app-compose Phala Cloud built for this CVM, written by deploy-side.sh
       # before it creates anything — also when it refused for want of a record,
-      # which is when the record job needs it. Its verdict now, for that job.
+      # which is when the record job needs it. And the registry's answer that
+      # deploy-side.sh acted on (--verdict-out), not a second read of the chain,
+      # which could answer otherwise (an RPC hiccup) about a CVM already created.
       - name: Gateway record verdict
         id: record
         if: ${{ always() }}
-        env:
-          TARGET: ${{ inputs.target }}
-          PCVERIFY: ${{ runner.temp }}/bin/pcverify
         run: |
           set -uo pipefail
           f="$RUNNER_TEMP/app-compose/app-compose.json"
           [ -s "$f" ] || { echo "no app-compose: deploy-side.sh stopped before provisioning"; exit 0; }
-          echo "compose_hash=$(sha256sum "$f" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          out="$("$PCVERIFY" record -environment "$TARGET" -json "$f")"
-          printf '%s\n' "$out"
-          echo "outcome=$(jq -r '.outcome // "error"' <<<"$out" 2>/dev/null || echo error)" >> "$GITHUB_OUTPUT"
+          hash="$(sha256sum "$f" | cut -d' ' -f1)"
+          echo "compose_hash=${hash}" >> "$GITHUB_OUTPUT"
+          v="$RUNNER_TEMP/verdict.json"
+          [ -s "$v" ] || { echo "no verdict: deploy-side.sh stopped before the registry answered"; exit 0; }
+          cat "$v"
+          [ "$(jq -r .digest "$v")" = "$hash" ] || { echo "::error::the verdict is for another app-compose"; exit 1; }
+          echo "state=$(jq -r '.state // empty' "$v")" >> "$GITHUB_OUTPUT"
 
       - name: Upload the app-compose
         if: ${{ always() && steps.record.outputs.compose_hash != '' }}
@@ -500,8 +512,12 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The gateway record this deploy needs, when it is not in force: after a dry run
-  # (which exists to produce it) or a real run refused for want of it. None of the
+  # The gateway record this deploy needs, when the registry has none for its
+  # app-compose (state absent): after a dry run, which exists to produce it, or a
+  # real run refused for want of it. Any other refusal is not a record to propose
+  # and is only reported, by deploy-side.sh: a record not in force yet (pending:
+  # wait), one revoked, compromised or retired (never approved again), or a
+  # registry that could not be read (unknown: retry). None of the
   # deploy job's secrets are here. What this job may hold is a GitHub App's key, in
   # the trust-records environment (variable TRUST_APP_ID, secret
   # TRUST_APP_PRIVATE_KEY): an App installed on 0g-pc-trust alone, with contents and
@@ -511,7 +527,7 @@ jobs:
   # command that opens it from a clone, with the operator's own gh.
   record:
     needs: [plan, deploy]
-    if: ${{ always() && needs.deploy.outputs.compose_hash != '' && needs.deploy.outputs.record != 'approved' && needs.deploy.outputs.record != 'not_covered' }}
+    if: ${{ always() && needs.deploy.outputs.compose_hash != '' && needs.deploy.outputs.record == 'absent' }}
     runs-on: ubuntu-latest
     environment: trust-records
     permissions:
@@ -522,17 +538,16 @@ jobs:
           TARGET: ${{ inputs.target }}
           TAG: ${{ needs.plan.outputs.tag }}
           HASH: ${{ needs.deploy.outputs.compose_hash }}
-          OUTCOME: ${{ needs.deploy.outputs.record }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HAS_APP: ${{ vars.TRUST_APP_ID != '' }}
         run: |
           {
-            echo "#### Gateway record for \`$TAG\` on $TARGET: ${OUTCOME:-unknown}"
+            echo "#### Gateway record for \`$TAG\` on $TARGET: none"
             echo
-            echo "The app-compose this CVM boots with, compose hash \`$HASH\`, is not a GATEWAY record in force, so a real deploy is refused. It is this run's artifact \`app-compose-${TARGET}\`; its line in 0g-pc-trust \`registry/${TARGET}/records.json\`:"
+            echo "The registry has no GATEWAY record for the app-compose this CVM boots with, compose hash \`$HASH\`, so a real deploy is refused. It is this run's artifact \`app-compose-${TARGET}\`; its line in 0g-pc-trust \`registry/${TARGET}/records.json\` (the file is named by the hash too, since the same release with another env key set is another app-compose):"
             echo
             echo '```json'
-            echo "{\"kind\": \"GATEWAY\", \"version\": \"${TAG}\", \"file\": \"gateway/${TAG}.json\"}"
+            echo "{\"kind\": \"GATEWAY\", \"version\": \"${TAG}\", \"file\": \"gateway/${TAG}-${HASH:0:12}.json\"}"
             echo '```'
             echo
             if [ "$HAS_APP" = true ]; then

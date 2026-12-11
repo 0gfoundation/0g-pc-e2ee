@@ -758,21 +758,34 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    KMS — not on the app_id, the name or the node — so the same release and key set
    give the same hash every time, dry run or not;
 2. `pcverify record -environment <REGISTRY_ENV> <app-compose.json>` reads the
-   registry at its finalized block: `approved` creates the CVM (`provision.cjs commit`);
-   `rejected` (no record, retired, or not in force yet) and `unknown` (the chain could
-   not be read) refuse, before `--replace` deletes anything. `not_covered` — the
-   environment's registry is not deployed, mainnet today — warns and creates.
+   registry at its finalized block, and its `state` decides, before `--replace`
+   deletes anything:
+
+   | state | |
+   |---|---|
+   | `approved` | creates the CVM (`provision.cjs commit`) |
+   | `not_covered` | the environment's registry is not deployed (mainnet today): warns and creates |
+   | `absent` | no record: refused. The one case a record is proposed for (below) |
+   | `pending` | published, not in force at the finalized block yet: refused; run again shortly |
+   | `revoked`, `compromised`, `retired` | never approved again: refused, and proposing the same app-compose would publish nothing. Deploy a compose (or key set) whose record is in force |
+   | `unknown` | the chain could not be read: refused; retry |
+
+   The workflow acts on the answer `deploy-side.sh` acted on (`--verdict-out`), not a
+   second read of the chain.
 
 With `--replace`, it provisions once more after the delete and creates only if the
 compose hash is the one just approved.
 
 A release's record, then, is made from a **dry run**:
 
-1. **Phala deploy** with `dry_run` (the default). The deploy job provisions, uploads
-   the app-compose as the artifact `app-compose-<target>`, and the **record** job's
-   summary gives its `records.json` line and the command that proposes it. The plan
-   job already says whether 0g-pc-trust lists a record in force for the release's
-   compose, and a real run without one stops there, before any approval.
+1. **Phala deploy** with `dry_run` (the default). The deploy job provisions and
+   uploads the app-compose as the artifact `app-compose-<target>`; when its state is
+   `absent`, the **record** job's summary gives its `records.json` line and the
+   command that proposes it. The plan job already says whether 0g-pc-trust lists a
+   record in force for the release's compose, and a real run without one stops
+   there, before any approval. It matches the compose only: a key added to or
+   removed from the env since that record is another app-compose, which the deploy
+   job then finds `absent` (the same release can have several records).
 2. **The pull request in 0g-pc-trust.** With the App set up (step 3 above), the
    record job has opened it, assigned to you. Otherwise, from a clone of 0g-pc-trust:
 
@@ -781,7 +794,7 @@ A release's record, then, is made from a **dry run**:
      --from-run https://github.com/0gfoundation/0g-pc-e2ee/actions/runs/<id>
    ```
 
-   It adds `registry/<env>/gateway/<tag>.json` (the app-compose, byte for byte) and
+   It adds `registry/<env>/gateway/<tag>-<hash prefix>.json` (the app-compose, byte for byte) and
    its line, on a branch from `main`, and opens the pull request; it does nothing
    when that compose hash is already a record. The reviewer checks it as the registry
    README says (Gateway).
