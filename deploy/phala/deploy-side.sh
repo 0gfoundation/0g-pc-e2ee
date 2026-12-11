@@ -30,7 +30,20 @@
 #     fails and burns the 5-failed-validations-per-hour budget, which is per
 #     hostname and so shared with the live side (blue-green.md, fast path step 1).
 #     Point it with `switch.sh acme <side>` first; the GitHub workflow does.
-#   - the compose's gateway images are not pinned by digest (not a release asset).
+#   - the compose's gateway images are not pinned by digest (not a release asset);
+#   - the registry (REGISTRY_ENV) does not approve, for a certificate issued now,
+#     the app-compose this CVM would boot with. provision.cjs `prepare` asks the
+#     platform to build it (POST /cvms/provision, which creates nothing) and
+#     `pcverify record` reads the GATEWAY record for its SHA-256, the compose
+#     hash. The CVM's ingress issues its certificate on first boot and V6 holds
+#     that certificate to the record in force at issuance (GATEWAY-EVIDENCE.md
+#     §6.2, §8), so a CVM created before its record takes effect serves a
+#     certificate that fails verification until it is replaced. An environment
+#     whose registry is not deployed (not_covered) is warned about and created;
+#     a record that is missing, retired, not yet in force, or a chain that could
+#     not be read, is refused. --dry-run writes the app-compose
+#     (--app-compose-out) a record is made from (blue-green.md, "Publish the
+#     gateway record first"). Checked before --replace deletes anything.
 #
 # After creating it waits, all against the side directly and never the served name:
 #   1. the side's ingress publishes _dstack-app-address.<DOMAIN>.<side>.<DZ> with
@@ -101,6 +114,10 @@
 #                    secrets and no --compose
 #   --replace        delete the side's previous CVM first, instead of refusing —
 #                    only that one, after every other check has passed (see below)
+#   --app-compose-out PATH
+#                    write the app-compose the platform built for this CVM to
+#                    PATH: the file a GATEWAY record is made from. With --dry-run
+#                    it is the point of the run; nothing is created either way.
 #
 # Config (env or env file; the real environment wins over the file):
 #   DOMAIN               served hostname (required — no default, so a staging run
@@ -120,6 +137,10 @@
 #   PHALA                CLI command                 (default: phala)
 #   NODE_BIN             node command, for provision.cjs (default: node; it needs
 #                        `npm ci` run in this directory first)
+#   REGISTRY_ENV         the registry environment whose GATEWAY records gate the
+#                        create: staging or mainnet (required)
+#   PCVERIFY             pcverify command, for `pcverify record` (default: pcverify;
+#                        `go build` in client/cmd/pcverify)
 #   CLOUDFLARE_API_TOKEN, ZG_PROM_*, CVM_ENV_*, CVM_SECRET_ENV   the CVM's environment, above
 #   CVM_REQUIRED_KEYS    keys the CVM must get with a non-empty value, space-
 #                        separated (optional): for one that comes from a secret, so
@@ -147,6 +168,7 @@ ENV_FILE=""
 SIDE=""
 RESOLVE_SIDE=0
 REPLACE=0
+APP_COMPOSE_OUT=""
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -521,6 +543,8 @@ while [ $# -gt 0 ]; do
     --env-file=*) ENV_FILE="${1#*=}" ;;
     --resolve-side) RESOLVE_SIDE=1 ;;
     --replace)    REPLACE=1 ;;
+    --app-compose-out)   APP_COMPOSE_OUT="${2:?--app-compose-out needs a path}"; shift ;;
+    --app-compose-out=*) APP_COMPOSE_OUT="${1#*=}" ;;
     -h|--help)    usage 0 ;;
     -*)           die "unknown flag: $1 (try --help)" ;;
     *)            POSITIONAL+=("$1") ;;
@@ -555,7 +579,7 @@ POLL_INTERVAL="${POLL_INTERVAL:-15}"
 # A checked-in env file holds CHANGEME until someone fills it in.
 placeholders=()
 for v in DOMAIN DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX \
-  PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV \
+  PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV REGISTRY_ENV \
   $(compgen -v CVM_ENV_ || true); do
   [ "${!v:-}" = CHANGEME ] && placeholders+=("$v")
 done
@@ -576,6 +600,11 @@ if [ "$RESOLVE_SIDE" = 1 ]; then printf 'side=%s\n' "$SIDE"; exit 0; fi
 : "${ZG_PROM_REMOTE_WRITE_URL:?set ZG_PROM_REMOTE_WRITE_URL}"
 : "${ZG_PROM_REMOTE_WRITE_USERNAME:?set ZG_PROM_REMOTE_WRITE_USERNAME}"
 : "${ZG_PROM_REMOTE_WRITE_PASSWORD:?set ZG_PROM_REMOTE_WRITE_PASSWORD}"
+case "${REGISTRY_ENV:-}" in
+  staging|mainnet) ;;
+  "") die "set REGISTRY_ENV (staging or mainnet): the registry whose GATEWAY records gate the create" ;;
+  *) die "REGISTRY_ENV is ${REGISTRY_ENV}, not staging or mainnet" ;;
+esac
 [ -n "$COMPOSE" ] || die "--compose is required"
 [ -f "$COMPOSE" ] || die "compose file not found: $COMPOSE"
 COMPOSE="$(cd -- "$(dirname -- "$COMPOSE")" && pwd)/$(basename -- "$COMPOSE")"
@@ -595,7 +624,8 @@ NAME="${CVM_NAME_PREFIX}-${SIDE}"
 [[ "$NAME" =~ ^[A-Za-z][A-Za-z0-9-]{4,62}$ ]] || die "CVM name '${NAME}' is not 5-63 letters, digits or hyphens starting with a letter"
 
 NODE_BIN="${NODE_BIN:-node}"
-need "$PHALA"; need "$NODE_BIN"; need dig; need curl; need jq; need openssl
+PCVERIFY="${PCVERIFY:-pcverify}"
+need "$PHALA"; need "$NODE_BIN"; need "$PCVERIFY"; need dig; need curl; need jq; need openssl
 
 # --- preflight ---------------------------------------------------------------
 # The release workflow pins both gateway image lines by digest; a compose that does
@@ -645,16 +675,71 @@ for k in ${CVM_REQUIRED_KEYS:-}; do
     || die "${k} is required for this deployment (CVM_REQUIRED_KEYS) but nothing sets it to a value — is its secret configured?"
 done
 
-args=("${SCRIPT_DIR}/provision.cjs" --name "$NAME" --compose "$COMPOSE" --env-file "$TMP/cvm.env"
-  --instance-type "$PHALA_INSTANCE_TYPE" --node "$NODE")
-[ -n "${PHALA_OS_IMAGE:-}" ] && args+=(--image "$PHALA_OS_IMAGE")
+prepare_args=("${SCRIPT_DIR}/provision.cjs" prepare --name "$NAME" --compose "$COMPOSE"
+  --env-file "$TMP/cvm.env" --instance-type "$PHALA_INSTANCE_TYPE" --node "$NODE")
+[ -n "${PHALA_OS_IMAGE:-}" ] && prepare_args+=(--image "$PHALA_OS_IMAGE")
 
 info "compose     : ${COMPOSE} (sha256 ${COMPOSE_SHA})${RELEASE:+, release ${RELEASE}}"
 info "instance    : ${PHALA_INSTANCE_TYPE}, node ${NODE}, image ${PHALA_OS_IMAGE:-auto}"
 
+# --- prepare and the registry gate --------------------------------------------
+# prepare: the provision call, which creates nothing. Writes the app-compose the
+# platform built ($TMP/app-compose.json, its SHA-256 the compose hash) and the
+# state commit needs. Sets COMPOSE_HASH.
+prepare() {
+  local out rc=0
+  out="$("$NODE_BIN" "${prepare_args[@]}" --state "$TMP/state.json" --app-compose "$TMP/app-compose.json")" || rc=$?
+  [ "$rc" = 0 ] || die "provision.cjs prepare failed (exit ${rc}), its reason above; nothing was created"
+  COMPOSE_HASH="$(jq -r '.compose_hash // empty' <<<"$out" 2>/dev/null || true)"
+  [[ "$COMPOSE_HASH" =~ ^[0-9a-f]{64}$ ]] || die "could not read a compose_hash from provision.cjs prepare's output:
+${out}"
+  [ "$(sha256sum "$TMP/app-compose.json" | cut -d' ' -f1)" = "$COMPOSE_HASH" ] \
+    || die "the app-compose provision.cjs wrote does not hash to its compose_hash ${COMPOSE_HASH}"
+}
+
+# registry_verdict: the §8 answer for a certificate issued now. Sets VERDICT
+# (approved|rejected|unknown|not_covered) and VERDICT_DETAIL; dies when pcverify
+# could not ask at all.
+registry_verdict() {
+  local out rc=0
+  out="$("$PCVERIFY" record -environment "$REGISTRY_ENV" -json "$TMP/app-compose.json")" || rc=$?
+  VERDICT="$(jq -r '.outcome // empty' <<<"$out" 2>/dev/null || true)"
+  VERDICT_DETAIL="$(jq -r '.detail // empty' <<<"$out" 2>/dev/null || true)"
+  case "$rc:$VERDICT" in
+    0:approved|1:rejected|3:unknown|3:not_covered) ;;
+    *) die "pcverify record failed (exit ${rc}):
+${out}" ;;
+  esac
+}
+
+prepare
+info "app-compose : compose_hash ${COMPOSE_HASH}"
+if [ -n "$APP_COMPOSE_OUT" ]; then
+  cp -- "$TMP/app-compose.json" "$APP_COMPOSE_OUT" || die "could not write ${APP_COMPOSE_OUT}"
+  info "app-compose written to ${APP_COMPOSE_OUT}"
+fi
+registry_verdict
+case "$VERDICT" in
+  approved)
+    info "registry    : ${REGISTRY_ENV} GATEWAY record in force — ${VERDICT_DETAIL}" ;;
+  not_covered)
+    warn "registry    : ${REGISTRY_ENV} — ${VERDICT_DETAIL}; this CVM's certificate is not checked against a record" ;;
+  *)
+    msg="the ${REGISTRY_ENV} registry does not approve this app-compose (compose_hash ${COMPOSE_HASH}): ${VERDICT} — ${VERDICT_DETAIL}"
+    if [ "$DRY_RUN" = 1 ]; then
+      warn "$msg"
+      warn "  a real run is refused until its GATEWAY record is published and in force (blue-green.md, \"Publish the gateway record first\")"
+    else
+      die "${msg}.
+A CVM created now would serve a certificate that fails verification. Publish the record first: a --dry-run
+writes this app-compose (--app-compose-out), its line goes into 0g-pc-trust registry/${REGISTRY_ENV}/records.json
+(blue-green.md, \"Publish the gateway record first\"). Nothing was created or deleted."
+    fi ;;
+esac
+
 if [ "$DRY_RUN" = 1 ]; then
   [ -n "$REPLACE_APP" ] && info "dry run: would delete app_${REPLACE_APP}"
-  info "dry run: would run ${NODE_BIN} ${args[*]}"
+  info "dry run: would commit the provision (app_id $(jq -r .app_id "$TMP/state.json")); nothing was created"
   exit 0
 fi
 if [ -n "$REPLACE_APP" ]; then
@@ -688,18 +773,27 @@ if [ -n "$REPLACE_APP" ]; then
 fi
 
 # --- create --------------------------------------------------------------------
+# After a replace, provision again rather than commit one prepared before a delete
+# that can take minutes: the platform states no lifetime for a provision. The
+# app-compose does not depend on the app_id, so it must come out the same — the
+# one the registry just approved.
+if [ -n "$REPLACE_APP" ]; then
+  gated="$COMPOSE_HASH"
+  prepare
+  [ "$COMPOSE_HASH" = "$gated" ] || die "provisioning again after the delete gave compose_hash ${COMPOSE_HASH}, not ${gated} that the registry approved; nothing was created"
+fi
 # provision.cjs reports the API's refusal on stderr, which reaches the log as is;
 # stdout carries only the result, {"success":true,"app_id":…}.
 rc=0
-out="$("$NODE_BIN" "${args[@]}")" || rc=$?
-[ "$rc" = 0 ] || die "provision.cjs failed (exit ${rc}), its reason above.
+out="$("$NODE_BIN" "${SCRIPT_DIR}/provision.cjs" commit --state "$TMP/state.json" --env-file "$TMP/cvm.env")" || rc=$?
+[ "$rc" = 0 ] || die "provision.cjs commit failed (exit ${rc}), its reason above.
 Check \`phala cvms ls\` before retrying: if a CVM named ${NAME} was created, delete it first."
 APP_ID="$(jq -r '.app_id // empty' <<<"$out" 2>/dev/null || true)"
 APP_ID="$(norm_app_id "$APP_ID")"
 [[ "$APP_ID" =~ ^[0-9a-f]{40}$ ]] || die "could not read an app_id from provision.cjs's output:
 ${out}"
 [ "$APP_ID" != "$old_app" ] || die "the new CVM has the old app_id ${APP_ID}: that is an upgrade, not a new side"
-info "created ${NAME}: app_id ${APP_ID}"
+info "created ${NAME}: app_id ${APP_ID}, compose_hash ${COMPOSE_HASH}"
 
 # --- wait ----------------------------------------------------------------------
 wait_for "$WAIT_PUBLISH" check_published "side ${SIDE}'s records"

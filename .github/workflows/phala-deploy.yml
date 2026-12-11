@@ -16,12 +16,21 @@ name: Phala deploy
 #   acme    calls dns-switch.yml with `acme <side>`, so the new side's ingress can
 #           answer its ACME challenge on first boot. Waits for approval under
 #           dns-<target>, which holds the Cloudflare token for the switch records.
+#           It also looks for the release's GATEWAY record (below) and stops a
+#           real run that has none in force, before any approval is asked for.
 #   deploy  deploy-side.sh under deploy-<target>: preflight, create, wait; then
 #           the smoke test, when the environment has an API key for it. With
 #           `replace`, it first writes `switch.sh status` into the run summary and
 #           has deploy-side.sh delete the side's previous CVM (--replace) just
 #           before creating the new one — only that CVM, and only after every
-#           other check has passed.
+#           other check has passed. deploy-side.sh creates the CVM only if the
+#           app-compose Phala Cloud builds for it is a GATEWAY record in force;
+#           the job uploads that app-compose as the artifact app-compose-<target>,
+#           dry run or not.
+#   record  when that app-compose is not a record in force: the summary gives
+#           its records.json line and the command that proposes it in
+#           0g-pc-trust; with a GitHub App configured in the trust-records
+#           environment, it opens that pull request itself.
 #   switch  only with `switch` ticked, not on a dry run, and only after deploy
 #           (and its smoke test) succeeded: dns-switch.yml with `switch <side>`,
 #           waiting for its own approval under dns-<target> — the point to look at
@@ -49,6 +58,15 @@ name: Phala deploy
 # along with traffic, so handing it back first costs nothing. If acme-restore's
 # approval is declined or it fails, run DNS switch `acme` with side `live`
 # yourself (weeks of margin, but do not forget).
+#
+# GATEWAY RECORD FIRST. The new CVM's ingress issues its certificate on first boot,
+# and a certificate is held to the registry record in force when it was issued
+# (GATEWAY-EVIDENCE.md §6.2, §8): created before its record, a CVM serves a
+# certificate that fails verification for good. So a release is deployed in three
+# runs' worth of steps: a dry run (which yields the app-compose and the record's
+# pull request), the merged pull request (registry records publishes it), then the
+# real run. blue-green.md, "Publish the gateway record first". Where the registry is
+# not deployed yet (mainnet today), the checks warn and the deploy goes on.
 #
 # Config is the checked-in deploy/phala/env/<target>.env; the Environments hold
 # only secrets.
@@ -199,6 +217,63 @@ jobs:
             echo "| triggered by | @$ACTOR |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Early, and with no secret: does 0g-pc-trust list a GATEWAY record for this
+      # release's compose that is in force now? A real run without one would only be
+      # refused by deploy-side.sh after the approvals; a dry run is how the record
+      # gets made, so it only reports. This matches the compose only: the env keys
+      # are part of the app-compose too, and deploy-side.sh checks the exact hash.
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: client/cmd/pcverify/go.mod
+          cache-dependency-path: client/cmd/pcverify/go.sum
+
+      - name: Build pcverify
+        run: |
+          cd client/cmd/pcverify
+          go build -o "${RUNNER_TEMP}/bin/pcverify" .
+
+      - name: Gateway record
+        env:
+          TARGET: ${{ inputs.target }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TRUST: https://raw.githubusercontent.com/0gfoundation/0g-pc-trust/main/registry
+        run: |
+          set -euo pipefail
+          PCVERIFY="${RUNNER_TEMP}/bin/pcverify"
+          say() { printf '\n%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"; }
+          # The registry's deployments are the ones pcverify embeds.
+          if [ "$(jq --arg e "$TARGET" '.[$e].deployments | length' client/registry/deployments.json)" = 0 ]; then
+            echo "::warning title=No registry::the ${TARGET} registry has no deployment yet: the gateway record is not checked, and the CVM's certificate is not held to one"
+            say "**Gateway record:** not checked, the \`${TARGET}\` registry is not deployed."
+            exit 0
+          fi
+          W="${RUNNER_TEMP}/record"; mkdir -p "$W"
+          gh release download "$TAG" --repo "$REPO" --pattern docker-compose.release.yml --dir "$W"
+          curl -fsS --retry 3 -o "$W/records.json" "${TRUST}/${TARGET}/records.json" \
+            || { echo "::error::could not read registry/${TARGET}/records.json from 0g-pc-trust"; exit 1; }
+          found="" status=""
+          while IFS=$'\t' read -r version file; do
+            curl -fsS --retry 3 -o "$W/rec.json" "${TRUST}/${TARGET}/${file}" || continue
+            jq -j '.docker_compose_file // empty' "$W/rec.json" > "$W/rec.compose" 2>/dev/null || continue
+            cmp -s "$W/rec.compose" "$W/docker-compose.release.yml" || continue
+            out="$("$PCVERIFY" record -environment "$TARGET" -json "$W/rec.json")" || true
+            outcome="$(jq -r '.outcome // "error"' <<<"$out" 2>/dev/null || echo error)"
+            status+="\`${version}\` (\`$(sha256sum "$W/rec.json" | cut -c1-12)…\`): ${outcome}; "
+            [ "$outcome" = approved ] && found="$version"
+          done < <(jq -r '.records[] | select(.kind == "GATEWAY") | [.version, .file] | @tsv' "$W/records.json")
+          if [ -n "$found" ]; then
+            say "**Gateway record:** in force — ${status}"
+          elif [ "$DRY_RUN" = true ]; then
+            say "**Gateway record:** none in force for this release${status:+ (${status})}. This dry run produces it: see the **record** job."
+          else
+            say "**Gateway record:** **none in force**${status:+ (${status})}. Run a dry run first."
+            echo "::error title=No gateway record::0g-pc-trust registry/${TARGET} has no GATEWAY record in force for ${TAG}'s compose. Run this workflow as a dry run first: it yields the app-compose and the record's pull request; deploy once that is merged and published (blue-green.md, Publish the gateway record first)."
+            exit 1
+          fi
+
   # The issuance switch, aimed at the side before it exists: its ingress issues
   # the certificate on first boot (blue-green.md, fast path step 1).
   acme:
@@ -226,6 +301,9 @@ jobs:
     environment: deploy-${{ inputs.target }}
     permissions:
       contents: read
+    outputs:
+      compose_hash: ${{ steps.record.outputs.compose_hash }}
+      record: ${{ steps.record.outputs.outcome }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -252,6 +330,17 @@ jobs:
       - name: Install provision.cjs's dependency
         working-directory: deploy/phala
         run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # deploy-side.sh asks it whether the app-compose is a record in force.
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: client/cmd/pcverify/go.mod
+          cache-dependency-path: client/cmd/pcverify/go.sum
+
+      - name: Build pcverify
+        run: |
+          cd client/cmd/pcverify
+          go build -o "${RUNNER_TEMP}/bin/pcverify" .
 
       # What is live, what each side publishes and whether it answers, at the
       # moment before deploy-side.sh deletes one of them — so the summary shows
@@ -312,9 +401,12 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           DRY_RUN: ${{ inputs.dry_run }}
           REPLACE: ${{ inputs.replace }}
+          PCVERIFY: ${{ runner.temp }}/bin/pcverify
         run: |
           set -euo pipefail
-          args=("$SIDE" --env-file "deploy/phala/env/${TARGET}.env" --compose "$RUNNER_TEMP/release/docker-compose.release.yml" --release "$TAG")
+          mkdir -p "$RUNNER_TEMP/app-compose"
+          args=("$SIDE" --env-file "deploy/phala/env/${TARGET}.env" --compose "$RUNNER_TEMP/release/docker-compose.release.yml" --release "$TAG"
+            --app-compose-out "$RUNNER_TEMP/app-compose/app-compose.json")
           if [ "$REPLACE" = true ]; then args+=(--replace); fi
           if [ "$DRY_RUN" = true ]; then args+=(--dry-run); else args+=(--yes); fi
           # The log streams to the job log and is kept for the summary; stdout (the
@@ -336,6 +428,32 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+
+      # The app-compose Phala Cloud built for this CVM, written by deploy-side.sh
+      # before it creates anything — also when it refused for want of a record,
+      # which is when the record job needs it. Its verdict now, for that job.
+      - name: Gateway record verdict
+        id: record
+        if: ${{ always() }}
+        env:
+          TARGET: ${{ inputs.target }}
+          PCVERIFY: ${{ runner.temp }}/bin/pcverify
+        run: |
+          set -uo pipefail
+          f="$RUNNER_TEMP/app-compose/app-compose.json"
+          [ -s "$f" ] || { echo "no app-compose: deploy-side.sh stopped before provisioning"; exit 0; }
+          echo "compose_hash=$(sha256sum "$f" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          out="$("$PCVERIFY" record -environment "$TARGET" -json "$f")"
+          printf '%s\n' "$out"
+          echo "outcome=$(jq -r '.outcome // "error"' <<<"$out" 2>/dev/null || echo error)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the app-compose
+        if: ${{ always() && steps.record.outputs.compose_hash != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: app-compose-${{ inputs.target }}
+          path: ${{ runner.temp }}/app-compose/app-compose.json
+          if-no-files-found: error
 
       # Through the side's own -443s host, before any traffic points at it: that
       # host serves the served domain's certificate, so --insecure, and the key
@@ -380,6 +498,112 @@ jobs:
               echo
               echo "> ⚠️ **Cross-cluster switch.** Side \`$SIDE\` runs in another cluster than the live side, so the cutover moves the serving alias: clients still holding the old one can fail for up to its TTL (60 s). Prefer a quiet time (blue-green.md, *Cross-cluster fallback*)."
             fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The gateway record this deploy needs, when it is not in force: after a dry run
+  # (which exists to produce it) or a real run refused for want of it. None of the
+  # deploy job's secrets are here. What this job may hold is a GitHub App's key, in
+  # the trust-records environment (variable TRUST_APP_ID, secret
+  # TRUST_APP_PRIVATE_KEY): an App installed on 0g-pc-trust alone, with contents and
+  # pull requests write. Given one, it opens the record's pull request there,
+  # assigned to whoever ran this, and only if they can write to 0g-pc-trust; its
+  # merge still needs 0g-pc-trust's own review. Without one, the summary gives the
+  # command that opens it from a clone, with the operator's own gh.
+  record:
+    needs: [plan, deploy]
+    if: ${{ always() && needs.deploy.outputs.compose_hash != '' && needs.deploy.outputs.record != 'approved' && needs.deploy.outputs.record != 'not_covered' }}
+    runs-on: ubuntu-latest
+    environment: trust-records
+    permissions:
+      actions: read # this run's artifact
+    steps:
+      - name: The record to propose
+        env:
+          TARGET: ${{ inputs.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          HASH: ${{ needs.deploy.outputs.compose_hash }}
+          OUTCOME: ${{ needs.deploy.outputs.record }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HAS_APP: ${{ vars.TRUST_APP_ID != '' }}
+        run: |
+          {
+            echo "#### Gateway record for \`$TAG\` on $TARGET: ${OUTCOME:-unknown}"
+            echo
+            echo "The app-compose this CVM boots with, compose hash \`$HASH\`, is not a GATEWAY record in force, so a real deploy is refused. It is this run's artifact \`app-compose-${TARGET}\`; its line in 0g-pc-trust \`registry/${TARGET}/records.json\`:"
+            echo
+            echo '```json'
+            echo "{\"kind\": \"GATEWAY\", \"version\": \"${TAG}\", \"file\": \"gateway/${TAG}.json\"}"
+            echo '```'
+            echo
+            if [ "$HAS_APP" = true ]; then
+              echo "The next step opens its pull request in 0g-pc-trust."
+            else
+              echo "Open its pull request from a clone of 0g-pc-trust (needs \`gh\`, logged in as someone who can push there):"
+              echo
+              echo '```sh'
+              echo "contracts/ops/propose-gateway.sh --env ${TARGET} --version ${TAG} --from-run ${RUN_URL}"
+              echo '```'
+            fi
+            echo
+            echo "Merge it, wait for **registry records** to publish it, then deploy. blue-green.md, *Publish the gateway record first*."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The App's installation token, made here rather than by a third-party action:
+      # a JWT signed with its key, then a token limited to 0g-pc-trust and to the two
+      # permissions the pull request needs.
+      - name: Open the pull request in 0g-pc-trust
+        if: ${{ vars.TRUST_APP_ID != '' }}
+        env:
+          APP_ID: ${{ vars.TRUST_APP_ID }}
+          APP_KEY: ${{ secrets.TRUST_APP_PRIVATE_KEY }}
+          ACTOR: ${{ github.actor }}
+          TARGET: ${{ inputs.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          TRUST: 0gfoundation/0g-pc-trust
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [ -n "$APP_KEY" ] || fail "trust-records has TRUST_APP_ID but no TRUST_APP_PRIVATE_KEY"
+          gh run download "$RUN_ID" --repo "$REPO" --name "app-compose-${TARGET}" --dir "$RUNNER_TEMP/art"
+          b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          api() { local t="$1"; shift; curl -fsS -H "Authorization: Bearer $t" -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' "$@"; }
+          now="$(date +%s)"
+          jwt="$(printf '{"alg":"RS256","typ":"JWT"}' | b64).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64)"
+          jwt="${jwt}.$(printf '%s' "$jwt" | openssl dgst -sha256 -binary -sign <(printf '%s\n' "$APP_KEY") | b64)"
+          inst="$(api "$jwt" "https://api.github.com/repos/${TRUST}/installation" | jq -r .id)" \
+            || fail "the App (${APP_ID}) is not installed on ${TRUST}"
+          slug="$(api "$jwt" https://api.github.com/app | jq -r .slug)"
+          tok="$(api "$jwt" -X POST "https://api.github.com/app/installations/${inst}/access_tokens" \
+            -d "{\"repositories\":[\"${TRUST#*/}\"],\"permissions\":{\"contents\":\"write\",\"pull_requests\":\"write\"}}" | jq -r .token)"
+          [ -n "$tok" ] && [ "$tok" != null ] || fail "could not get an installation token for ${TRUST}"
+          echo "::add-mask::$tok"
+          # The App can open pull requests for anyone who can run this workflow;
+          # it does so only for those who could open one in 0g-pc-trust themselves.
+          role="$(api "$tok" "https://api.github.com/repos/${TRUST}/collaborators/${ACTOR}/permission" | jq -r '.role_name // empty' || true)"
+          case "$role" in
+            admin|maintain|write) ;;
+            *) echo "::notice::${ACTOR} cannot write to ${TRUST} (${role:-no access}); not opening the pull request. Someone who can runs the command in the summary."
+               exit 0 ;;
+          esac
+          uid="$(api "$tok" "https://api.github.com/users/${slug}%5Bbot%5D" | jq -r .id)"
+          git clone -q "https://x-access-token:${tok}@github.com/${TRUST}.git" "$RUNNER_TEMP/trust"
+          cd "$RUNNER_TEMP/trust"
+          git config user.name "${slug}[bot]"
+          git config user.email "${uid}+${slug}[bot]@users.noreply.github.com"
+          out="$(GH_TOKEN="$tok" contracts/ops/propose-gateway.sh --env "$TARGET" --version "$TAG" \
+            --file "$RUNNER_TEMP/art/app-compose.json" --run-url "$RUN_URL" --assignee "$ACTOR" 2>&1)" \
+            || { printf '%s\n' "$out"; fail "propose-gateway.sh failed"; }
+          printf '%s\n' "$out"
+          {
+            echo
+            echo '```'
+            printf '%s\n' "$out"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The cutover, when asked for: only after the side deployed and passed its

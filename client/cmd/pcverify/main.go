@@ -175,6 +175,15 @@
 //	pcverify cert -domain router-api.0g.ai -archive <records checkout> (<cert_sha256> | <cert.pem> | -all)
 //	              [-online] [-pccs-url https://...] [-os-image-allowlist file]
 //
+// # record: is a gateway's app-compose approved now
+//
+// Whether a certificate issued now by a gateway CVM running this app-compose.json
+// would pass V6: the registry rule (§8) with the issuance time set to now. Asked by
+// deploy/phala/deploy-side.sh before it creates a CVM, whose ingress issues its
+// certificate on first boot. Details and exit codes are in record.go.
+//
+//	pcverify record -environment staging [-json] [-rpc-url https://...] <app-compose.json>
+//
 // # Shared
 //
 // -pccs-url applies to whichever mode verifies a quote: it points DCAP collateral
@@ -314,6 +323,9 @@ type quoteChecker interface {
 func run(ctx context.Context, out io.Writer, args []string) int {
 	if len(args) > 0 && args[0] == "cert" {
 		return runCert(ctx, out, args[1:])
+	}
+	if len(args) > 0 && args[0] == "record" {
+		return runRecord(ctx, out, args[1:])
 	}
 	fs := flag.NewFlagSet("pcverify", flag.ContinueOnError)
 	fs.SetOutput(out)
