@@ -101,6 +101,8 @@ holds the token ([One-time setup](#one-time-setup)); details are in the sections
 below.
 
 ```sh
+                             # 0. the release's GATEWAY record is in force in the registry
+                             #    (once per release and env key set; see below)
 ./switch.sh acme b           # 1. aim the issuance switch at side b FIRST
 ./deploy-side.sh b ...       # 2. deploy side b — a NEW app (=> its own app_id),
                              #    DELEGATION_ZONE=b.integratenetwork.work, DNS_SETUP_MODE=print
@@ -111,6 +113,9 @@ phala cvm delete <side a>    # 4. once b is confirmed live, retire a to free res
 
 From GitHub instead: **Phala deploy** does steps 1–2 and **DNS switch** step 3
 ([Deploying a side from GitHub Actions](#deploying-a-side-from-github-actions)).
+Step 0 is a dry run of **Phala deploy** and a merged pull request in 0g-pc-trust
+([Publish the gateway record first](#publish-the-gateway-record-first)); without it
+step 2 is refused before anything is created.
 Step 4 may wait until the next release — keeping a around makes `rollback`
 instant — but `deploy-side.sh` refuses to create a side whose previous CVM still
 exists, so it has to be gone before that side is deployed again.
@@ -605,6 +610,10 @@ live). It is refused while c is live or nothing is — name a side then. Locally
 `./deploy-side.sh inactive --env-file … --resolve-side` prints which side that is.
 It moves no traffic. A release is then:
 
+0. the release's GATEWAY record in force: a dry run, then its record's pull request
+   merged in 0g-pc-trust ([Publish the gateway record first](#publish-the-gateway-record-first)).
+   Once per release (and per env key set): the next side of the same release finds
+   the record there already;
 1. delete the inactive side's previous CVM — tick `replace` in step 2 to have the run
    do it, or by hand (`phala cvms delete`, or the dashboard). `replace`
    (`deploy-side.sh --replace`) deletes only a CVM that is unambiguously that
@@ -635,8 +644,9 @@ It moves no traffic. A release is then:
 What `deploy-side.sh` refuses, and what it waits for, is in its header. In short:
 it will not touch a live side, a side whose old CVM still exists (by name or by
 the app_id the side still publishes — `switch.sh status` cannot tell a deleted CVM
-from a crashed one), a side the issuance switch does not point at, or a compose
-whose gateway image is not pinned by digest; and it never passes `--cvm-id` and
+from a crashed one), a side the issuance switch does not point at, a compose
+whose gateway image is not pinned by digest, or an app-compose that is not a
+GATEWAY record in force; and it never passes `--cvm-id` and
 runs the CLI from an empty directory, so `phala deploy` can only *create*. After
 creating, it waits for the side's own records with the new app_id, fails at once if
 the cluster it published is malformed or outside `PLATFORM_BASE_SUFFIX`, and reports
@@ -686,6 +696,7 @@ app_id and the release. A side that fails is left running for inspection.
    | `PHALA_NODE_ID`, `PHALA_NODE_ID_COLD` | required: the node, by its **name** (NAME in `phala nodes ls`, e.g. `prod5`). It is what decides the cluster, though the platform decides which cluster a node's new CVMs join. Since 2026-11 the API takes only the name, in `node`, and refuses `node_id` / `teepod_id` (the HashID `node_aOwADKBd` and the number alike); phala CLI 1.1.22 can send only a numeric `node_id` — which is why the CVM is created by [`provision.cjs`](./provision.cjs), the CLI's two API calls with `node` set by name |
    | `PHALA_OS_IMAGE` | optional: pin the OS image |
    | `ZG_PROM_ENV` | the metrics `env` label: `staging` / `mainnet` |
+   | `REGISTRY_ENV` | the registry whose GATEWAY records gate the create: `staging` / `mainnet` ([Publish the gateway record first](#publish-the-gateway-record-first)) |
    | `CVM_REQUIRED_KEYS` | optional: CVM keys that must be set — staging lists `ZG_GATEWAY_ROUTER_URL`, so losing that line (or, for a key from `CVM_SECRET_ENV`, the secret) stops the deploy instead of the production default taking over |
    | `CVM_ENV_<KEY>` | optional: a further variable for the CVM, passed as `<KEY>` — e.g. `CVM_ENV_ZG_GATEWAY_ROUTER_URL` on staging |
    | `SMOKE_SEALED_MODEL`, `SMOKE_PLAIN_MODEL` | optional: the smoke test's models |
@@ -701,13 +712,87 @@ app_id and the release. A side that fails is left running for inspection.
    (`PLATFORM_BASE`, the shape, the node…) is for the script and never reaches the
    CVM.
 
+3. **Optional: a GitHub App that opens the record's pull request.** Without it the
+   run's summary gives the command, and whoever ran it opens the pull request with
+   their own `gh` ([Publish the gateway record first](#publish-the-gateway-record-first)).
+   With it, the **record** job opens it. Made by an organization owner:
+   - permissions **Contents: read and write** and **Pull requests: read and write**
+     only (Metadata read comes with them); no Workflows, Actions or Administration;
+     no webhook; installable *only on this account*, and installed on
+     **0g-pc-trust alone**;
+   - an environment `trust-records` here (deployment branches: *main* only), with the
+     App's id as the **variable** `TRUST_APP_ID` and its private key as the
+     **secret** `TRUST_APP_PRIVATE_KEY`. Not `deploy-*`: the job that holds this key
+     holds none of the deploy's secrets.
+
+   The job asks for a token limited to 0g-pc-trust and those two permissions, opens
+   the pull request only if whoever ran the deploy can write to 0g-pc-trust, and
+   assigns it to them. The App can push branches and open pull requests there; it
+   merges nothing by itself only because 0g-pc-trust's `main` requires a pull request
+   with an approval that is not the last pusher's — so keep such a rule on
+   0g-pc-trust's `main` (a ruleset requiring one approving review, *require approval
+   of the most recent push*, admins allowed to bypass for their own pull requests).
+
 **Changing the environment** of a running deployment is a release of the same build:
 change the env file (merged to `main`) or the secret, run **Phala deploy** on the standby side with
 `release` set to the tag that is live now (not `latest`, which may be newer), then
-`switch`. Not an in-place update of the live CVM: that restarts it, and a changed key
+`switch`. A change to the key set (a key added or removed, not a value) changes the
+app-compose, so it needs its own GATEWAY record first: a dry run gives it. Not an in-place update of the live CVM: that restarts it, and a changed key
 set changes its `compose_hash`, with no previous side to roll back to. Each new
 side issues a certificate, against the 5-per-week limit for the hostname, so
 batch environment changes with releases where you can.
+
+### Publish the gateway record first
+
+A gateway's certificate is issued by its own ingress on first boot, and a verifier
+holds it to the registry's GATEWAY record **in force when it was issued**
+([GATEWAY-EVIDENCE.md](../../protocol/GATEWAY-EVIDENCE.md) §6.2, §8). A CVM created before
+its record takes effect therefore serves a certificate that fails verification for as
+long as it lives. So `deploy-side.sh` creates a CVM only when the registry
+(`REGISTRY_ENV`) approves its app-compose for a certificate issued now:
+
+1. it asks Phala Cloud to **provision** the CVM ([`provision.cjs`](./provision.cjs)
+   `prepare`), which creates nothing and answers with the app-compose the CVM would
+   boot with and its SHA-256, the compose hash. That app-compose depends only on the
+   compose, the env keys (not their values) and the platform's pre-launch script and
+   KMS — not on the app_id, the name or the node — so the same release and key set
+   give the same hash every time, dry run or not;
+2. `pcverify record -environment <REGISTRY_ENV> <app-compose.json>` reads the
+   registry at its finalized block: `approved` creates the CVM (`provision.cjs commit`);
+   `rejected` (no record, retired, or not in force yet) and `unknown` (the chain could
+   not be read) refuse, before `--replace` deletes anything. `not_covered` — the
+   environment's registry is not deployed, mainnet today — warns and creates.
+
+With `--replace`, it provisions once more after the delete and creates only if the
+compose hash is the one just approved.
+
+A release's record, then, is made from a **dry run**:
+
+1. **Phala deploy** with `dry_run` (the default). The deploy job provisions, uploads
+   the app-compose as the artifact `app-compose-<target>`, and the **record** job's
+   summary gives its `records.json` line and the command that proposes it. The plan
+   job already says whether 0g-pc-trust lists a record in force for the release's
+   compose, and a real run without one stops there, before any approval.
+2. **The pull request in 0g-pc-trust.** With the App set up (step 3 above), the
+   record job has opened it, assigned to you. Otherwise, from a clone of 0g-pc-trust:
+
+   ```sh
+   contracts/ops/propose-gateway.sh --env staging --version release-YYYY.MM.DD.N \
+     --from-run https://github.com/0gfoundation/0g-pc-e2ee/actions/runs/<id>
+   ```
+
+   It adds `registry/<env>/gateway/<tag>.json` (the app-compose, byte for byte) and
+   its line, on a branch from `main`, and opens the pull request; it does nothing
+   when that compose hash is already a record. The reviewer checks it as the registry
+   README says (Gateway).
+3. **Merge it.** `registry records` publishes the record on chain (its
+   `registry-<env>` approval); it is in force from the block that carries it.
+4. **Phala deploy** for real. Its plan job finds the record in force and
+   `deploy-side.sh` creates the CVM.
+
+The previous release's record stays until no CVM runs it: retire it (delete its
+line, label `registry-retire`) in a later pull request, after the old side is
+deleted and the rollback window has passed.
 
 ### Running it locally
 
@@ -717,15 +802,20 @@ workflow on the same deployment. Secrets go in `secrets.env` next to the scripts
 (git-ignored; copy [`secrets.env.example`](./secrets.env.example)), which both
 load after the config file. GitHub cannot show an Environment secret back, so
 keep your own copy of each. Needs `phala` (1.1.22, as the workflow), Node.js,
-`dig`, `curl`, `jq`, `openssl`, and `npm ci` run once in `deploy/phala` for
-`provision.cjs`.
+`dig`, `curl`, `jq`, `openssl`, `npm ci` run once in `deploy/phala` for
+`provision.cjs`, and `pcverify` on `PATH` (or `PCVERIFY=`; `go build` in
+`client/cmd/pcverify`).
 
 ```sh
 gh release download release-YYYY.MM.DD.N --pattern docker-compose.release.yml --dir /tmp/rel
 cd deploy/phala
 ./switch.sh --env-file env/staging.env acme b
 ./deploy-side.sh b --env-file env/staging.env --compose /tmp/rel/docker-compose.release.yml \
-  --release release-YYYY.MM.DD.N --dry-run      # then again without --dry-run
+  --release release-YYYY.MM.DD.N --dry-run --app-compose-out /tmp/app-compose.json
+# no record in force yet? propose it (0g-pc-trust: contracts/ops/propose-gateway.sh
+# --file /tmp/app-compose.json …), merge, wait for it to be published; then
+./deploy-side.sh b --env-file env/staging.env --compose /tmp/rel/docker-compose.release.yml \
+  --release release-YYYY.MM.DD.N
 ./switch.sh --env-file env/staging.env switch b
 ```
 

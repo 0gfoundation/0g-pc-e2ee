@@ -14,8 +14,17 @@
 #                      calls fail (an API hiccup); `always` keeps failing
 #   dns/<T>/<n>.flip   "N value": after N lookups of that record, it reads `value`
 #                      (someone switching traffic while the run waits)
-#   deploy.args        written by the fake `node provision.cjs`: one argument per line
+#   prepare.args       written by the fake `node provision.cjs prepare`: one argument
+#                      per line
+#   deploy.args        written by `commit`, which creates the CVM: prepare's arguments
 #   deploy.env         written by it too: the env file it was handed
+#   deploy_fails       if present, `prepare` fails with it as the API's reason
+#   commit_fails       likewise for `commit`
+#   hash_lies          if present, prepare reports a compose_hash its file does not have
+#   app_compose_salt.N if present, the Nth prepare's app-compose differs (its content)
+#   verdict            what `pcverify record` answers: approved (if absent), rejected,
+#                      unknown, not_covered, or broken (it fails to ask)
+#   events             prepare / pcverify / delete / commit, one per line, in order
 #   cluster            the cluster a created CVM lands in (in1.phala.network if absent)
 #   published          if present, the serving CNAME the ingress writes instead of
 #                      `_.<cluster>` (a malformed one, say)
@@ -102,6 +111,7 @@ case "$1 ${2:-}" in
     [[ " $* " == *" --force "* ]] || { echo "fake phala: delete without --force would prompt" >&2; exit 2; }
     jq --arg a "$id" 'map(select(.appId != $a))' "$S/cvms.json" >"$S/cvms.tmp" && mv "$S/cvms.tmp" "$S/cvms.json"
     echo "$id" >>"$S/deleted"
+    echo delete >>"$S/events"
     ;;
   *) echo "fake phala: unexpected: $*" >&2; exit 2 ;;
 esac
@@ -109,20 +119,45 @@ FAKE_PHALA
 
 cat >"$WORK/bin/node" <<'FAKE_NODE'
 #!/usr/bin/env bash
-# Stands in for `node provision.cjs …`, which creates the CVM.
+# Stands in for `node provision.cjs prepare|commit …`; commit creates the CVM.
 set -euo pipefail
 S="$FAKE_DIR"
 case "${1:-}" in */provision.cjs) shift ;; *) echo "fake node: unexpected: $*" >&2; exit 2 ;; esac
-if [ -f "$S/deploy_fails" ]; then
-  printf 'provision: provision refused:\n%s\n' "$(cat "$S/deploy_fails")" >&2
+cmd="$1"; shift
+echo "$cmd" >>"$S/events"
+if [ "$cmd" = prepare ]; then
+  if [ -f "$S/deploy_fails" ]; then
+    printf 'provision: provision refused:\n%s\n' "$(cat "$S/deploy_fails")" >&2
+    exit 1
+  fi
+  printf '%s\n' "$@" >"$S/prepare.args"
+  env="" state="" out="" name=""
+  while [ $# -gt 0 ]; do
+    case "$1" in --env-file) env="$2" ;; --state) state="$2" ;; --app-compose) out="$2" ;; --name) name="$2" ;; esac; shift
+  done
+  # The app-compose: the env keys, and whatever app_compose_salt holds (a platform
+  # whose pre-launch script changed between two provisions).
+  n=$(( $(cat "$S/prepare.count" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$S/prepare.count"
+  salt=""; [ -f "$S/app_compose_salt.$n" ] && salt="$(cat "$S/app_compose_salt.$n")"
+  jq -cn --arg k "$(cut -d= -f1 "$env" | tr '\n' ,)" --arg s "$salt" '{allowed_envs: $k, salt: $s}' | tr -d '\n' >"$out"
+  hash="$(sha256sum "$out" | cut -d' ' -f1)"
+  [ -f "$S/hash_lies" ] && hash="$(printf '%064d' 0)"
+  jq -n --arg n "$name" --arg h "$hash" '{app_id: "prov", compose_hash: $h, name: $n}' >"$state"
+  jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h}'
+  exit 0
+fi
+[ "$cmd" = commit ] || { echo "fake node: unexpected provision.cjs $cmd" >&2; exit 2; }
+if [ -f "$S/commit_fails" ]; then
+  printf 'provision: commit refused (app_id prov):\n%s\n' "$(cat "$S/commit_fails")" >&2
   exit 1
 fi
-printf '%s\n' "$@" >"$S/deploy.args"
-env=""; name=""
+env="" state=""
 while [ $# -gt 0 ]; do
-  case "$1" in --env-file) env="$2" ;; --name) name="$2" ;; esac; shift
+  case "$1" in --env-file) env="$2" ;; --state) state="$2" ;; esac; shift
 done
+cp "$S/prepare.args" "$S/deploy.args"
 cp "$env" "$S/deploy.env"
+name="$(jq -r .name "$state")"
 app="${FAKE_NEW_APP}"
 jq --arg n "$name" --arg a "app_${app}" '. + [{appId: $a, cvmName: $n, status: "running"}]' \
   "$S/cvms.json" >"$S/cvms.tmp" && mv "$S/cvms.tmp" "$S/cvms.json"
@@ -139,6 +174,25 @@ else
 fi
 printf '{\n  "success": true,\n  "vm_uuid": "u-1",\n  "name": "%s",\n  "app_id": "%s"\n}\n' "$name" "$app"
 FAKE_NODE
+
+cat >"$WORK/bin/pcverify" <<'FAKE_PCVERIFY'
+#!/usr/bin/env bash
+# pcverify record -environment <env> -json <file>: answers from $FAKE_DIR/verdict
+# (approved if absent); "broken" fails the way a usage error does.
+set -euo pipefail
+S="$FAKE_DIR"
+echo pcverify >>"$S/events"
+[ "$1 $2" = "record -environment" ] && [ "$4" = -json ] || { echo "fake pcverify: unexpected: $*" >&2; exit 2; }
+printf '%s\n' "$@" >"$S/pcverify.args"
+v="$(cat "$S/verdict" 2>/dev/null || echo approved)"
+case "$v" in
+  approved) rc=0 ;; rejected) rc=1 ;; unknown|not_covered) rc=3 ;;
+  *) echo "pcverify record: no default RPC endpoint"; exit 2 ;;
+esac
+jq -n --arg e "$3" --arg d "$(sha256sum "$5" | cut -d' ' -f1)" --arg o "$v" \
+  '{environment: $e, kind: "gateway", digest: $d, record_id: "00", outcome: $o, detail: ("fake " + $o)}'
+exit "$rc"
+FAKE_PCVERIFY
 
 cat >"$WORK/bin/curl" <<'FAKE_CURL'
 #!/usr/bin/env bash
@@ -222,7 +276,7 @@ run() { # args…
   RC=0
   OUT="$(env -i PATH="$WORK/bin:$PATH" HOME="$WORK" SECRETS_ENV=/nonexistent FAKE_DIR="$S" FAKE_NEW_APP="$NEW_APP" \
     DOMAIN="$DOMAIN" DELEGATION_ZONE="$DZ" PLATFORM_BASE="_.${BASE}" \
-    CVM_NAME_PREFIX=gw-mainnet PHALA_INSTANCE_TYPE=tdx.4xlarge PHALA_NODE_ID=test7 \
+    CVM_NAME_PREFIX=gw-mainnet PHALA_INSTANCE_TYPE=tdx.4xlarge PHALA_NODE_ID=test7 REGISTRY_ENV=mainnet \
     CLOUDFLARE_API_TOKEN=cf-secret ZG_PROM_ENV=mainnet ZG_PROM_REMOTE_WRITE_URL=https://prom.test/w \
     ZG_PROM_REMOTE_WRITE_USERNAME=gw ZG_PROM_REMOTE_WRITE_PASSWORD='p#ss word' \
     POLL_INTERVAL=0 WAIT_PUBLISH=1 WAIT_READY=1 WAIT_IDENTITY=1 WAIT_DELETE=1 "${EXTRA_ENV[@]}" \
@@ -245,7 +299,9 @@ not_created() { check "$1: nothing created" [ ! -f "$S/deploy.args" ]; }
 fresh; run b --compose "$COMPOSE" --release release-2026.10.28.1 --dry-run
 expect_rc "dry run on the standby passes" 0
 not_created "dry run"
-check "dry run shows the pinned node" err_has "--node test7"
+check "dry run provisions with the pinned node" grep -qx test7 "$S/prepare.args"
+check "…asks the registry about what the platform built" grep -qx mainnet "$S/pcverify.args"
+check "…and reports its compose hash" err_has "app-compose : compose_hash "
 check_not "dry run prints no secret value" grep -q 'cf-secret\|p#ss' <<<"$ERR$OUT"
 
 # `inactive`: the main side traffic is not on, read from DNS.
@@ -460,6 +516,74 @@ fresh; run b --compose "$COMPOSE"
 expect_err "refuses to create non-interactively without --yes" "without --yes"
 
 # ---------------------------------------------------------------------------
+# The registry gate
+# ---------------------------------------------------------------------------
+fresh; run b --compose "$COMPOSE" --dry-run --app-compose-out "$WORK/app-compose.json"
+expect_rc "--dry-run --app-compose-out passes" 0
+check "…writing the app-compose the platform built" [ -s "$WORK/app-compose.json" ]
+check "…the file whose hash it reports" err_has "compose_hash $(sha256sum "$WORK/app-compose.json" | cut -d' ' -f1)"
+not_created "--app-compose-out dry run"
+
+for v in rejected unknown; do
+  fresh; echo "$v" >"$S/verdict"
+  run b --compose "$COMPOSE" --yes
+  expect_err "a ${v} record refuses the create" "registry does not approve this app-compose"
+  check "…saying how to publish one" err_has "Publish the record first"
+  not_created "${v} record"
+done
+fresh; echo rejected >"$S/verdict"
+run b --compose "$COMPOSE" --dry-run --app-compose-out "$WORK/app-compose.json"
+expect_rc "a dry run without a record still passes" 0
+check "…warning that a real run would be refused" err_has "a real run is refused until its GATEWAY record is published"
+
+fresh; echo not_covered >"$S/verdict"
+run b --compose "$COMPOSE" --yes
+expect_rc "an environment without a registry warns and creates" 0
+check "…saying so" err_has "fake not_covered; this CVM's certificate is not checked against a record"
+
+fresh; echo broken >"$S/verdict"
+run b --compose "$COMPOSE" --yes
+expect_err "pcverify failing to ask refuses the create" "pcverify record failed (exit 2)"
+check "…with its words" err_has "no default RPC endpoint"
+not_created "pcverify failure"
+
+fresh; touch "$S/hash_lies"
+run b --compose "$COMPOSE" --yes
+expect_err "an app-compose that does not hash to the reported compose_hash is refused" "does not hash to its compose_hash"
+not_created "lying compose_hash"
+
+fresh; EXTRA_ENV=(REGISTRY_ENV=)
+run b --compose "$COMPOSE" --dry-run
+expect_err "REGISTRY_ENV is required" "set REGISTRY_ENV"
+fresh; EXTRA_ENV=(REGISTRY_ENV=testnet)
+run b --compose "$COMPOSE" --dry-run
+expect_err "…and must name a registry environment" "not staging or mainnet"
+
+# With --replace the gate comes before the delete, and the provision is made again
+# after it: its compose_hash must be the one approved.
+fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"; echo rejected >"$S/verdict"
+run b --compose "$COMPOSE" --replace --yes
+expect_err "--replace without a record is refused" "registry does not approve"
+check "…before deleting anything" [ ! -f "$S/deleted" ]
+fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"
+run b --compose "$COMPOSE" --replace --yes
+expect_rc "--replace with a record passes" 0
+check "…in the order prepare, check, delete, prepare, commit" \
+  [ "$(tr '\n' ' ' <"$S/events")" = "prepare pcverify delete prepare commit " ]
+fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"; echo changed >"$S/app_compose_salt.2"
+run b --compose "$COMPOSE" --replace --yes
+expect_err "--replace refuses a second provision with another compose_hash" "provisioning again after the delete gave compose_hash"
+check "…naming it" err_has "that the registry approved; nothing was created"
+not_created "changed compose_hash after the delete"
+fresh; run b --compose "$COMPOSE" --yes
+check "without --replace: prepare, check, commit" [ "$(tr '\n' ' ' <"$S/events")" = "prepare pcverify commit " ]
+
+fresh; echo '{"status": 500, "detail": "commit exploded"}' >"$S/commit_fails"
+run b --compose "$COMPOSE" --yes
+expect_err "a refused commit shows the API's reason" "commit exploded"
+check "…and the exit status" err_has "provision.cjs commit failed (exit 1)"
+
+# ---------------------------------------------------------------------------
 # Create and wait
 # ---------------------------------------------------------------------------
 fresh; EXTRA_ENV=(CVM_ENV_ZG_GATEWAY_NETWORK=testnet CVM_ENV_GOMEMLIMIT=1GiB
@@ -483,7 +607,7 @@ check "with the configured shape" grep -qx tdx.4xlarge "$S/deploy.args"
 fresh; echo '{"status": 422, "detail": "Instance type tdx.small is not available on node 26"}' >"$S/deploy_fails"
 run b --compose "$COMPOSE" --yes
 expect_err "a refused provision shows the API's reason" "not available on node 26"
-check "…and the exit status" err_has "provision.cjs failed (exit 1)"
+check "…and the exit status" err_has "provision.cjs prepare failed (exit 1)"
 not_created "refused provision"
 
 fresh; EXTRA_ENV=(PHALA_NODE_ID=26)
@@ -586,7 +710,7 @@ expect_err "fails when matched_release never settles" "matched_release not repor
 # key must be one the scripts read, so a typo does not silently fall back to a
 # default.
 SECRET_KEYS=" CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY "
-KNOWN_KEYS=" CVM_REQUIRED_KEYS DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
+KNOWN_KEYS=" CVM_REQUIRED_KEYS REGISTRY_ENV DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
 for f in "$HERE"/env/*.env; do
   name="env/$(basename "$f")"
   keys="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\?\([A-Za-z_][A-Za-z0-9_]*\)=.*/\2/p' "$f")"
