@@ -13,7 +13,7 @@ which is right for one verification run and wrong for a process that runs for we
 Pinned from `0gfoundation/0g-pc-trust`:
 
 - [`deployments.json`](deployments.json), copied from `contracts/deployments.json` at
-  0g-pc-trust#42 (`chore(contracts): staging registry deployment`, head `2c48640`; the main commit is named once it merges).
+  `4849ea2` on main (`chore(contracts): staging registry deployment`, 0g-pc-trust#42).
   Embedded in the build; never fetched. Keyed by environment (mainnet,
   staging), each with its chain id. staging has two deployments on Galileo:
   `0xB6aE…C389` from block 69765842 (2026-12-08 08:54:38 UTC) to block 70991252,
