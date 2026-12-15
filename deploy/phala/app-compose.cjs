@@ -25,7 +25,8 @@ const { isDeepStrictEqual } = require('util');
 // script of the last version listed here, from the staging registry record that
 // carries it (0g-pc-trust registry/<env>/gateway/).
 const KNOWN_PRE_LAUNCH_SCRIPTS = {
-  c452d7122315255914858880fa3d7931f965f57d04631ead4b7164736bcd0765: 'v0.0.21',
+  'c452d7122315255914858880fa3d7931f965f57d04631ead4b7164736bcd0765': 'v0.0.21',
+  '2d636f33ef25882ddbe8ca73d0b24e90aa4720e8d016e8c40a72edfb5bc17907': 'v0.0.23',
 };
 
 // What provision.cjs sends in compose_file besides the compose and the keys; the
