@@ -789,8 +789,14 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    The workflow acts on the answer `deploy-side.sh` acted on (`--verdict-out`), not a
    second read of the chain.
 
-With `--replace`, it provisions once more after the delete and creates only if the
-compose hash is the one just approved.
+With `--replace`, the side's previous CVM still holds the side's name when the
+registry is asked, and Phala Cloud refuses a provision under a name a CVM holds
+(409, `ERR-01-004`). So that first provision is made as `<name>-next` (refused if
+a CVM holds that name too), and once the delete has gone through, the side's own
+name is provisioned again; the CVM is created only if that compose hash is the one
+just approved. The name is not part of the app-compose (its `name` is empty), and
+the same release has had the same compose hash on sides of different names, so
+the two agree. A dry run with `--replace` provisions only as `<name>-next`.
 
 A release's record, then, is made from a **dry run**:
 
