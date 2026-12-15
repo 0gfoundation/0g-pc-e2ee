@@ -34,6 +34,17 @@ test('accepts the staging record, and names its pre-launch script and KMS', () =
   });
 });
 
+// What provision returned for release-2026.12.15.1 on staging, once Phala had moved
+// to pre-launch script v0.0.23: the dry run's refused app-compose, byte for byte.
+test('accepts the v0.0.23 pre-launch script Phala now provisions', () => {
+  const text = fs.readFileSync(path.join(__dirname, 'testdata', 'staging-gateway-release-2026.12.15.1.json'), 'utf8');
+  const ac = JSON.parse(text);
+  assert.deepStrictEqual(checkAppCompose(text, { compose: ac.docker_compose_file, keys: ac.allowed_envs }).pre_launch_script, {
+    sha256: '2d636f33ef25882ddbe8ca73d0b24e90aa4720e8d016e8c40a72edfb5bc17907',
+    version: 'v0.0.23',
+  });
+});
+
 test('accepts one without a pre-launch script, and says there is none', () => {
   assert.strictEqual(checkAppCompose(edited((ac) => { delete ac.pre_launch_script; }), sent).pre_launch_script, null);
 });
