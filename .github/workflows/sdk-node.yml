@@ -1,0 +1,65 @@
+name: sdk-node
+
+# The Node verify-before-send prototype (client/sdk/node): its offline tests, and a
+# live check of the gateways as a client would make it before sending a request.
+
+on:
+  push:
+    paths:
+      - 'client/sdk/node/**'
+      - 'client/registry/deployments.json'
+      - 'client/evidence/osimages.json'
+      - 'protocol/testdata/gateway-evidence/**'
+      - '.github/workflows/sdk-node.yml'
+  pull_request:
+    paths:
+      - 'client/sdk/node/**'
+      - 'client/registry/deployments.json'
+      - 'client/evidence/osimages.json'
+      - 'protocol/testdata/gateway-evidence/**'
+      - '.github/workflows/sdk-node.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: client/sdk/node
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      # The gateway-evidence vectors, the registry verdicts, the pinned copies, and the
+      # dispatcher against local TLS servers. Offline.
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  # Not a gate: it reads the live gateways, Intel PCS and the 0G chains, any of which
+  # can be down. What it shows is the check a client makes, from a network that does
+  # not intercept TLS.
+  live:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        domain: [router-api-staging.0g.ai, router-api.0g.ai]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: pc-gateway-verify ${{ matrix.domain }}
+        env:
+          # The mainnet stand-in reads the published releases; anonymous API calls are
+          # rate-limited per IP.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node bin/pc-gateway-verify.js ${{ matrix.domain }}

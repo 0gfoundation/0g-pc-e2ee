@@ -1,0 +1,32 @@
+{
+  "name": "@0gfoundation/pc-gateway-verify",
+  "version": "0.0.0-prototype",
+  "private": true,
+  "description": "Prototype: verify that a TLS connection ends in an attested, approved 0G Private Computer gateway before any request is sent on it.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "pc-gateway-verify": "bin/pc-gateway-verify.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "sync-pins": "cp ../../evidence/osimages.json ../../registry/deployments.json src/pins/"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@peculiar/asn1-schema": "2.11.1",
+    "@peculiar/asn1-x509": "2.11.1",
+    "@phala/dcap-qvl": "0.7.5",
+    "undici": "8.14.1"
+  },
+  "devDependencies": {
+    "openai": "7.74.1"
+  },
+  "files": [
+    "src",
+    "bin"
+  ]
+}
