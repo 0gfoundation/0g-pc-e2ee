@@ -688,7 +688,7 @@ for k in ${CVM_REQUIRED_KEYS:-}; do
     || die "${k} is required for this deployment (CVM_REQUIRED_KEYS) but nothing sets it to a value — is its secret configured?"
 done
 
-prepare_args=("${SCRIPT_DIR}/provision.cjs" prepare --name "$NAME" --compose "$COMPOSE"
+prepare_args=("${SCRIPT_DIR}/provision.cjs" prepare --compose "$COMPOSE"
   --env-file "$TMP/cvm.env" --instance-type "$PHALA_INSTANCE_TYPE" --node "$NODE")
 [ -n "${PHALA_OS_IMAGE:-}" ] && prepare_args+=(--image "$PHALA_OS_IMAGE")
 
@@ -700,10 +700,11 @@ info "instance    : ${PHALA_INSTANCE_TYPE}, node ${NODE}, image ${PHALA_OS_IMAGE
 # platform built ($TMP/app-compose.json, its SHA-256 the compose hash) and the
 # state commit needs; provision.cjs has refused one whose content is not what it
 # asked for (app-compose.cjs). Sets COMPOSE_HASH and PRE_LAUNCH (the platform's
-# pre-launch script in it: version and SHA-256, or none).
-prepare() {
+# pre-launch script in it: version and SHA-256, or none). Its argument is the CVM
+# name the provision is for: commit creates the CVM under it.
+prepare() { # name
   local out rc=0
-  out="$("$NODE_BIN" "${prepare_args[@]}" --state "$TMP/state.json" --app-compose "$TMP/app-compose.json")" || rc=$?
+  out="$("$NODE_BIN" "${prepare_args[@]}" --name "$1" --state "$TMP/state.json" --app-compose "$TMP/app-compose.json")" || rc=$?
   if [ "$rc" != 0 ]; then
     # An app-compose prepare refused for its content: keep it beside
     # --app-compose-out, to be read (blue-green.md, a new pre-launch script).
@@ -754,7 +755,24 @@ Nothing was created or deleted."
   fi
 }
 
-prepare
+# The platform refuses to provision under a name an existing CVM holds (409,
+# ERR-01-004), and with --replace the side's previous CVM holds NAME until the delete
+# below, which comes only after this gate. So the gate provisions under GATE_NAME,
+# a name nothing holds. The app-compose does not carry the CVM name (its `name` is
+# the empty string provision.cjs sends, and the same release has had the same
+# compose_hash on sides of different names), so it is the app-compose NAME gets;
+# after the delete, NAME is provisioned again and its compose_hash must be this one.
+GATE_NAME="$NAME"
+if [ -n "$REPLACE_APP" ]; then
+  GATE_NAME="${NAME}-next"
+  [ "${#GATE_NAME}" -le 63 ] || die "${GATE_NAME} is over the platform's 63 characters for a CVM name: shorten CVM_NAME_PREFIX"
+  taken="$(cvms_matching "$GATE_NAME" "")"
+  [ -z "$taken" ] || die "--replace provisions under ${GATE_NAME} until ${NAME} is deleted, and a CVM holds that name:
+${taken}
+Delete it, or delete ${NAME} by hand and run without --replace"
+  info "provision   : as ${GATE_NAME} while ${NAME} exists; again as ${NAME} after the delete"
+fi
+prepare "$GATE_NAME"
 info "app-compose : compose_hash ${COMPOSE_HASH}"
 info "pre-launch  : ${PRE_LAUNCH}"
 if [ -n "$APP_COMPOSE_OUT" ]; then
@@ -791,7 +809,11 @@ esac
 
 if [ "$DRY_RUN" = 1 ]; then
   [ -n "$REPLACE_APP" ] && info "dry run: would delete app_${REPLACE_APP}"
-  info "dry run: would commit the provision (app_id $(jq -r .app_id "$TMP/state.json")); nothing was created"
+  if [ -n "$REPLACE_APP" ]; then
+    info "dry run: would provision again as ${NAME} after the delete, and commit that; nothing was created"
+  else
+    info "dry run: would commit the provision (app_id $(jq -r .app_id "$TMP/state.json")); nothing was created"
+  fi
   exit 0
 fi
 if [ -n "$REPLACE_APP" ]; then
@@ -831,7 +853,7 @@ fi
 # one the registry just approved.
 if [ -n "$REPLACE_APP" ]; then
   gated="$COMPOSE_HASH"
-  prepare
+  prepare "$NAME"
   [ "$COMPOSE_HASH" = "$gated" ] || die "provisioning again after the delete gave compose_hash ${COMPOSE_HASH}, not ${gated} that the registry approved; nothing was created"
 fi
 # provision.cjs reports the API's refusal on stderr, which reaches the log as is;
