@@ -14,13 +14,14 @@
 import tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
 import { Agent, buildConnector, request } from 'undici';
-import { verifyRecord } from './archive.js';
-import { sha256hex, pemCertificates } from './cert.js';
-import { fetchCollateral, verifyQuote, CannotVerify, iso } from './dcap.js';
-import { Registry, DOMAIN_ENVIRONMENTS } from './registry.js';
+import { verifyRecord } from './record.js';
+import { sha256hex, pemCertificates } from '../attest/x509.js';
+import { fetchCollateral, verifyQuote, CannotVerify, iso } from '../attest/dcap.js';
+import { Registry } from '../attest/registry.js';
+import { DOMAIN_ENVIRONMENTS } from './domains.js';
 import { fetchReleases } from './releases.js';
-import { parseManifest } from './manifest.js';
-import { OS_IMAGES } from './osimages.js';
+import { parseManifest } from '../dstack/evidence.js';
+import { OS_IMAGES } from '../dstack/osimages.js';
 
 const MAX_FILE = 1 << 20;
 const EVIDENCE = '/evidences/';

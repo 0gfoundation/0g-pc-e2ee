@@ -16,9 +16,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
-import { verifyArchivedCert, STEPS } from '../src/archive.js';
-import { MapStore } from '../src/store.js';
-import { iso } from '../src/dcap.js';
+import { verifyArchivedCert } from '../src/gateway/archive.js';
+import { STEPS } from '../src/gateway/record.js';
+import { MapStore } from '../src/gateway/store.js';
+import { iso } from '../src/attest/dcap.js';
 
 const VECTORS = join(dirname(fileURLToPath(import.meta.url)), '../../../../protocol/testdata/gateway-evidence');
 

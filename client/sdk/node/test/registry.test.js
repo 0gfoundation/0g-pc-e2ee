@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { Registry, RpcError, recordId } from '../src/registry.js';
+import { Registry, RpcError, recordId } from '../src/attest/registry.js';
 
 const DIGEST = Buffer.alloc(32, 0xab);
 const ADDR = '0x0000000000000000000000000000000000000001';

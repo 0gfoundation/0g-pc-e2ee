@@ -12,14 +12,13 @@ export const DEPLOYMENTS = JSON.parse(readFileSync(new URL('./pins/deployments.j
 
 export const DEFAULT_RPC = { 16661: 'https://evmrpc.0g.ai', 16602: 'https://evmrpc-testnet.0g.ai' };
 
-// The gateway domains and the registry that judges each (client/certcheck).
-export const DOMAIN_ENVIRONMENTS = { 'router-api.0g.ai': 'mainnet', 'router-api-staging.0g.ai': 'staging' };
-
 const keccak = (b) => Buffer.from(keccak_256(b));
 const selector = (sig) => keccak(Buffer.from(sig)).subarray(0, 4);
 const SEL_GET_RECORD = selector('getRecord(bytes32)');
 const SEL_UNKNOWN_RECORD = selector('UnknownRecord(bytes32)');
-const PLATFORM_DSTACK = Buffer.concat([Buffer.from('dstack'), Buffer.alloc(26)]);
+// A record's platform: the runtime's name, zero-padded to bytes32 ("dstack"; tapp later).
+export const platformId = (name) => Buffer.concat([Buffer.from(name), Buffer.alloc(32 - Buffer.byteLength(name))]);
+const PLATFORM_DSTACK = platformId('dstack');
 
 /** keccak256(abi.encode(uint8 kind, bytes32 platform, bytes32 digest, keccak256(scope))). */
 export function recordId(kind, digest, scope = Buffer.alloc(0), platform = PLATFORM_DSTACK) {
@@ -93,7 +92,8 @@ export class Rpc {
  * block times are read once per instance, so every record of one run agrees.
  */
 export class Registry {
-  constructor(env, { rpcUrl, rpc, deployments = DEPLOYMENTS } = {}) {
+  constructor(env, { rpcUrl, rpc, deployments = DEPLOYMENTS, platform = 'dstack' } = {}) {
+    this.platform = platformId(platform);
     const e = deployments[env];
     if (!e) throw new Error(`no registry environment ${JSON.stringify(env)}`);
     this.env = env;
@@ -128,7 +128,7 @@ export class Registry {
    * @returns {outcome: 'approved'|'rejected'|'unknown'|'not_covered', detail, source, recordId}
    */
   async check(kind, digest, issued) {
-    const id = recordId(kind, digest);
+    const id = recordId(kind, digest, Buffer.alloc(0), this.platform);
     const idHex = id.toString('hex');
     const v = (outcome, detail, dep) => ({ outcome, detail, source: this.source(dep), recordId: idHex });
     if (this.deployments.length === 0) return v('not_covered', `the ${this.env} registry has no deployment yet`);
@@ -162,7 +162,7 @@ export class Registry {
       }
       return v('unknown', `getRecord(${idHex}) at ${dep.address}, block ${fin.number}: ${e.message}`, dep);
     }
-    if (rec.kind !== kind || !rec.platform.equals(PLATFORM_DSTACK) || !rec.digest.equals(Buffer.from(digest)) || !rec.scopeHash.equals(keccak(Buffer.alloc(0)))) {
+    if (rec.kind !== kind || !rec.platform.equals(this.platform) || !rec.digest.equals(Buffer.from(digest)) || !rec.scopeHash.equals(keccak(Buffer.alloc(0)))) {
       return v('unknown', `record ${idHex} does not hold the key it is filed under`, dep);
     }
     try {

@@ -10,7 +10,7 @@
 import dcap from '@phala/dcap-qvl';
 import { AsnConvert } from '@peculiar/asn1-schema';
 import { CertificateList } from '@peculiar/asn1-x509';
-import { quoteVersion } from './quote.js';
+import { quoteVersion } from './tdx.js';
 
 /** A check that could not run (the outcome is incomplete, not fail). */
 export class CannotVerify extends Error {}

@@ -17,3 +17,16 @@ export function parseOsImages(text) {
 }
 
 export const OS_IMAGES = parseOsImages(readFileSync(new URL('./pins/osimages.json', import.meta.url), 'utf8'));
+
+/**
+ * The stand-in V4: the name of the allowlisted image whose MRTD/RTMR1/RTMR2 equal the
+ * quote's, or null. images: [{ name, mrtd, rtmr1, rtmr2 }] (hex).
+ */
+export function matchOsImage(images, { mrTd, rtmr1, rtmr2 }) {
+  const observed = [mrTd, rtmr1, rtmr2].map((b) => Buffer.from(b).toString('hex'));
+  if (observed.every((h) => /^0*$/.test(h))) return null;
+  for (const im of images) {
+    if ([im.mrtd, im.rtmr1, im.rtmr2].every((h, i) => String(h).toLowerCase() === observed[i])) return im.name;
+  }
+  return null;
+}

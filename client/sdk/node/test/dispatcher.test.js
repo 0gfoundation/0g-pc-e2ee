@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { createHash, X509Certificate } from 'node:crypto';
 import { fetch } from 'undici';
 import OpenAI from 'openai';
-import { createGatewayDispatcher, GatewayVerifier, GatewayNotAttested } from '../src/live.js';
+import { createGatewayDispatcher, GatewayVerifier, GatewayNotAttested } from '../src/gateway/live.js';
 
 // Two self-signed certificates for localhost, made per run (no key is checked in).
 const tmp = mkdtempSync(join(tmpdir(), 'pcgv-'));

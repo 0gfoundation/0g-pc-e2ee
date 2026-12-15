@@ -1,6 +1,7 @@
-// The evidence manifest, sha256sum.txt (protocol/GATEWAY-EVIDENCE.md §3.2), parsed
-// exactly as the spec says, and rejected on any deviation: until the binding (V3)
-// holds, every byte of the bundle is untrusted input.
+// The evidence bundle dstack-ingress serves at /evidences/ (protocol/GATEWAY-EVIDENCE.md
+// §3): the manifest sha256sum.txt, quote.json, and the binding between them.
+
+import { createHash } from 'node:crypto';
 
 const LINE = /^([0-9a-fA-F]{64}) ([ *])(.*)$/;
 
@@ -40,4 +41,33 @@ export function checkRequiredNames(manifest, domain) {
     if (!manifest.has(required)) throw new ManifestError(`${required} is not listed`);
   }
   if (manifest.has('quote.json')) throw new ManifestError('quote.json is listed, and must not be');
+}
+
+const HEX = /^(?:[0-9a-fA-F]{2})*$/;
+
+/** The raw quote in a quote.json, or a thrown Error saying why there is none. */
+export function decodeQuoteJson(bytes) {
+  let j;
+  try {
+    j = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  } catch (e) {
+    throw new Error(`quote.json is not JSON: ${e.message}`);
+  }
+  if (typeof j?.quote !== 'string' || j.quote === '') throw new Error('quote.json has no "quote" field');
+  if (!HEX.test(j.quote)) throw new Error('quote.json\'s quote is not hex');
+  return Buffer.from(j.quote, 'hex');
+}
+
+/**
+ * V3: report_data = SHA-256(manifest) ‖ 0×32. Returns null when it holds, otherwise
+ * what differs.
+ */
+export function checkReportData(reportData, manifest) {
+  const want = createHash('sha256').update(manifest).digest();
+  if (!reportData.subarray(0, 32).equals(want)) {
+    return `report_data binds ${reportData.subarray(0, 32).toString('hex')}, the manifest hashes to ${want.toString('hex')}`;
+  }
+  const i = reportData.subarray(32).findIndex((x) => x !== 0);
+  if (i >= 0) return `report_data padding byte ${32 + i} is 0x${reportData[32 + i].toString(16).padStart(2, '0')}, want zero`;
+  return null;
 }
