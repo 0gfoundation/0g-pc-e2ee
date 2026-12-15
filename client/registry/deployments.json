@@ -9,6 +9,11 @@
       {
         "address": "0xB6aE7aE1f2651e81E92889a51Ec73690AeD7C389",
         "fromBlock": 69765842,
+        "toBlock": 70991252
+      },
+      {
+        "address": "0xb1Eb2ffB9bcDc0641c4907Be060184aF93B18952",
+        "fromBlock": 70991252,
         "toBlock": null
       }
     ]
