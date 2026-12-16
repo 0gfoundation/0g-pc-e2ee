@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/go-tdx-guest/pcs"
 )
 
 // recordingGetter records every URL it is asked for and returns a canned body,
@@ -141,12 +143,42 @@ func TestPCCSRewriteGetter_RewritesIntelHostOnly(t *testing.T) {
 	}
 }
 
-func TestEffectiveGetter_NilWhenUnconfigured(t *testing.T) {
-	// No getter, no PCCS, no TTL → nil, so NewQuoteParser leaves the library
-	// default in place (pre-B2 behavior).
-	if g := (Config{}).effectiveGetter(); g != nil {
-		t.Errorf("effectiveGetter = %v, want nil for an unconfigured Config", g)
+func TestEffectiveGetter_ChecksSignedMembersWhenUnconfigured(t *testing.T) {
+	// No getter, no PCCS, no TTL: go-tdx-guest's default getter, under the
+	// signed-member check. Without the check the library would read a TCB Info or QE
+	// Identity member Intel never signed (GATEWAY-EVIDENCE.md §5.2).
+	g, ok := (Config{}).effectiveGetter().(signedMemberGetter)
+	if !ok || g.inner == nil {
+		t.Fatalf("effectiveGetter = %#v, want the default getter under signedMemberGetter", g)
 	}
+}
+
+// A response the check rejects is not cached, so a mirror that corrects it is read
+// again on the next verification rather than after the TTL.
+func TestEffectiveGetter_DoesNotCacheARejectedResponse(t *testing.T) {
+	rec := &recordingGetter{}
+	cfg := Config{Getter: staticRecorder{rec, `{"tcbInfo":{},"TcbInfo":{}}`}, CollateralTTL: time.Hour}
+	g := cfg.effectiveGetter()
+	tcb := pcs.TcbInfoURL("90c06f000000")
+	for i := 0; i < 2; i++ {
+		if _, _, err := g.Get(tcb); err == nil {
+			t.Fatal("a repeated signed member passed")
+		}
+	}
+	if got := rec.count(); got != 2 {
+		t.Fatalf("underlying fetches = %d, want 2 (the rejection is not cached)", got)
+	}
+}
+
+// staticRecorder records the URL in rec and serves body.
+type staticRecorder struct {
+	rec  *recordingGetter
+	body string
+}
+
+func (g staticRecorder) Get(u string) (map[string][]string, []byte, error) {
+	g.rec.Get(u)
+	return nil, []byte(g.body), nil
 }
 
 func TestEffectiveGetter_ComposesCacheOverRewrite(t *testing.T) {

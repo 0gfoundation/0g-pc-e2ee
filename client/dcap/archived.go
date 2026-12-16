@@ -207,7 +207,7 @@ func VerifyArchived(raw []byte, c *Capture, floor time.Time) (time.Time, error) 
 	opts := verify.DefaultOptions()
 	opts.GetCollateral = true
 	opts.CheckRevocations = true
-	opts.Getter = g
+	opts.Getter = signedMemberGetter{inner: g}
 	opts.Now = &verify.TimeSet{PckCertChain: t, TcbInfo: t, QeIdentity: t, PckCrl: t, RootCaCrl: t}
 	err = verify.RawTdxQuote(raw, opts)
 	if len(g.missed) > 0 {
@@ -242,9 +242,7 @@ func VerifyCurrent(raw []byte, pccsBase string) Current {
 	opts := verify.DefaultOptions()
 	opts.GetCollateral = true
 	opts.CheckRevocations = true
-	if g := (Config{PCCSBaseURL: pccsBase}).effectiveGetter(); g != nil {
-		opts.Getter = g
-	}
+	opts.Getter = (Config{PCCSBaseURL: pccsBase}).effectiveGetter()
 	err := verify.RawTdxQuote(raw, opts)
 	switch {
 	case err == nil:
