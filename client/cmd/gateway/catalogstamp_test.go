@@ -20,7 +20,7 @@ func TestCatalogPolicy(t *testing.T) {
 		{"off", "", map[string]string{"GLM-5.3": "none", "0g/auto": "none"}},
 		{"all", "*", map[string]string{"glm-5.3": "", "0g/auto": ""}},
 		{"list", " other, Glm-5.3 ,", map[string]string{
-			"GLM-5.3": "required", "glm-5.3-flash": "none", "0g/auto": "", "0g/auto-eco": "none",
+			"GLM-5.3": "required", "glm-5.3-flash": "none", "0g/auto": "", "0g/auto-eco": "", "0g/automobile": "none",
 		}},
 		{"surface", "glm-5.3,embedding:*", map[string]string{"glm-5.3": "required", "qwen3-embedding-8b": ""}},
 	}

@@ -47,8 +47,8 @@ import (
 //     endpoint.Endpoint.ServiceType), so an unlisted ID gets no field.
 //   - `*` (everything sealed): no field. Whether a request is sealed then
 //     depends on the surface it is sent to, which a model ID does not name.
-//   - the auto model (isAutoModel): no field, because the dispatcher chooses a
-//     concrete model before it consults the list.
+//   - the auto model and its tiers (isAutoModel): no field, because the
+//     dispatcher chooses a concrete model before it consults the list.
 //
 // Whatever the router put in the field is replaced or removed, never kept.
 //
