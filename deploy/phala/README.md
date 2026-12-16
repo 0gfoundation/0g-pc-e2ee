@@ -852,8 +852,8 @@ The address is also only as honest as the dstack gateway, which is outside the T
 Use it for abuse controls and operations, not for anything the attestation is meant
 to guarantee.
 
-**The address is not logged.** This CVM's logs are public (`public_logs`: the guest
-agent serves every container's docker logs to anyone), so:
+**The address is not logged.** This CVM runs with `public_logs`, which makes the
+guest agent serve every container's docker logs. Treat them as public, so:
 
 - the gateway never writes a client address to them; a refused connection is logged
   with the *peer's* address, which is the ingress's. A handler panic is recovered
@@ -871,6 +871,28 @@ no log route at all, and a scoped token cannot unlock one (dstack
 reads logs through that agent, so expect it to show none either. Anything
 that starts using the client address must keep it out of logs and metric labels for
 the same reason.
+
+**Reading the logs.** Use the Phala Cloud console (team login, the CVM's page). The
+anonymous route, `https://<app_id>-8090.<cluster>.phala.network/logs/<container>`,
+stopped answering in 2026-11, on every node: the connection is dropped during the
+TLS handshake (`SSL_ERROR_SYSCALL`), the same change that made the attestations API
+answer 401 (see the verification steps above, and `/v1/gateway/app-compose`). Do
+not rely on that route coming back.
+It is still no reason to log a client address. Everyone with console access to the
+team reads these logs, and Phala could reopen the anonymous route. The `public_logs`
+flag is also what gives the console a log route at all.
+
+Each request is one access-log line: request id (`X-Request-Id`), method, path,
+status, latency, bytes, whether a provider was pinned, whether it streamed
+(`openaiproxy.LogRequests`). The line does not say why a request failed. For
+counts and causes, use the metrics `prometheus-agent` remote-writes.
+
+**Retention: none to rely on.** They are plain docker logs inside the CVM. A release
+recreates the containers and drops their logs. So does a blue/green switch, which
+moves traffic to a new CVM, and so does a CVM that is lost or moved. Keeping them
+means shipping them out. An outside poller is not an option: the only remaining
+route is the console's, and the only API key the deploy has
+(`PHALA_CLOUD_API_KEY`) has full rights over the team's CVMs.
 
 **Telling the router (`X-0G-Client-IP`).** By default the router sees every request
 through the gateway as coming from this CVM's egress address, so its per-IP limits put
