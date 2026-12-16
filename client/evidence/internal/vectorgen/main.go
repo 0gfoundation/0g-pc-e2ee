@@ -230,6 +230,54 @@ func (r *record) dropTimestamps() {
 	}
 }
 
+// copyQEIdentity appends to each capture's QE Identity body, after Intel's signed
+// "enclaveIdentity", an unsigned "EnclaveIdentity" whose MISCSELECT and attribute
+// masks and values are cleared, so it would accept any QE's. The signed member and
+// Intel's signature over it are unchanged; every other byte of the capture is kept.
+func (r *record) copyQEIdentity() {
+	n := 0
+	for k, b := range r.files {
+		if !strings.HasPrefix(k, "collateral/") {
+			continue
+		}
+		var c map[string]json.RawMessage
+		must(json.Unmarshal(b, &c))
+		var resps []map[string]json.RawMessage
+		must(json.Unmarshal(c["responses"], &resps))
+		for _, resp := range resps {
+			var u string
+			must(json.Unmarshal(resp["url"], &u))
+			if !strings.Contains(u, "/tdx/certification/v4/qe/identity") {
+				continue
+			}
+			var body []byte
+			must(json.Unmarshal(resp["body_base64"], &body))
+			var members map[string]json.RawMessage
+			must(json.Unmarshal(body, &members))
+			var qe map[string]any
+			must(json.Unmarshal(members["enclaveIdentity"], &qe))
+			qe["miscselect"], qe["miscselectMask"] = "00000000", "00000000"
+			zero := strings.Repeat("0", 32)
+			qe["attributes"], qe["attributesMask"] = zero, zero
+			cp, err := json.Marshal(qe)
+			must(err)
+			end := bytes.LastIndexByte(body, '}')
+			if end < 0 {
+				log.Fatalf("%s: QE Identity body is not an object", k)
+			}
+			body = append(append(append([]byte(nil), body[:end]...), []byte(`,"EnclaveIdentity":`)...), append(cp, body[end:]...)...)
+			resp["body_base64"], err = json.Marshal(body)
+			must(err)
+			n++
+		}
+		c["responses"], _ = json.Marshal(resps)
+		r.files[k], _ = json.Marshal(c)
+	}
+	if n == 0 {
+		log.Fatal("the record's captures hold no QE Identity")
+	}
+}
+
 // timestampsOf copies another record's timestamp files into r, replacing its own.
 func (r *record) timestampsOf(other *record) {
 	r.dropTimestamps()
@@ -549,6 +597,13 @@ func main() {
 		g.write(status(mk("v2-timestamp-over-another-quote",
 			"A genuine record carrying another record's timestamp, which does not sign its quote.json and so does not count.",
 			b, []*record{r}, incRec("pipppp")), "attestation_incomplete"))
+	}
+	{
+		r := b.rec.clone()
+		r.copyQEIdentity()
+		g.write(status(mk("v2-collateral-unsigned-copy",
+			"The capture's QE Identity gains, after Intel's signed \"enclaveIdentity\", an unsigned \"EnclaveIdentity\" that accepts any QE's MISCSELECT and attributes. Intel's signature still holds over the signed member; the response repeats it, which Intel never does (§5.2).",
+			b, []*record{r}, failRec("pfpppp")), "attestation_failed"))
 	}
 	// V3.
 	{

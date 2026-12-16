@@ -203,6 +203,19 @@ A capture is a JSON object:
 A verifier replays a capture by serving `responses` by `url` to its collateral
 getter; a request for a URL the capture lacks is a missing-collateral condition.
 
+Intel signs one member of the TCB Info and QE Identity bodies, `tcbInfo` and
+`enclaveIdentity`, and sends it once. A body with more than one top-level member
+whose name, after JSON unescaping, equals that name with ASCII letters compared
+without regard to case (`TcbInfo`, a second `tcbInfo`) was altered after Intel signed
+it. Verifying a quote against such a body, whether it comes from a capture, from Intel
+PCS or from a mirror, is a verification error: go-tdx-guest checks Intel's signature
+over the last member named exactly `tcbInfo`, but the values it evaluates are decoded
+from every member whose name matches in any letter case, later fields over earlier
+ones. Without this rule it judges the quote by TCB levels, an FMSPC or QE Identity
+masks that Intel never signed. (A verifier that reads the capture's dates for §7 the
+same way may find them unreadable or expired first, and report incomplete: either
+way the capture cannot make the step pass.)
+
 ### 5.3 Index
 
 Every path in §5.1 follows from content a reader already holds — a certificate gives
@@ -321,7 +334,8 @@ collateral capture from the record, at the evaluation time §7 defines for it, w
 takes the record's timestamp `T` (§5.4) into account. If the record has several
 captures, the step passes if any one passes. No capture, a capture missing an item,
 or a capture past its `nextUpdate` at its evaluation time (§7): incomplete.
-Verification error: fail. No timestamp that verifies: the capture
+Verification error, including a TCB Info or QE Identity that repeats its signed
+member (§5.2): fail. No timestamp that verifies: the capture
 is evaluated without `T`; a verification error still fails the step, but a
 verification that succeeds is incomplete, since nothing then bounds when the quote
 was made.
@@ -665,7 +679,8 @@ A release MUST ship at least:
   the domain;
 - **V2**: one flipped byte in the quote signature; no collateral; no timestamp; a
   timestamp over another record's quote; collateral that expired before the
-  record's timestamp (incomplete, §7);
+  record's timestamp (incomplete, §7); a capture whose QE Identity carries, beside
+  Intel's signed member, an unsigned copy in another letter case (fail, §5.2);
 - **V3**: manifest altered after the quote (binding mismatch); non-zero padding;
 - **V4**: a genuine bundle checked against an OS list without its image;
 - **V5**: an event log edited so it no longer replays;
