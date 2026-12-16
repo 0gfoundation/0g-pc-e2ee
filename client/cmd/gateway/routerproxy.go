@@ -99,6 +99,8 @@ func newRouterProxy(target *url.URL, logger *slog.Logger) *httputil.ReverseProxy
 			// would see two contradictory values on one response. The router does not send
 			// it today; this makes that fact stop mattering.
 			openaiproxy.StripTransitHeaders(resp.Header)
+			// And again for what the auto layer reports (autoroute.go).
+			openaiproxy.StripAutoHeaders(resp.Header)
 			// The router's status and its X-Request-ID, for this request's access-log
 			// line (the outbound request carries the inbound one's context).
 			openaiproxy.NoteUpstreamResponse(resp.Request.Context(), resp.StatusCode, resp.Header)

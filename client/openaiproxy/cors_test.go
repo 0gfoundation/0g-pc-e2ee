@@ -313,7 +313,7 @@ func TestCORSExposeHeadersTracksPassthrough(t *testing.T) {
 	got := strings.Split(corsExposeHeaders, ", ")
 	want := append([]string{headerResKey, headerProvider, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
-		HeaderAutoTask, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...)
+		HeaderAutoTask, HeaderAutoTier, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...)
 	if len(got) != len(want) {
 		t.Fatalf("Expose-Headers has %d entries, want %d (the proxy-originated headers + every passthrough header)", len(got), len(want))
 	}
@@ -463,6 +463,19 @@ func TestStripCORSHeaders(t *testing.T) {
 	}
 	if h.Get("Content-Type") != "application/json" || h.Get("X-Request-ID") != "abc" {
 		t.Error("non-CORS headers must be left alone")
+	}
+}
+
+// StripAutoHeaders removes the auto layer's headers, whatever case the key is
+// in, and nothing else.
+func TestStripAutoHeaders(t *testing.T) {
+	h := http.Header{"Content-Type": {"application/json"}, "X-0g-Provider-Address": {"0xp"}, "x-0g-auto-tier": {"raw"}}
+	for _, name := range []string{HeaderAutoTask, HeaderAutoTier, HeaderAutoModel, HeaderAutoClassifierE2EE} {
+		h.Set(name, "forged")
+	}
+	StripAutoHeaders(h)
+	if len(h) != 2 || h.Get("Content-Type") == "" || h.Get("X-0G-Provider-Address") == "" {
+		t.Errorf("StripAutoHeaders left %v", h)
 	}
 }
 
