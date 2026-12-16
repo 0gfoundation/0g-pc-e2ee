@@ -878,6 +878,7 @@ stopped answering in 2026-11, on every node: the connection is dropped during th
 TLS handshake (`SSL_ERROR_SYSCALL`), the same change that made the attestations API
 answer 401 (see the verification steps above, and `/v1/gateway/app-compose`). Do
 not rely on that route coming back.
+
 It is still no reason to log a client address. Everyone with console access to the
 team reads these logs, and Phala could reopen the anonymous route. The `public_logs`
 flag is also what gives the console a log route at all.
@@ -885,7 +886,7 @@ flag is also what gives the console a log route at all.
 Each request is one access-log line: request id (`X-Request-Id`), method, path,
 status, latency, bytes, whether a provider was pinned, whether it streamed
 (`openaiproxy.LogRequests`). The line does not say why a request failed. For
-counts and causes, use the metrics `prometheus-agent` remote-writes.
+counts, and the reasons the metrics label, use what `prometheus-agent` remote-writes.
 
 **Retention: none to rely on.** They are plain docker logs inside the CVM. A release
 recreates the containers and drops their logs. So does a blue/green switch, which
