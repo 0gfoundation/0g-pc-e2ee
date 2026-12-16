@@ -65,10 +65,17 @@ screen:
 2. **Completions**: outcome by result, and errors broken down by
    `source`/`stage` (gateway fault vs router/provider).
 3. **Auto routing — model "0g/auto"**: from `zg_gateway_auto_routed_total`, one
-   count per chat request naming "0g/auto". The share of each model the router
-   chose over the selected range, and the rate by chosen model, by classified
-   task and by result. `model="none"` is a request that failed before a model
-   was chosen; `task="general"` one that was not classified. `model="other"`
+   count per chat request naming "0g/auto" or a tier of it ("0g/auto-eco",
+   "0g/auto-perf"). The share of each model the router chose over the selected
+   range, and the rate by chosen model, by classified task, by result, by tier,
+   and by tier and chosen model. `tier` is what the router says it applied:
+   `tier="none"` is a request it named no tier for (its tiers are off, or its
+   model-choice preview refused or was never reached); `tier="other"` is a value
+   this gateway does not know: a tier this build predates, or a malformed one.
+   `model="none"` is a request no model was settled for; it keeps its tier when
+   the gateway refused the router's choice (encrypted_transit=required and a
+   model it cannot seal). `task="general"` is one that was not classified.
+   `model="other"`
    appearing means more than 128 distinct models were seen since the gateway
    started, more than the whole chat catalog: look at what the router is
    answering, or raise `maxAutoModelLabels` if the catalog has grown past it.

@@ -1283,7 +1283,7 @@ side of a blue/green pair answers with its own list.
 | a list with a `<service type>:*` entry | `required` for a listed id, **no field** for the rest |
 | `*` | no field |
 
-The auto model (`0g/auto`) never gets the field: the gateway picks a concrete model
+`0g/auto` and its tiers (`0g/auto-*`) never get the field: the gateway picks a concrete model
 before it looks at the list. Ids match case-insensitively and exactly, before alias
 resolution, in the default and the `?legacy=true` view alike.
 
