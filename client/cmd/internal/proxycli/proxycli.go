@@ -207,6 +207,7 @@ type Flags struct {
 	pccsURL         *string
 	runtimeReleases *bool
 	providerEnforce *bool
+	teeLines        *string
 	providerReg     *string
 	providerRegRPC  *string
 	respBind        *bool
@@ -275,6 +276,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 			fmt.Sprintf("with -attest, judge the broker build each provider's CVM runs now (its RTMR3 runtime records) against the broker's signed release provenance (client/provenance/policy.json), fetching it from ghcr.io and Sigstore's trust root from tuf-repo-cdn.sigstore.dev in the background; observed and logged, and a gate only under -provider-enforce. false for a host with no egress to those (env %s)", env("RUNTIME_RELEASES"))),
 		providerEnforce: fs.Bool("provider-enforce", envBool(env("PROVIDER_ENFORCE"), false),
 			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. Turn it on only once every provider being routed to has a record and is on a release (env %s)", env("PROVIDER_ENFORCE"))),
+		teeLines: fs.String("teetls-lines-file", envOr(env("TEETLS_LINES_FILE"), ""), "JSON trust policy for TeeTLS supply lines (router mode only)"),
 		providerReg: fs.String("provider-registry", envOr(env("PROVIDER_REGISTRY"), ""),
 			fmt.Sprintf("with -attest, judge each provider's compose against the PROVIDER_COMPOSE records of this environment's 0G Private Computer registry: an environment (%s), or a gateway domain pinned to one (%s), so the registry follows the domain the gateway's certificate is for. A domain pinned to none leaves the check off. Observed and logged, and a gate only under -provider-enforce. Empty: off (env %s)", strings.Join(registryEnvironments(), ", "), strings.Join(certcheck.PinnedDomains(), ", "), env("PROVIDER_REGISTRY"))),
 		providerRegRPC: fs.String("provider-registry-rpc-url", envOr(env("PROVIDER_REGISTRY_RPC_URL"), ""),
@@ -545,6 +547,21 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// withheld set tied to the row by construction, which is the only form that
 	// stays correct as rows are added.
 	var routeOpts []route.Option
+	var lines route.TeeLines
+	if *f.teeLines != "" {
+		if directMode || !*f.attestOn || !*f.verifyResponses {
+			logger.Error("TeeTLS requires router mode, attestation and response verification")
+			os.Exit(1)
+		}
+		var loadErr error
+		lines, loadErr = route.LoadTeeLines(*f.teeLines, dcap.Config{PCCSBaseURL: *f.pccsURL, CollateralTTL: defaultCollateralTTL}, logger)
+		if loadErr != nil {
+			logger.Error("invalid TeeTLS policy", "err", loadErr)
+			os.Exit(1)
+		}
+		routeOpts = append(routeOpts, route.WithTeeLines(lines))
+		logger.Info("TeeTLS line verification enabled", "count", len(lines))
+	}
 	if *f.attestOn {
 		// Hop 3 — which OS images a provider may boot — is decided by the registry where
 		// the environment has one deployed, and by the allowlist built into this binary
@@ -614,7 +631,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		// resolver-grounded signer via the shared proof contract. The same fetcher
 		// works in direct-broker mode — it already talks to Provider.Endpoint, which
 		// the direct resolver sets to the provider URL.
-		coreOpts = append(coreOpts, core.WithResponseVerification(route.NewSignatureFetcher(nil), sig.Recover))
+		coreOpts = append(coreOpts, core.WithResponseVerification(lines.SignatureFetcher(), sig.Recover))
 		logger.Info("response signature verification enabled", "label", label, "direct", directMode, "onchain_grounded", *f.onchainOn)
 	}
 

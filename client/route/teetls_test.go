@@ -1,0 +1,278 @@
+package route
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
+	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
+	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	"golang.org/x/crypto/sha3"
+)
+
+func testLine(t *testing.T) teeLine {
+	t.Helper()
+	t.Setenv("TEST_LINE_KEY", strings.Repeat("k", 32))
+	return teeLine{Address: "0x00000000" + strings.Repeat("1", 32), Endpoint: "https://line.example", ProofEnv: "TEST_LINE_KEY",
+		MRTD: strings.Repeat("1", 96), RTMR1: strings.Repeat("2", 96), RTMR2: strings.Repeat("3", 96), Compose: strings.Repeat("4", 64), Vendors: map[string][]string{"alpha": {strings.Repeat("5", 64)}}}
+}
+func loadTestLines(t *testing.T, ls ...teeLine) (TeeLines, error) {
+	t.Helper()
+	path := t.TempDir() + "/lines.json"
+	raw, err := json.Marshal(ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return LoadTeeLines(path, dcap.Config{}, slog.Default())
+}
+func TestTeeLinePolicy(t *testing.T) {
+	l := testLine(t)
+	lines, err := loadTestLines(t, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "alpha"
+	p := previewProvider{Address: l.Address, Endpoint: l.Endpoint, ProviderIdentity: &id, TEEEnabled: true}
+	for _, tc := range []struct {
+		label  string
+		mutate func(*previewProvider)
+		n      int
+	}{
+		{"match", func(*previewProvider) {}, 1},
+		{"standard", func(p *previewProvider) { p.TEEEnabled = false }, 0},
+		{"wrong origin", func(p *previewProvider) { p.Endpoint += "/other" }, 0},
+		{"unknown", func(p *previewProvider) { p.Address = "0x" + strings.Repeat("2", 40) }, 0},
+		{"no default", func(p *previewProvider) { p.ProviderIdentity = nil }, 0},
+		{"unknown vendor", func(p *previewProvider) { other := "beta"; p.ProviderIdentity = &other }, 0},
+	} {
+		q := p
+		tc.mutate(&q)
+		if len(lines.candidates([]previewProvider{q})) != tc.n {
+			t.Error(tc.label)
+		}
+	}
+	if len(TeeLines(nil).candidates([]previewProvider{p})) != 0 {
+		t.Fatal("trusted preview without policy")
+	}
+	if _, e := loadTestLines(t, l, l); e == nil {
+		t.Error("duplicate allowed")
+	}
+	for _, change := range []func(*teeLine){
+		func(l *teeLine) { l.Endpoint = "http://insecure.example" },
+		func(l *teeLine) { l.Endpoint += "?other" },
+		func(l *teeLine) { l.ProofEnv = "" },
+		func(l *teeLine) { l.RTMR2 = "" },
+		func(l *teeLine) { l.DefaultVendor = "beta" },
+		func(l *teeLine) { l.Vendors = map[string][]string{"alpha": {"bad"}} },
+	} {
+		q := l
+		change(&q)
+		if _, e := loadTestLines(t, q); e == nil {
+			t.Error("invalid policy admitted")
+		}
+	}
+}
+func teeSign(t *testing.T, keyID byte, text string) (string, string) {
+	t.Helper()
+	key := secp256k1.PrivKeyFromBytes([]byte{keyID})
+	h := sha3.NewLegacyKeccak256()
+	fmt.Fprintf(h, "\x19Ethereum Signed Message:\n%d%s", len(text), text)
+	c := ecdsa.SignCompact(key, h.Sum(nil), false)
+	b := append(c[1:], c[0])
+	addr, e := sig.Recover(text, b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return addr, "0x" + hex.EncodeToString(b)
+}
+func TestTeeLineSignatures(t *testing.T) {
+	l := testLine(t)
+	id := "alpha"
+	leaf := l.Vendors[id][0]
+	text := "request:response:centralized:alpha:" + leaf
+	signer, rs := teeSign(t, 1, text)
+	proof := fmt.Sprintf(`{"text":"scheme:request:response","routing_proof":{"text":%q,"signature":%q,"provider_identity":"alpha","provider_type":"centralized","tls_cert_fingerprint":%q}}`, text, rs, leaf)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/signature/abc" || r.Header.Get("Authorization") != "Bearer "+os.Getenv(l.ProofEnv) {
+			t.Error("incorrect destination or credential")
+		}
+		fmt.Fprint(w, proof)
+	}))
+	defer srv.Close()
+	l.Endpoint = srv.URL
+	l.DevHTTP = true
+	lines, e := loadTestLines(t, l)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := core.Provider{Address: l.Address, Endpoint: l.Endpoint, SignerAddr: signer, RouterProviderIdentity: &id}
+	f := lines.SignatureFetcher()
+	if s, e := f.FetchSignature(t.Context(), p, "abc"); e != nil || s.Text != "scheme:request:response" {
+		t.Fatal(s, e)
+	}
+	for _, bad := range []string{"{}", strings.Replace(proof, "scheme:request", "scheme:other", 1), strings.Replace(proof, "alpha", "beta", 1), strings.ReplaceAll(proof, leaf, strings.Repeat("b", 64)), strings.Replace(proof, rs, "0x00", 1)} {
+		if _, e := l.decodeProof([]byte(bad), p); e == nil {
+			t.Fatal("accepted changed proof")
+		}
+	}
+	other := p
+	other.SignerAddr = qvSignerStr
+	if _, err := f.FetchSignature(t.Context(), other, "abc"); err == nil {
+		t.Fatal("accepted a route signed by a different enclave")
+	}
+	p.Endpoint = "https://wrong.example"
+	if _, e := f.FetchSignature(t.Context(), p, "abc"); e == nil {
+		t.Error("wrong endpoint")
+	}
+}
+
+// Replace only the DCAP parser. Exercise report_data decoding, the signed
+// HTTP response, the measured compose hash, cache admission and key refresh.
+func TestTeeLineQuoteSigner(t *testing.T) {
+	l := testLine(t)
+	manifest := []byte("launch")
+	hash := sha256.Sum256(manifest)
+	l.Compose = hex.EncodeToString(hash[:])
+	m := qvMeasurement(1)
+	raw := pidQuote(t, m, pidMRConfigID(t, 1, l.Compose))
+	signer, _ := teeSign(t, 1, "address")
+	rd := qvReportData(t)
+	copy(rd[32:52], mustHex(t, signer[2:]))
+	for _, tc := range []struct {
+		name                                                  string
+		wrongSigner, wrongHash, missingSignature, missingBind bool
+	}{
+		{name: "valid"},
+		{name: "different attested key", wrongSigner: true},
+		{name: "different measured compose", wrongHash: true},
+		{name: "unsigned", missingSignature: true},
+		{name: "no response binding", missingBind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := raw
+			if tc.wrongHash {
+				q = pidQuote(t, m, pidMRConfigID(t, 1, pidComposeHashHex))
+			}
+			data := rd
+			if tc.wrongSigner {
+				data = qvReportData(t)
+			}
+			features := []string{wire.FeatureResponseBind}
+			if tc.missingBind {
+				features = nil
+			}
+			type response struct {
+				body              []byte
+				signature, signer string
+			}
+			makeReply := func(keyID byte, rd [64]byte) response {
+				t.Helper()
+				raw := append([]byte(nil), q...)
+				copy(raw[len(raw)-len(rd):], rd[:])
+				addr, _ := teeSign(t, keyID, "address")
+				body, err := json.Marshal(map[string]any{
+					"quote": hex.EncodeToString(raw), "tcb_info": `{"app_compose":"launch"}`,
+					"e2ee_features": features, "signer_address": addr,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h := sha3.NewLegacyKeccak256()
+				h.Write(body)
+				_, signature := teeSign(t, keyID, string(h.Sum(nil)))
+				return response{body, signature, addr}
+			}
+			first := makeReply(1, data)
+			nextData := data
+			nextData[0] = 2
+			nextSigner, _ := teeSign(t, 2, "address")
+			copy(nextData[32:52], mustHex(t, nextSigner[2:]))
+			second := makeReply(2, nextData)
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reply := first
+				if hits.Add(1) > 1 {
+					reply = second
+				}
+				if !tc.missingSignature {
+					w.Header().Set("ZG-Quote-Signature", reply.signature)
+				}
+				w.Write(reply.body)
+			}))
+			defer srv.Close()
+			line := l
+			line.Endpoint = srv.URL
+			line.DevHTTP = true
+			lines, err := loadTestLines(t, line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			active := lines[line.Address]
+			active.verifier.verifier = attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{attest.BootChainOf(m)}}, attest.WithQuoteParser(func(raw []byte) (attest.Measurement, [64]byte, error) {
+				body, err := attest.ParseTDXQuoteBody(raw)
+				if err != nil {
+					return attest.Measurement{}, [64]byte{}, err
+				}
+				return body.Measurement, body.ReportData, nil
+			}))
+			p, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", nil)
+			if tc.name != "valid" {
+				if err == nil {
+					t.Fatal("accepted invalid quote response")
+				}
+				return
+			}
+			if err != nil || !strings.EqualFold(p.SignerAddr, signer) {
+				t.Fatalf("attested signer %q: %v", p.SignerAddr, err)
+			}
+			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", p.EncPubKey)
+			if err != nil || next.SignerAddr != second.signer || p.SignerAddr != first.signer || next.EncPubKey[0] != 2 || p.EncPubKey[0] != rd[0] {
+				t.Fatalf("key refresh did not preserve per-request identity: %v", err)
+			}
+		})
+	}
+}
+
+func TestTeeLineImageCandidates(t *testing.T) {
+	line := testLine(t)
+	line.DefaultVendor = "alpha"
+	lines, e := loadTestLines(t, line)
+	if e != nil {
+		t.Fatal(e)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "text-to-image", Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "image", TEEEnabled: true}}})
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		ep    endpoint.Endpoint
+		allow TeeLines
+		want  int
+	}{{endpoint.Image, lines, 1}, {endpoint.AsyncImage, lines, 0}, {endpoint.Image, nil, 0}} {
+		r := New(srv.URL, WithTeeLines(tc.allow))
+		c, err := r.Resolve(t.Context(), tc.ep, wire.Request{"model": json.RawMessage(`"image"`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(c.(*routeCandidates).providers); got != tc.want {
+			t.Errorf("%s got %d want %d", tc.ep.Path, got, tc.want)
+		}
+	}
+}
