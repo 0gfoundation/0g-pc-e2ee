@@ -485,3 +485,35 @@ func TestTeeLinesDisabledByDefault(t *testing.T) {
 		t.Fatal("unexpected default TeeTLS policy")
 	}
 }
+
+func TestTeeOnlyWarmerWithoutChain(t *testing.T) {
+	path := t.TempDir() + "/lines.json"
+	t.Setenv("TEST_WARM_PROOF", strings.Repeat("a", 32))
+	policy := strings.NewReplacer("BOOT", strings.Repeat("1", 96), "HASH", strings.Repeat("2", 64)).Replace(`[{
+        "address":"0x0000000011111111111111111111111111111111",
+        "endpoint":"https://127.0.0.1:1","proof_env":"TEST_WARM_PROOF",
+        "mrtd":"BOOT","rtmr1":"BOOT","rtmr2":"BOOT","compose_sha256":"HASH",
+        "vendors":{"vendor":["HASH"]}
+    }]`)
+	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	f := RegisterFlags(fs, "ZG_TEST", ":0", "http://127.0.0.1:1")
+	if err := fs.Parse([]string{"-attest", "-verify-responses", "-warm", "-runtime-releases=false", "-teetls-lines-file", path}); err != nil {
+		t.Fatal(err)
+	}
+	b := f.Build("test", testLogger())
+	if b.resolver != nil || b.warmInterval != defaultWarmInterval || b.Readiness() == nil {
+		t.Fatal("TeeTLS warmer should work without a chain resolver")
+	}
+	stop := b.StartWarmer(testLogger())
+	defer stop()
+	deadline := time.Now().Add(3 * time.Second)
+	for b.router.WarmState().At.IsZero() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state := b.router.WarmState(); state.Total != 1 || state.Ready != 0 || b.Readiness()() == nil {
+		t.Fatalf("expected one unreachable local endpoint: %+v", state)
+	}
+}

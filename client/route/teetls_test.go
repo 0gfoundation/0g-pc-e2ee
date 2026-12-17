@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
@@ -226,9 +228,14 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			copy(nextData[32:52], mustHex(t, nextSigner[2:]))
 			second := makeReply(2, nextData)
 			var hits atomic.Int32
+			var fail atomic.Bool
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if fail.Load() {
+					w.WriteHeader(503)
+					return
+				}
 				reply := first
-				if hits.Add(1) > 1 {
+				if hits.Add(1) > 1 && tc.name == "valid" {
 					reply = second
 				}
 				if !tc.missingSignature {
@@ -252,6 +259,12 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 				}
 				return body.Measurement, body.ReportData, nil
 			}))
+			router := New("https://unused.invalid", WithTeeLines(lines))
+			router.WarmOnce(t.Context(), nil)
+			state := router.WarmState()
+			if state.Total != 1 || (state.Ready == 1) != (tc.name == "valid") || hits.Load() != 1 {
+				t.Fatalf("unexpected offline warm state %+v, hits %d", state, hits.Load())
+			}
 			p, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", nil)
 			if tc.name != "valid" {
 				if err == nil {
@@ -259,12 +272,24 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !strings.EqualFold(p.SignerAddr, signer) {
+			if err != nil || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
 				t.Fatalf("attested signer %q: %v", p.SignerAddr, err)
 			}
 			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", p.EncPubKey)
 			if err != nil || next.SignerAddr != second.signer || p.SignerAddr != first.signer || next.EncPubKey[0] != 2 || p.EncPubKey[0] != rd[0] {
 				t.Fatalf("key refresh did not preserve per-request identity: %v", err)
+			}
+			router.WarmOnce(t.Context(), nil)
+			if hits.Load() != 3 {
+				t.Fatalf("refresh did not bypass fresh cache: %d", hits.Load())
+			}
+			fail.Store(true)
+			router.WarmOnce(t.Context(), nil)
+			if router.WarmState().Ready != 0 {
+				t.Fatal("failed refresh reported ready")
+			}
+			if _, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", nil); err == nil {
+				t.Fatal("served cached identity after failed refresh")
 			}
 		})
 	}
@@ -329,5 +354,69 @@ func TestTeeExtraProfiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTeeWarmerSchedulesWithoutChain(t *testing.T) {
+	hits := make(chan struct{}, 4)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/quote" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected request or credential")
+		}
+		select {
+		case hits <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	l := testLine(t)
+	l.Endpoint = srv.URL
+	lines, err := loadTestLines(t, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[l.Address].verifier.http.Transport = srv.Client().Transport
+	r := New("https://unused.invalid", WithTeeLines(lines))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); r.RunWarmer(ctx, 20*time.Millisecond, nil) }()
+	for range 2 {
+		select {
+		case <-hits:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no periodic Quote fetch")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("warmer did not stop")
+	}
+}
+
+func TestTeeWarmerMixedSources(t *testing.T) {
+	var chainHits, status int32
+	l := testLine(t)
+	var localHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		localHits.Add(1)
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	l.Endpoint = srv.URL
+	lines, err := loadTestLines(t, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[l.Address].verifier.http.Transport = srv.Client().Transport
+	catalog := warmerServer(t, &chainHits, []string{"0xA", strings.ToUpper(l.Address)}, &status)
+	reg := &countingRegistry{signer: qvSignerStr, ack: true}
+	r := New(catalog.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithOnChainVerification(reg, true, discardLogger()), WithTeeLines(lines))
+	r.WarmOnce(t.Context(), fakeResolver{url: catalog.URL})
+	if state := r.WarmState(); state.Total != 1 || state.Ready != 1 || atomic.LoadInt32(&reg.n) != 1 || localHits.Load() != 1 {
+		t.Fatalf("mixed sweep %+v, chain lookups %d, local fetches %d", state, reg.n, localHits.Load())
 	}
 }

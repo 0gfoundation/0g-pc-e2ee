@@ -31,6 +31,14 @@ Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_V
 - `default_vendor` 默认留空。只在单厂商线路使用裸模型名时填写。多厂商线路必须省略该字段，并为密封模型配置 `模型@厂商` 别名。缺少厂商身份的候选会在请求发出前被过滤。
 - TeeTLS 采用本地信任配置，无需链上服务注册。保留其他 Broker 原有链上验证设置。强制注册表审批的 `PROVIDER_ENFORCE=true` 与链下线路不兼容，同时配置会导致启动失败。要求密封的调用传入 `X-0G-Encrypted-Transit: required`，不要为此类请求允许明文回退。
 
+## Quote 预热
+
+沿用 `ZG_GATEWAY_WARM`，默认关闭。仅使用 TeeTLS 线路时，在以上配置基础上启用预热即可，`ZG_GATEWAY_ONCHAIN` 和 `ZG_GATEWAY_ONCHAIN_ENFORCE` 均可保持默认关闭。无需链上登记、链上 RPC 或从 Router 拉取线路列表。
+
+Gateway 启动后立即在后台按线路验证 Quote，每 4 分钟刷新一次。请求复用同一线路的 5 分钟缓存。首次请求若遇到正在进行的验证，会等待该次验证。刷新失败会移除该线路的旧缓存，下次请求重新验证。验证失败不会放宽信任策略。
+
+仅使用本地线路预热时，至少一条线路预热成功后 `/readyz` 才报告就绪。混合部署时保留原有链上 Broker 的就绪条件。两组预热独立调度，链上预热跳过本地配置的线路地址。
+
 ## 验证和计费
 
 Gateway 按线路隔离 Quote 缓存。首次获取和刷新时，Gateway 先验证 DCAP、撤销信息、MRTD、RTMR1、RTMR2 和启动清单哈希，再用 Quote 的 `report_data` 中的签名地址核对 `ZG-Quote-Signature`，确认响应绑定能力后才缓存密钥。签名地址与加密公钥来自同一份 Quote。已发出的请求沿用发送时的签名地址。

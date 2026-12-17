@@ -269,7 +269,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 		servingContract: fs.String("serving-contract", envOr(env("SERVING_CONTRACT"), ""),
 			fmt.Sprintf("InferenceServing contract address for on-chain signer lookups and the recorded deployments' key. Empty means 0G mainnet's (%s) (env %s)", chain.DefaultInferenceServingAddress, env("SERVING_CONTRACT"))),
 		warmOn: fs.Bool("warm", envBool(env("WARM"), false),
-			fmt.Sprintf("run a background warmer that pre-verifies every provider's quote and refreshes it ahead of expiry, so requests hit a warm cache instead of paying the DCAP verify inline; requires -attest and -onchain (env %s)", env("WARM"))),
+			fmt.Sprintf("run a background warmer that pre-verifies every provider's quote and refreshes it ahead of expiry, so requests hit a warm cache instead of paying the DCAP verify inline; requires -attest and either -onchain or -teetls-lines-file (env %s)", env("WARM"))),
 		pccsURL: fs.String("pccs-url", envOr(env("PCCS_URL"), ""),
 			fmt.Sprintf("with -attest, fetch Intel PCS collateral (TCB Info, QE Identity, PCK CRL) from this PCCS base (e.g. https://pccs.phala.network) instead of api.trustedservices.intel.com; the root-CA CRL still comes from Intel (env %s)", env("PCCS_URL"))),
 		runtimeReleases: fs.Bool("runtime-releases", envBool(env("RUNTIME_RELEASES"), true),
@@ -293,7 +293,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 // (nil/zero otherwise): router is the resolver whose cache is warmed, and
 // resolver is the CONCRETE on-chain registry (not the caching SignerRegistry
 // wrapper), because the warmer needs its ServiceInfo method to resolve each
-// provider's endpoint from chain. Callers pass the whole struct to StartWarmer;
+// chain provider's endpoint. It is nil for TeeTLS-only warming. Callers pass the whole struct to StartWarmer;
 // only Clients is needed to serve requests.
 type Built struct {
 	// Clients is one *core.Client per served surface, keyed by the row's Path. A
@@ -488,11 +488,9 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		logger.Error("-verify-responses requires -attest (the signer must come from a verified quote)")
 		os.Exit(1)
 	}
-	// The warmer pre-verifies quotes (needs -attest) and resolves each provider's
-	// endpoint from the on-chain registry (needs -onchain, which builds it). Fail
-	// loud rather than start a warmer that would silently no-op.
-	if *f.warmOn && (!*f.attestOn || !*f.onchainOn) {
-		logger.Error("-warm requires -attest and -onchain")
+	// TeeTLS endpoints and verification policies come from the local file.
+	if *f.warmOn && (!*f.attestOn || (!*f.onchainOn && *f.teeLines == "")) {
+		logger.Error("-warm requires -attest and either -onchain or -teetls-lines-file")
 		os.Exit(1)
 	}
 	// The provider registry follows the gateway's domain when given one (providerRegistryEnv).
@@ -676,7 +674,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// The response binding is decided only from what the warmer reads at each
 	// provider's on-chain URL (route/respbind.go), so it is wired only with it.
 	routerOpts := append(append([]route.Option{}, routeOpts...), route.WithWarmServiceTypes(warmTypes...))
-	if *f.warmOn && *f.respBind {
+	if *f.warmOn && resolver != nil && *f.respBind {
 		routerOpts = append(routerOpts, route.WithResponseBinding())
 		logger.Info("response binding enabled for providers that advertise it", "label", label)
 	}
@@ -704,7 +702,9 @@ const warmStateMaxAge = 3
 // nothing to assert — no warmer configured, so no sweep data exists — and callers
 // treat a nil func as "always ready".
 //
-// The signal is the last warmer sweep: at least one provider prepared end to end
+// With only local lines, readiness requires a verified TeeTLS quote. In
+// mixed deployments, retain the chain readiness gate for blue/green cutover.
+// The signal for that gate is the last chain sweep: at least one provider prepared end to end
 // (endpoint resolved, quote verified, on-chain signer read — and in agreement, under
 // -onchain-enforce) and the sweep recent enough to believe. That covers, in one
 // predicate, every reason a freshly started side would fail every request — router
@@ -725,7 +725,7 @@ const warmStateMaxAge = 3
 // deliberately NOT what the container healthcheck asks — see the /healthz vs
 // /readyz split in cmd/gateway.
 func (b *Built) Readiness() func() error {
-	if b.warmInterval <= 0 || b.resolver == nil || b.router == nil {
+	if b.warmInterval <= 0 || b.router == nil {
 		return nil
 	}
 	router, interval := b.router, b.warmInterval
@@ -770,7 +770,7 @@ func readinessFromWarmState(s route.WarmState, interval time.Duration) error {
 // requests hit a warm cache; a per-provider failure is logged and skipped, and
 // shutdown (stop) cancels the loop without evicting still-good entries.
 func (b *Built) StartWarmer(logger *slog.Logger) (stop func()) {
-	if b.warmInterval <= 0 || b.resolver == nil || b.router == nil {
+	if b.warmInterval <= 0 || b.router == nil {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())

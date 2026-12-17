@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
@@ -126,7 +127,8 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) (
 			continue
 		}
 		key := strings.ToLower(p.Address)
-		if seen[key] {
+		// Configured TeeTLS lines have synthetic addresses, never resolve them on chain.
+		if r.lines[key] != nil || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -237,7 +239,7 @@ type WarmState struct {
 	// read from the chain. A provider counted here is one a request could actually
 	// be sealed to.
 	Ready int
-	// Total is how many providers the router's catalog listed, so a caller can tell
+	// Total counts providers in the readiness sweep, so a caller can tell
 	// "nobody is ready" from "there is nobody".
 	Total int
 }
@@ -267,20 +269,81 @@ func (r *Router) finishSweep(ready, total int) {
 	r.warmMu.Unlock()
 }
 
-// WarmOnce enumerates providers and (re)verifies each so the quote cache is hot,
-// cutting first-request latency. It is a no-op unless quote verification is
-// configured (WithQuoteVerification) and an EndpointResolver is supplied. Per
-// provider it enumerates the address from the router catalog, resolves the
-// serving endpoint from the on-chain registry, then runs the SAME verify+cache
-// path a request uses (so the cache keys align); a failure evicts any stale
-// entry. Individual failures are logged and skipped, never fatal to the sweep.
-//
-// It also records a WarmState for the sweep, so a caller can ask whether this
-// process is currently able to serve anything at all.
+// WarmOnce prepares each configured source once, using the same verification
+// and cache as request handling. Local lines never require an EndpointResolver.
 func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
-	if r.verifier == nil || endpoints == nil {
+	r.warmSources(ctx, 0, endpoints)
+}
+
+// Keep the sources on independent schedules: slow catalog or RPC calls
+// must not let a line's cached quote expire. A zero interval runs once.
+func (r *Router) warmSources(ctx context.Context, interval time.Duration, endpoints EndpointResolver) {
+	chainEnabled := r.verifier != nil && endpoints != nil
+	localEnabled := len(r.lines) > 0 && !r.providerEnforce
+	var wg sync.WaitGroup
+	if localEnabled {
+		wg.Go(func() { warmLoop(ctx, interval, func() { r.warmTeeLines(ctx, !chainEnabled) }) })
+	}
+	if chainEnabled {
+		warmLoop(ctx, interval, func() { r.warmChain(ctx, endpoints) })
+	}
+	wg.Wait()
+}
+
+func warmLoop(ctx context.Context, interval time.Duration, sweep func()) {
+	if ctx.Err() != nil {
 		return
 	}
+	if interval == 0 {
+		sweep()
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		sweep()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Only a line-only sweep publishes readiness. A verified local quote cannot
+// substitute for the signer and registry checks on a mixed deployment.
+func (r *Router) warmTeeLines(ctx context.Context, publish bool) {
+	if publish {
+		r.beginSweep(time.Now())
+	}
+	ready := 0
+	for addr, line := range r.lines {
+		if ctx.Err() != nil {
+			return
+		}
+		_, _, err := line.verifier.refreshQuote(ctx, line.Endpoint)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			metrics.WarmerProviderRefresh("verify_failed")
+			line.verifier.logger.Warn("warmer: TeeTLS quote verification failed", "line", addr, "err", err)
+			continue
+		}
+		metrics.WarmerProviderRefresh("ok")
+		ready++
+	}
+	if publish && ctx.Err() == nil {
+		metrics.WarmerSweep("ok")
+		metrics.WarmerSweepSucceeded()
+		metrics.WarmerReadyProviders(ready)
+		r.finishSweep(ready, len(r.lines))
+	}
+}
+
+// warmChain enumerates provider addresses from the router catalog and
+// resolves their endpoints and acknowledged signers from the registry.
+func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
 	r.beginSweep(time.Now())
 	addrs, err := r.listProviderAddrs(ctx)
 	if err != nil {
@@ -490,24 +553,10 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	r.finishSweep(ready, len(addrs))
 }
 
-// RunWarmer warms once immediately, then re-warms every interval until ctx is
-// cancelled. interval should sit a bit under the quote TTL (refresh-ahead) so
-// cached entries never expire between requests. It blocks; callers run it in a
-// goroutine tied to the server lifecycle. A no-op (returns immediately) when
-// verification is off, no resolver is given, or interval <= 0.
+// RunWarmer warms immediately, then refreshes ahead of the cache TTL.
+// An absent resolver disables only the on-chain sweep.
 func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoints EndpointResolver) {
-	if r.verifier == nil || endpoints == nil || interval <= 0 {
-		return
-	}
-	r.WarmOnce(ctx, endpoints)
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			r.WarmOnce(ctx, endpoints)
-		}
+	if interval > 0 {
+		r.warmSources(ctx, interval, endpoints)
 	}
 }
