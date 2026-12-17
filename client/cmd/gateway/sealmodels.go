@@ -323,7 +323,7 @@ func (s sealModels) dispatchAuto(sealed, cleartext http.Handler, auto *autoRoute
 		model, reason := modelOf(buf, r.Header.Get("Content-Type"), err, len(buf))
 		if auto != nil && reason == "" && isAutoRequest(r, model) {
 			// Counted once the request is over, whichever path ends it.
-			rec := &autoOutcome{ResponseWriter: w, status: http.StatusOK, tier: autoTierLabel(nil)}
+			rec := &autoOutcome{ResponseWriter: w, status: http.StatusOK, tier: requestedTierLabel(model)}
 			w = rec
 			defer func() {
 				metrics.AutoRouted(autoTaskLabel(rec.Header().Get(openaiproxy.HeaderAutoTask)), rec.tier, rec.model, rec.status)

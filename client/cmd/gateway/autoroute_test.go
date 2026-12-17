@@ -38,6 +38,8 @@ type fakeAutoRouter struct {
 	decisionDelay  time.Duration
 	chosen         string // auto.model on the model-choice preview
 	selectTransit  string // encrypted_transit on the model-choice preview
+	selectStatus   int    // 0 = 200
+	selectBody     string // used when selectStatus != 0
 	tier           string // auto.tier on both previews, as raw JSON ("" = absent)
 	chatHeader     http.Header
 
@@ -79,6 +81,11 @@ func (f *fakeAutoRouter) server(t *testing.T) *httptest.Server {
 			f.selects++
 			f.selectModels = append(f.selectModels, model)
 			f.selectReq = body
+			if f.selectStatus != 0 {
+				w.WriteHeader(f.selectStatus)
+				_, _ = io.WriteString(w, f.selectBody)
+				return
+			}
 			_, _ = io.WriteString(w, `{"providers":[{"address":"0xp"}],"auto":{"enabled":true,"task":"x","model":"`+f.chosen+`"`+tier+`},"encrypted_transit":"`+f.selectTransit+`"}`)
 		case "/v1/decisions":
 			f.decisions++
@@ -790,29 +797,26 @@ func autoRoutedCount(task, tier, model, result string) float64 {
 }
 
 // Every auto request is counted once with the task, the tier, the chosen model
-// and the result; one that fails before a model is chosen counts as tier and
-// model "none".
+// and the result; one that fails before a model is chosen counts as model "none".
 func TestAutoRoutedMetric(t *testing.T) {
-	counter := func(task, model, result string) float64 { return autoRoutedCount(task, "none", model, result) }
-
 	f := &fakeAutoRouter{task: "writing.translation_localization", chosen: "metric-test-model"}
 	gw := autoGateway(t, f)
-	before := counter("writing.translation_localization", "metric-test-model", "ok")
+	before := autoRoutedCount("writing.translation_localization", "none", "metric-test-model", "ok")
 	if resp, _ := postAuto(t, gw.URL, autoBody, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if d := counter("writing.translation_localization", "metric-test-model", "ok") - before; d != 1 {
-		t.Errorf("auto_routed_total{writing.translation_localization,metric-test-model,ok} delta = %v, want 1", d)
+	if d := autoRoutedCount("writing.translation_localization", "none", "metric-test-model", "ok") - before; d != 1 {
+		t.Errorf("auto_routed_total{writing.translation_localization,none,metric-test-model,ok} delta = %v, want 1", d)
 	}
 
 	refused := &fakeAutoRouter{precheckStatus: http.StatusForbidden, precheckBody: `{"error":{"code":"trust_mode_mismatch"}}`}
 	gw = autoGateway(t, refused)
-	before = counter("none", "none", "client_error")
+	before = autoRoutedCount("none", "balanced", "none", "client_error")
 	if resp, _ := postAuto(t, gw.URL, autoBody, nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if d := counter("none", "none", "client_error") - before; d != 1 {
-		t.Errorf("auto_routed_total{none,none,client_error} delta = %v, want 1", d)
+	if d := autoRoutedCount("none", "balanced", "none", "client_error") - before; d != 1 {
+		t.Errorf("auto_routed_total{none,balanced,none,client_error} delta = %v, want 1", d)
 	}
 }
 
