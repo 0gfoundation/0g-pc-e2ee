@@ -917,13 +917,16 @@ it). Search there by `request_id` or `router_request_id`.
   sent by one background goroutine; a full queue drops lines instead of blocking.
   A receiver error is retried (network, 5xx, 408, 429, backing off up to a minute);
   any other refusal (400, 413) drops the batch; 401 drops it and logs, at most once
-  a minute, that the token is wrong. A line over 8 KiB is dropped (the receiver would). On
-  shutdown it gets 5 s to send what is queued.
+  a minute, that the token is wrong. A line over 8 KiB is dropped (the receiver
+  would). On shutdown it gets up to 5 s, after the server's own drain, to send what
+  is queued; a container killed before that loses what is still queued (normally
+  the last 2 s).
 - **Watch it** in the metrics: `zg_gateway_log_push_batches_total{outcome}` (`ok`,
   `retry`, `rejected`, `unauthorized`) and
   `zg_gateway_log_push_dropped_entries_total{reason}` (`queue_full`, `too_large`,
   `rejected`, `unauthorized`, `shutdown`, and `receiver` for lines the receiver
-  dropped). The pusher's own complaints go to stdout only, never into the push.
+  dropped). The pusher's own complaints go to stdout only, never into the push,
+  and name neither the token nor the receiver's address.
 - **Setup.** The `ZG_LOG_PUSH_URL` (`https://…/v1/logs`) and `ZG_LOG_PUSH_TOKEN`
   secrets of the deploy target's Environment (locally, `CVM_ENV_ZG_LOG_PUSH_*` in
   `secrets.env`), the token being the one the receiver holds for that environment.
