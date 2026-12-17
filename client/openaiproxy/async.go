@@ -76,6 +76,7 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 			writeGatewayError(w, http.StatusBadRequest, "request body is not a JSON object")
 			return
 		}
+		noteModel(r.Context(), req["model"])
 		if wantsURLFormat(req) && o.cleartext != nil {
 			o.serveUnsealable(w, r, c, req, body, "response_format", "url",
 				`use "response_format": "b64_json" to receive the images inside the encrypted channel`)
@@ -100,11 +101,13 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 		ctx = core.WithForwardedHeaders(ctx, routingHeaders(r.Header))
 		meta := &core.ResponseMeta{}
 		ctx = core.WithResponseMeta(ctx, meta)
+		noteMeta(ctx, meta)
 		fallback := o.transitFallback(w, r, body)
 		if fallback != nil {
 			ctx = core.WithPlaintextPermitted(ctx)
 		}
 		resp, status, err := c.SubmitAsync(ctx, req)
+		noteSealedOutcome(ctx, meta, status, err)
 		if fallback != nil && fallback(err) {
 			return // not a completion; see Register
 		}

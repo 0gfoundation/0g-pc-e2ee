@@ -117,6 +117,7 @@ func (w *candidateWalk) refresh(ctx context.Context, kr KeyRefresher, i int, sta
 // and another candidate may take it.
 func (c *Client) attemptRekeying(ctx context.Context, walk *candidateWalk, fail *walkErr, cands Candidates, i int, provider Provider, attempt func(Provider) (bool, error)) (retry bool, err error) {
 	for rekeyed := false; ; rekeyed = true {
+		recordAttempt(ctx, provider)
 		start := time.Now()
 		retry, err = attempt(provider)
 		if err == nil {
