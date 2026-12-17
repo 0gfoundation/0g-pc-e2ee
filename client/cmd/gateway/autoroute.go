@@ -787,7 +787,9 @@ func routerErrorCode(body []byte) string {
 // request carries ctx, so it keeps what the caller's request context holds
 // (its client address) and is cut off at the classifier's budget.
 func (a *autoRouter) decideOnce(ctx context.Context, cred string, h http.Header, body []byte) (int, []byte, http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.Decisions.Path, bytes.NewReader(body))
+	// Its own router call is not the auto request's: keep what the handlers note
+	// about it off the request's access-log line.
+	req, err := http.NewRequestWithContext(openaiproxy.WithoutRequestLog(ctx), http.MethodPost, endpoint.Decisions.Path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, nil, err
 	}
