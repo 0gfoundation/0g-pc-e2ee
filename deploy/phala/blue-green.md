@@ -670,6 +670,7 @@ app_id and the release. A side that fails is left running for inspection.
    | `CLOUDFLARE_API_TOKEN` | the CVM's token, scoped to the delegation zone ([README](./README.md#serving-domain)) |
    | `ZG_PROM_REMOTE_WRITE_URL`, `ZG_PROM_REMOTE_WRITE_USERNAME`, `ZG_PROM_REMOTE_WRITE_PASSWORD` | the metrics endpoint and its credentials ([README](./README.md#metrics-prometheus)) |
    | `ZG_GATEWAY_ALLOWED_ORIGINS` | the gateway's CORS allowlist (some of its sites are not public); required by both env files. The same for both deployments, so a **repository secret**. Never a variable: Actions prints each step's environment at the top of its log, masking only secrets, and these logs are public |
+   | `ZG_LOG_PUSH_URL`, `ZG_LOG_PUSH_TOKEN` | optional: the gateway's log receiver and its token ([README](./README.md#client-address-proxy-protocol), "Retention"); both or neither. The workflow always passes both keys, empty while unset, so setting them changes values, not the key list |
    | `CVM_SECRET_ENV` | optional: `KEY=VALUE` lines for the CVM that stay out of the repository, for a value that must not be public. None today. Unset adds nothing |
    | `SMOKE_API_KEY` | optional: an `sk-` key for `scripts/smoke-gateway.sh`. It crosses a connection with `--insecure` (the side's `-443s` host serves the domain's cert), so give it a small credit limit |
 

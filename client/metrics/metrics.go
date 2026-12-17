@@ -437,6 +437,20 @@ var (
 			"family), loopback (exempt, e.g. the -health probe), refused (header missing or malformed).",
 	}, []string{"result"})
 
+	// Log push (client/logpush) — the copy of the log sent to the operator's
+	// receiver. A rise in unauthorized means the token is wrong or rotated away and
+	// records are not being kept; any dropped entries are records lost for good.
+	logPushBatches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "log_push_batches_total",
+		Help: "Log batches posted to the receiver, by outcome: ok, retry (a failed post that " +
+			"will be retried), rejected (400/413, dropped), unauthorized (401, dropped).",
+	}, []string{"outcome"})
+	logPushDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "log_push_dropped_entries_total",
+		Help: "Log records not delivered to the receiver, by reason: queue_full, too_large " +
+			"(over 8 KiB), rejected, unauthorized, shutdown, receiver (dropped by the receiver).",
+	}, []string{"reason"})
+
 	// Warmer (route/warmer.go) — the background sweep keeping the quote cache hot.
 	warmerSweeps = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_sweeps_total",
@@ -494,6 +508,7 @@ func init() {
 		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
+		logPushBatches, logPushDropped,
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
 		warmerReadyProviders, warmerLastSuccess,
 		collateralCache, collateralFetch, collateralFetchDuration,
@@ -706,6 +721,12 @@ func OnChainGrounding(outcome string) { onchainGrounding.WithLabelValues(outcome
 // ProxyHeader counts one connection to the listen port by its PROXY protocol
 // outcome: proxied, local, loopback or refused. Never pass an address.
 func ProxyHeader(result string) { proxyHeaders.WithLabelValues(result).Inc() }
+
+// LogPushBatch records one post of a log batch by outcome (client/logpush).
+func LogPushBatch(outcome string) { logPushBatches.WithLabelValues(outcome).Inc() }
+
+// LogPushDropped records n log records that will never reach the receiver.
+func LogPushDropped(reason string, n int) { logPushDropped.WithLabelValues(reason).Add(float64(n)) }
 
 // OnChainRevalidation records a live re-read forced because a negative verdict
 // would otherwise have rested on stale or cached evidence. result is what the
