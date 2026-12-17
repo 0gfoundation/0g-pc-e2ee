@@ -260,6 +260,15 @@ func logFrom(ctx context.Context) *requestLog {
 	return l
 }
 
+// WithoutRequestLog returns ctx with this request's log record hidden, for a
+// sub-request served in process through these handlers on the request's behalf
+// (the gateway's auto-routing classification): what that call records about its
+// own router reply must not land on the outer request's line. Every note* helper
+// is a no-op under it.
+func WithoutRequestLog(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestLogKey{}, (*requestLog)(nil))
+}
+
 // logFromWriter finds the record through the writer chain, for a helper that has
 // no request: it unwraps until it reaches LogRequests' statusRecorder. Every
 // writer wrapper in this module implements Unwrap (it is also what

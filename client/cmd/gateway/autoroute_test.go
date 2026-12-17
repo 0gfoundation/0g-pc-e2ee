@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -76,6 +78,7 @@ func (f *fakeAutoRouter) server(t *testing.T) *httptest.Server {
 				f.mu.Lock()
 			}
 			f.decisionHeaders = r.Header.Clone()
+			w.Header().Set("X-Request-ID", "rtr-decision")
 			_ = json.Unmarshal(b, &f.decisionReq)
 			if f.decisionStatus != 0 {
 				w.WriteHeader(f.decisionStatus)
@@ -181,6 +184,44 @@ func TestAutoClassifiesOnceAndRewritesModel(t *testing.T) {
 	}
 	if resp.Header.Get(openaiproxy.HeaderAutoClassifierE2EE) != "none" {
 		t.Errorf("a cached task still means the opening went out in the clear")
+	}
+}
+
+// The classification runs in process, through the gateway's own handlers. What
+// it records about ITS router call must not land on the auto request's access-log
+// line: here the model choice then fails, so nothing of the request's own would
+// overwrite it, and the line would carry the classifier's router reply.
+func TestAutoClassificationStaysOffTheAccessLogLine(t *testing.T) {
+	f := &fakeAutoRouter{task: "software.debugging", chosen: ""}
+	var buf bytes.Buffer
+	gw := httptest.NewServer(newHandler(allSealedClients(), mustURL(t, f.server(t).URL), testOrigins(), "", "",
+		noInFlightCap, nil, nil, nil, slog.New(slog.NewJSONHandler(&buf, nil)),
+		withEntryPolicy(entryPolicy{sealModels: mustSealModels(t, sealedModel)})))
+	resp, _ := postAuto(t, gw.URL, autoBody, nil)
+	gw.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 (no model chosen)", resp.StatusCode)
+	}
+	if _, d, _ := f.counts(); d != 1 {
+		t.Fatalf("decisions = %d, want 1", d)
+	}
+	var line map[string]any
+	for _, l := range splitLogLines(buf.String()) {
+		var rec map[string]any
+		if json.Unmarshal([]byte(l), &rec) == nil && rec["msg"] == "request" {
+			line = rec
+		}
+	}
+	if line == nil {
+		t.Fatalf("no access-log line:\n%s", buf.String())
+	}
+	for _, k := range []string{"router_request_id", "upstream_status", "provider", "attempts"} {
+		if v, ok := line[k]; ok {
+			t.Errorf("the classifier's %s reached the request's line: %v", k, v)
+		}
+	}
+	if line["error_source"] != "gateway" {
+		t.Errorf("error_source = %v, want gateway", line["error_source"])
 	}
 }
 
