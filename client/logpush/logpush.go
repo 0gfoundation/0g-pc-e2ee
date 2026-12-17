@@ -35,6 +35,8 @@ package logpush
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +46,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
 	"time"
 
@@ -174,11 +177,13 @@ func New(cfg Config) (*Pusher, error) {
 	return p, nil
 }
 
-// checkURL accepts an https URL with a host, or http to a loopback address.
+// checkURL accepts an https URL with a host, or http to a loopback address. Its
+// errors do not quote the URL: a deployment keeps it secret (it is a GitHub secret
+// there), and this error is logged where everyone with console access reads it.
 func checkURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("logpush: URL %q is not an absolute URL", raw)
+		return errors.New("logpush: the receiver URL is not an absolute URL")
 	}
 	switch u.Scheme {
 	case "https":
@@ -187,9 +192,9 @@ func checkURL(raw string) error {
 		if ip := net.ParseIP(u.Hostname()); (ip != nil && ip.IsLoopback()) || u.Hostname() == "localhost" {
 			return nil
 		}
-		return fmt.Errorf("logpush: URL %q: http is allowed only to a loopback address; the token would cross the network in the clear", raw)
+		return errors.New("logpush: the receiver URL is http to a remote host; it must be https, or the token would cross the network in the clear")
 	default:
-		return fmt.Errorf("logpush: URL %q: scheme must be https", raw)
+		return errors.New("logpush: the receiver URL's scheme must be https")
 	}
 }
 
@@ -343,7 +348,7 @@ func (p *Pusher) send(batch [][]byte) {
 		}
 		metrics.LogPushBatch(OutcomeRetry)
 		if err != nil {
-			p.report("retry", slog.LevelWarn, "log push failed; retrying", "err", err.Error(), "retry_in", backoff.String())
+			p.report("retry", slog.LevelWarn, "log push failed; retrying", "err", describe(err), "retry_in", backoff.String())
 		} else {
 			p.report("retry", slog.LevelWarn, "log push failed; retrying", "status", status, "retry_in", backoff.String())
 		}
@@ -401,12 +406,6 @@ func (p *Pusher) post(body []byte) (status, dropped int, err error) {
 	req.Header.Set("User-Agent", "0g-pc-gateway-logpush")
 	resp, err := p.cfg.Client.Do(req)
 	if err != nil {
-		// The URL may carry nothing secret, but the error is the transport's: keep
-		// only its kind, never the request it quotes.
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
-			err = uerr.Err
-		}
 		return 0, 0, err
 	}
 	defer resp.Body.Close()
@@ -418,6 +417,50 @@ func (p *Pusher) post(body []byte) (status, dropped int, err error) {
 		_ = json.Unmarshal(raw, &ack)
 	}
 	return resp.StatusCode, max(ack.Dropped, 0), nil
+}
+
+// describe names what went wrong with a post without naming where it went: the
+// transport's own messages quote the URL, the host it looked up, or the address
+// it dialled, and the receiver's address is a deployment secret (see checkURL).
+func describe(err error) string {
+	var (
+		dns      *net.DNSError
+		hostname x509.HostnameError
+		verify   *tls.CertificateVerificationError
+		op       *net.OpError
+		nerr     net.Error
+	)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.As(err, &dns):
+		if dns.IsNotFound {
+			return "dns: no such host"
+		}
+		if dns.IsTimeout {
+			return "dns: timeout"
+		}
+		return "dns: lookup failed"
+	case errors.As(err, &hostname):
+		return "tls: the certificate names another host"
+	case errors.As(err, &verify):
+		return "tls: certificate not trusted"
+	case errors.As(err, &nerr) && nerr.Timeout():
+		return "timeout"
+	case errors.As(err, &op):
+		// Op is "dial", "read", "write", …; Addr/Source, which Error() prints, are
+		// left out. The cause is a syscall error such as "connect: connection
+		// refused", which names no address.
+		var sys *os.SyscallError
+		if errors.As(op.Err, &sys) {
+			return op.Op + ": " + sys.Error()
+		}
+		return op.Op + " failed"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection closed by the receiver"
+	default:
+		return fmt.Sprintf("transport error (%T)", errors.Unwrap(err))
+	}
 }
 
 // diagEvery bounds how often one kind of problem is written to Diag: a receiver

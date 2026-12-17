@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
 	"sync/atomic"
 	"time"
 
@@ -58,11 +57,8 @@ func startLogPush(rawURL, token string, info dstack.Info, identity *atomic.Point
 	if err != nil {
 		return nil, err
 	}
-	host := ""
-	if u, err := url.Parse(rawURL); err == nil {
-		host = u.Host
-	}
-	diag.Info("log push enabled", "receiver_host", host)
+	// Not even the host: the URL is a deployment secret, and this log is not.
+	diag.Info("log push enabled")
 	return p, nil
 }
 

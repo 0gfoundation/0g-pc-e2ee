@@ -105,3 +105,31 @@ func TestIdentityReleaseSurvivesFailedLookup(t *testing.T) {
 		t.Errorf("after a failed later lookup: Release() = %q, want release-a", r)
 	}
 }
+
+// The receiver's URL is a deployment secret: neither a refusal to start nor the
+// startup line may name it.
+func TestStartLogPushNamesNoReceiver(t *testing.T) {
+	const host = "gwlog-secret.example"
+	var ref atomic.Pointer[identityCache]
+	var out strings.Builder
+	logger := slog.New(slog.NewTextHandler(&out, nil))
+
+	if p, err := startLogPush("http://"+host+"/v1/logs", "tok", dstack.Info{}, &ref, logger); err == nil {
+		stopLogPush(p)
+		t.Fatal("plain http to a remote host was accepted")
+	} else if strings.Contains(err.Error(), host) {
+		t.Errorf("refusal names the receiver: %v", err)
+	}
+
+	p, err := startLogPush("https://"+host+"/v1/logs", "tok", dstack.Info{}, &ref, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopLogPush(p)
+	if !strings.Contains(out.String(), "log push enabled") {
+		t.Errorf("no startup line:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), host) {
+		t.Errorf("startup line names the receiver:\n%s", out.String())
+	}
+}

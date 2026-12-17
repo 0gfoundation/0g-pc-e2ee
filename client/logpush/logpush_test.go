@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -332,5 +333,73 @@ func TestToEntry(t *testing.T) {
 		if got, ok := toEntry([]byte(bad)); ok {
 			t.Errorf("toEntry(%q) = %s, want refusal", bad, got)
 		}
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe to write from the pusher's goroutine while the
+// test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// The receiver's URL is kept as a secret in deployment (its logs are readable
+// by everyone with console access, and could become public again), so neither
+// New's errors nor the pusher's diagnostics may name it.
+func TestReceiverURLIsNeverLogged(t *testing.T) {
+	const host = "gwlog-secret.example"
+	for _, u := range []string{"http://" + host + "/v1/logs", "ftp://" + host + "/v1/logs", "https://" + host + ":bad/v1/logs"} {
+		p, err := New(Config{URL: u, Token: "t"})
+		if err == nil {
+			closeNow(p)
+			t.Fatalf("New(%q) accepted", u)
+		}
+		if strings.Contains(err.Error(), host) {
+			t.Errorf("New(%q) error names the receiver: %v", u, err)
+		}
+	}
+
+	// A receiver that refuses connections: the transport's error quotes the
+	// address it dialled.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	var diag syncBuffer
+	p, err := New(Config{
+		URL: "http://" + addr + "/v1/logs", Token: "t",
+		Diag:          slog.New(slog.NewTextHandler(&diag, nil)),
+		FlushInterval: time.Millisecond, // send at once
+		BackoffMin:    time.Millisecond, BackoffMax: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.New(p.Handler(slog.NewTextHandler(io.Discard, nil))).Info("x")
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(diag.String(), "retrying") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	closeNow(p)
+	out := diag.String()
+	if !strings.Contains(out, "retrying") {
+		t.Fatalf("no retry reported; diag:\n%s", out)
+	}
+	if strings.Contains(out, addr) || strings.Contains(out, "127.0.0.1") {
+		t.Errorf("diag names the receiver:\n%s", out)
 	}
 }
