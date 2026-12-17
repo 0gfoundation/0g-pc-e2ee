@@ -169,8 +169,8 @@ var (
 	}, []string{"model", "decision", "reason"})
 	// Auto routing (cmd/gateway/autoroute.go): one per chat request naming
 	// "0g/auto" or a tier of it ("0g/auto-…"), by the task it was classified
-	// as, the tier the router applied, the model the router chose for it, and
-	// how the request ended. This is the selected-model distribution: sum by
+	// as, its tier, the model the router chose for it, and how the request
+	// ended. This is the selected-model distribution: sum by
 	// (model), or by (task, model) to see the ranking at work.
 	//
 	// task is the classifier's tag (a fixed set of 34), "general" when the
@@ -185,19 +185,21 @@ var (
 	// "other" after that — and a misbehaving router cannot mint a series per
 	// request.
 	//
-	// tier is what the router answered, not the name the caller wrote: eco,
-	// balanced or performance; "none" when its model-choice preview named none
-	// (a router without tiers, or a preview that refused or was never reached);
-	// "other" for any other value. A choice the gateway refused keeps its tier,
-	// with model "none".
+	// tier is what the router answered: eco, balanced or performance; "none"
+	// when it chose a model and named no tier (a router without tiers); "other"
+	// for any other value. A request that failed before the model-choice preview
+	// named a tier counts under the one its model name asks for, so that a tier
+	// with no model to offer shows as failing: "0g/auto" is balanced, a name the
+	// gateway does not know is "other".
 	//
 	// result is the status class of the response this gateway wrote: ok (< 400),
 	// client_error (4xx), server_error (5xx). A stream that fails after its 200
 	// counts as ok; completions_total has that split, by source and stage.
 	autoRouted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "auto_routed_total",
-		Help: "Chat requests naming model \"0g/auto\" or a tier of it, by classified task, the tier the router " +
-			"applied (eco|balanced|performance, \"none\" if it named none, \"other\" if unknown), the model routing chose " +
+		Help: "Chat requests naming model \"0g/auto\" or a tier of it, by classified task, tier " +
+			"(eco|balanced|performance: what the router applied, or what was asked for if it failed first; \"none\" if " +
+			"the router named none, \"other\" if unknown), the model routing chose " +
 			"(\"none\" if none was chosen, \"other\" past the label cap) and result " +
 			"(ok|client_error|server_error, from the response status).",
 	}, []string{"task", "tier", "model", "result"})
