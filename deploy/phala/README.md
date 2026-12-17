@@ -885,15 +885,53 @@ flag is also what gives the console a log route at all.
 
 Each request is one access-log line: request id (`X-Request-Id`), method, path,
 status, latency, bytes, whether a provider was pinned, whether it streamed
-(`openaiproxy.LogRequests`). The line does not say why a request failed. For
-counts, and the reasons the metrics label, use what `prometheus-agent` remote-writes.
+(`openaiproxy.LogRequests`). Where the gateway knows them it adds the model, the
+transit verdict (`transit`, `transit_reason`, `transit_requested`), the last
+provider sealed to and the number of `attempts`, the router's `upstream_status` and
+`router_request_id`, and the error `code` and `error_source` the client was
+answered with; that is what tells why a request failed, and `router_request_id`
+finds the same request in the router's logs. For counts, and the reasons the
+metrics label, use what `prometheus-agent` remote-writes.
 
-**Retention: none to rely on.** They are plain docker logs inside the CVM. A release
-recreates the containers and drops their logs. So does a blue/green switch, which
-moves traffic to a new CVM, and so does a CVM that is lost or moved. Keeping them
-means shipping them out. An outside poller is not an option: the only remaining
-route is the console's, and the only API key the deploy has
-(`PHALA_CLOUD_API_KEY`) has full rights over the team's CVMs.
+**Retention.** In the CVM: plain docker logs, capped per container
+(`logging:` in the compose; the gateway keeps 5 × 100 MB), so the console shows only
+the newest of them. A release recreates the containers and drops their logs. So
+does a blue/green switch, which moves traffic to a new CVM, and so does a CVM that
+is lost or moved. An outside poller is not an option: the only remaining route is
+the console's, and the only API key the deploy has (`PHALA_CLOUD_API_KEY`) has full
+rights over the team's CVMs.
+
+So the gateway ships its own. With `ZG_LOG_PUSH_URL` and `ZG_LOG_PUSH_TOKEN` set it
+copies every line it logs, batched (up to 1 MiB or 2 s), to the log receiver in
+0g-router (`ops/gwlog`), which keeps them in Cloud Logging for 90 days. Each batch
+names its source: `app_id` (which side), `app_name`, `instance_id` (which CVM) and
+`release` (the release this compose matched, once the identity lookup has found
+it). Search there by `request_id` or `router_request_id`.
+
+- **Same lines as stdout.** The copy is taken at the logger, after every rule above
+  has applied, so it carries nothing the console does not. A new log field goes
+  out to the receiver too: the rule against client addresses and content covers it.
+  What the Go runtime writes to stderr by itself (a crash trace) does not pass the
+  logger and stays in the CVM.
+- **Never in the request path.** Lines wait in a bounded queue (32 MiB) and are
+  sent by one background goroutine; a full queue drops lines instead of blocking.
+  A receiver error is retried (network, 5xx, 408, 429, backing off up to a minute);
+  any other refusal (400, 413) drops the batch; 401 drops it and logs, at most once
+  a minute, that the token is wrong. A line over 8 KiB is dropped (the receiver would). On
+  shutdown it gets 5 s to send what is queued.
+- **Watch it** in the metrics: `zg_gateway_log_push_batches_total{outcome}` (`ok`,
+  `retry`, `rejected`, `unauthorized`) and
+  `zg_gateway_log_push_dropped_entries_total{reason}` (`queue_full`, `too_large`,
+  `rejected`, `unauthorized`, `shutdown`, and `receiver` for lines the receiver
+  dropped). The pusher's own complaints go to stdout only, never into the push.
+- **Setup.** The `ZG_LOG_PUSH_URL` (`https://…/v1/logs`) and `ZG_LOG_PUSH_TOKEN`
+  secrets of the deploy target's Environment (locally, `CVM_ENV_ZG_LOG_PUSH_*` in
+  `secrets.env`), the token being the one the receiver holds for that environment.
+  Both or neither: the gateway refuses to start with only one, and the deploy then
+  fails its readiness check rather than going live without logs. The workflow
+  passes both keys even while the secrets are unset, so turning the push on or
+  off changes values only and the key list stays the one the GATEWAY record was
+  made for.
 
 **Telling the router (`X-0G-Client-IP`).** By default the router sees every request
 through the gateway as coming from this CVM's egress address, so its per-IP limits put
