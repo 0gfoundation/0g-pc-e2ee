@@ -179,6 +179,13 @@ func resolveErr(err error) error {
 	return &Error{Stage: StageUpstream, Err: fmt.Errorf("resolve provider: %w", err)}
 }
 
+// AsyncRoutePolicy is sent only inside a sealed async submission. The
+// stateless poller has no candidate to compare a later TLS proof against.
+type AsyncRoutePolicy struct {
+	Vendor string   `json:"vendor"`
+	Pins   []string `json:"pins"`
+}
+
 // Provider identifies the enclave the client seals to. In production EncPubKey
 // and SignerAddr are extracted from a verified attestation quote; here they are
 // supplied directly — attestation is a later step.
@@ -197,6 +204,7 @@ func resolveErr(err error) error {
 // RouterProviderIdentity completes that routing pin; see its own comment for why
 // an address alone no longer names one provider row.
 type Provider struct {
+	AsyncRoute *AsyncRoutePolicy
 	URL        string           // OpenAI-shaped endpoint (router or broker) the sealed request POSTs to
 	EncPubKey  crypto.PublicKey // provider HPKE recipient key
 	SignerAddr string           // on-chain TEE signer; sealed into _e2ee.signer_addr, verifies responses
@@ -1029,6 +1037,27 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 	req = withModel(req, provider.Model)
 	req = withStreamUsage(c.ep.Profile, req)
 	fields := c.sealedFieldsFor(req)
+	if c.ep.Profile == wire.ProfileAsyncImage && provider.AsyncRoute != nil {
+		const field = "_teetls_route"
+		policy := provider.AsyncRoute
+		if policy.Vendor == "" || len(policy.Pins) == 0 {
+			return nil, fmt.Errorf("missing async route policy")
+		}
+		if _, exists := req[field]; exists {
+			return nil, fmt.Errorf("reserved async route field")
+		}
+		raw, err := json.Marshal(policy)
+		if err != nil {
+			return nil, err
+		}
+		copyReq := make(wire.Request, len(req)+1)
+		for k, v := range req {
+			copyReq[k] = v
+		}
+		copyReq[field] = raw
+		req = copyReq
+		fields = append(fields, field)
+	}
 	if c.bindsResponse(provider) {
 		var err error
 		if req, err = wire.AttachResponseBind(c.ep.Profile, req, ephPriv); err != nil {

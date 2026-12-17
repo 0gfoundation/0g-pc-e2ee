@@ -19,6 +19,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
+	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
@@ -149,8 +150,10 @@ func (l *teeLine) materialize(ctx context.Context, p previewProvider, up string,
 	}
 	// Keep the signer and encryption key from the same verified snapshot.
 	// Refreshing the cache must not change the signer for an in-flight request.
+	vendor := l.vendor(p.ProviderIdentity)
 	return core.Provider{
-		URL: up, Endpoint: l.Endpoint, Address: p.Address,
+		AsyncRoute: &core.AsyncRoutePolicy{Vendor: vendor, Pins: l.Vendors[vendor]},
+		URL:        up, Endpoint: l.Endpoint, Address: p.Address,
 		RouterProviderIdentity: p.ProviderIdentity, Model: p.CanonicalID,
 		EncPubKey: q.encPub, SignerAddr: q.signer, BindResponse: true,
 	}, nil
@@ -208,4 +211,12 @@ func (l *teeLine) decodeProof(body []byte, p core.Provider) (proof.ChatSignature
 		return proof.ChatSignature{}, errors.New("TeeTLS routing proof mismatch")
 	}
 	return s.ChatSignature, nil
+}
+
+func teeLineEndpoint(ep endpoint.Endpoint) bool {
+	switch ep.Path {
+	case endpoint.Chat.Path, endpoint.Anthropic.Path, endpoint.Image.Path, endpoint.AsyncImage.Path, endpoint.Speech.Path, endpoint.Embedding.Path, endpoint.Decisions.Path:
+		return true
+	}
+	return false
 }

@@ -2,7 +2,7 @@
 
 ## 配置
 
-Router server 和 worker 共用同一份 Supply Line 配置。在目标线路中添加 `"tee_enabled": true`，并用 TeeTLS Shell 的根地址作为 `base_url`。此路径支持聊天和同步图片生成。异步图片和图片编辑不参与线路密封候选。等待 worker 同步完成，在路由预览中确认候选包含 `tee_enabled`、线路地址、端点和预期的厂商标识。该字段仅表示路由能力。
+Router server 和 worker 共用同一份 Supply Line 配置。在目标线路中添加 `"tee_enabled": true`，并用 TeeTLS Shell 的根地址作为 `base_url`。此路径支持 Chat、Messages、同步和异步图片生成、语音转写、Embedding 和 Decisions。图片编辑、视频和 TTS 不参与密封候选。Embedding 和 Decisions 还需要 Router 开启对应接口并配置可用渠道。等待 worker 同步完成，在路由预览中确认候选包含 `tee_enabled`、线路地址、端点和预期的厂商标识。该字段仅表示路由能力。
 
 Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_VERIFY_RESPONSES=true`。将 `ZG_GATEWAY_TEETLS_LINES_FILE` 指向只读 JSON 文件。未配置时 Gateway 的密封候选仍排除 Supply Line。示例中的占位符必须替换为独立核准的值。
 
@@ -35,7 +35,9 @@ Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_V
 
 Gateway 按线路隔离 Quote 缓存。首次获取和刷新时，Gateway 先验证 DCAP、撤销信息、MRTD、RTMR1、RTMR2 和启动清单哈希，再用 Quote 的 `report_data` 中的签名地址核对 `ZG-Quote-Signature`，确认响应绑定能力后才缓存密钥。签名地址与加密公钥来自同一份 Quote。已发出的请求沿用发送时的签名地址。
 
-Gateway 将密封请求经 Router 转发，直接向已配置的 Shell 请求 `GET /v1/signature/{key}`。每次对照请求与响应的密文摘要验证主签名，并验证绑定相同摘要、厂商及叶证书指纹的路由签名。
+同步和流式调用中，Gateway 将密封请求经 Router 转发，直接向已配置的 Shell 请求 `GET /v1/signature/{key}`。每次对照请求与响应的密文摘要验证主签名，并验证绑定相同摘要、厂商及叶证书指纹的路由签名。
+
+异步图片生成还要求预览返回 `tee_async_images=true`。Gateway 将本次选择的厂商和允许的指纹放进密封字段 `_teetls_route`，Shell 解密后移除该字段，在转发前检查厂商，在生成结果封装前检查 Egress 证据。轮询沿用协议 §7.5 的无状态解密，校验请求绑定、任务 ID、完成状态和图片数。Gateway 不会在轮询时再次取回双签名。用户侧的完整任务 ID 包含解密凭据，不要记录或公开。
 
 证书指纹标识 TLS 对端。单次调用与该对端的关联依赖受信任的 Shell 和 Egress 实现。Dev CVM 手动启动容器时，启动清单不能证明后加的二进制版本。正式环境应核准包含实际工作负载的部署及其度量。
 

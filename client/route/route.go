@@ -1138,7 +1138,18 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 		return nil, err
 	}
 	lines := r.lines
-	if r.providerEnforce || (ep.ServiceType != DefaultServiceType && ep.Path != endpoint.Image.Path) {
+	// Async image submission uses the same attested key as synchronous
+	// generation, but requires a line with a durable job store.
+	if ep.Path == endpoint.AsyncImage.Path {
+		ready := providers[:0]
+		for _, p := range providers {
+			if !p.TEEEnabled || p.TEEAsyncImages {
+				ready = append(ready, p)
+			}
+		}
+		providers = ready
+	}
+	if r.providerEnforce || !teeLineEndpoint(ep) {
 		lines = nil
 	}
 	providers = lines.candidates(providers)
@@ -2110,8 +2121,9 @@ func (r previewResult) callOutcome() string {
 
 // previewProvider is one candidate in the route-preview reply.
 type previewProvider struct {
-	TEEEnabled bool   `json:"tee_enabled"`
-	Address    string `json:"address"`
+	TEEAsyncImages bool   `json:"tee_async_images"`
+	TEEEnabled     bool   `json:"tee_enabled"`
+	Address        string `json:"address"`
 	// ProviderIdentity names the upstream this provider forwards to — the other
 	// half of the routing pin, so two candidates in THIS list can share an address
 	// and differ only here. Treat it as opaque and pin back whatever it carries;

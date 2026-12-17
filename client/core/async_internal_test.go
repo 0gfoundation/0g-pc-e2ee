@@ -120,3 +120,38 @@ func TestSubmitAsyncRefusesASyncSurface(t *testing.T) {
 		t.Fatal("a sync surface must not submit")
 	}
 }
+
+func TestAsyncTeeRouteSealed(t *testing.T) {
+	priv, pub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eph, epub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Provider{EncPubKey: pub, SignerAddr: "0x000000000000000000000000000000000000dEaD", AsyncRoute: &AsyncRoutePolicy{Vendor: "vendor", Pins: []string{strings.Repeat("a", 64)}}}
+	c := NewWithResolver(fixedResolver{listCandidates{p}}, WithEndpoint(endpoint.AsyncImage))
+	req, err := wire.AttachAsyncBind(asyncSubmitReq(), eph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := c.seal(p, req, eph, epub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealed["_teetls_route"] != nil || req["_teetls_route"] != nil {
+		t.Fatal("policy visible outside envelope")
+	}
+	clear, err := wire.OpenRequestFor(wire.ProfileAsyncImage, priv, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(clear["_teetls_route"]), p.AsyncRoute.Pins[0]) {
+		t.Fatal("missing sealed pin")
+	}
+	req["_teetls_route"] = json.RawMessage(`{}`)
+	if _, err := c.seal(p, req, eph, epub); err == nil {
+		t.Fatal("accepted caller-supplied policy")
+	}
+}

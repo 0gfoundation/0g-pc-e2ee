@@ -301,3 +301,33 @@ func TestTeeLineImageCandidates(t *testing.T) {
 		}
 	}
 }
+
+func TestTeeExtraProfiles(t *testing.T) {
+	line := testLine(t)
+	line.DefaultVendor = "alpha"
+	lines, err := loadTestLines(t, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ep := range []endpoint.Endpoint{endpoint.AsyncImage, endpoint.Speech, endpoint.Embedding, endpoint.Decisions} {
+		t.Run(ep.ServiceType, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: ep.ServiceType, Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "m", TEEEnabled: true, TEEAsyncImages: ep.Async}}})
+			}))
+			defer srv.Close()
+			for _, allowed := range []bool{false, true} {
+				var active TeeLines
+				if allowed {
+					active = lines
+				}
+				resolved, err := New(srv.URL, WithTeeLines(active)).Resolve(t.Context(), ep, wire.Request{"model": json.RawMessage(`"m"`)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (len(resolved.(*routeCandidates).providers) == 1) != allowed {
+					t.Fatal("wrong TeeTLS admission")
+				}
+			}
+		})
+	}
+}

@@ -395,4 +395,4 @@ External:
 | `Private Computer` | L7 aggregating router (product: Private Computer) |
 ### TeeTLS supply lines
 
-For the Gateway's opt-in sealed chat and synchronous image generation paths, see [TeeTLS line policy](route/TEETLS.md).
+For the Gateway's opt-in encrypted inference paths, see [TeeTLS line policy](route/TEETLS.md).
