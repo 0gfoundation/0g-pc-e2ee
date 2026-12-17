@@ -33,7 +33,6 @@ type teeLine struct {
 	Address       string              `json:"address"`
 	Endpoint      string              `json:"endpoint"`
 	ProofEnv      string              `json:"proof_env"`
-	DevHTTP       bool                `json:"dev_http"`
 	MRTD          string              `json:"mrtd"`
 	RTMR1         string              `json:"rtmr1"`
 	RTMR2         string              `json:"rtmr2"`
@@ -73,14 +72,14 @@ func LoadTeeLines(path string, cfg dcap.Config, logger *slog.Logger) (TeeLines, 
 		if !isAddress(addr) || !strings.HasPrefix(addr, supplyLineAddressPrefix) || lines[addr] != nil {
 			return nil, fmt.Errorf("invalid or duplicate TeeTLS identity at index %d", i)
 		}
-		if e != nil || u.Hostname() == "" || u.User != nil || u.String() != u.Scheme+"://"+u.Host || (u.Scheme != "https" && !(l.DevHTTP && u.Scheme == "http")) {
+		if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || l.Endpoint != "https://"+u.Host {
 			return nil, fmt.Errorf("invalid TeeTLS origin at index %d", i)
 		}
 		l.token = os.Getenv(l.ProofEnv)
 		if len(l.token) < 32 || strings.ContainsAny(l.token, " \t\n\r") {
 			return nil, fmt.Errorf("missing or invalid TeeTLS proof credential at index %d", i)
 		}
-		if len(l.Vendors) == 0 || (l.DefaultVendor != "" && len(l.Vendors[l.DefaultVendor]) == 0) || !validDigest(l.Compose, 32) {
+		if len(l.Vendors) == 0 || (l.DefaultVendor != "" && (len(l.Vendors) != 1 || len(l.Vendors[l.DefaultVendor]) == 0)) || !validDigest(l.Compose, 32) {
 			return nil, fmt.Errorf("missing or invalid TeeTLS vendor or compose pin at index %d", i)
 		}
 		for vendor, pins := range l.Vendors {

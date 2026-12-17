@@ -1138,7 +1138,7 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 		return nil, err
 	}
 	lines := r.lines
-	if ep.ServiceType != DefaultServiceType && ep.Path != endpoint.Image.Path {
+	if r.providerEnforce || (ep.ServiceType != DefaultServiceType && ep.Path != endpoint.Image.Path) {
 		lines = nil
 	}
 	providers = lines.candidates(providers)

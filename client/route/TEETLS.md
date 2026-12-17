@@ -19,18 +19,17 @@ Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_V
     "vendors": {
       "vendor-a": ["<64 hex>", "<64 hex>"],
       "vendor-b": ["<64 hex>"]
-    },
-    "default_vendor": "vendor-a"
+    }
   }
 ]
 ```
 
-- `address` 取 Router 对线路名称生成的合成地址。端点必须完全一致，不含路径或末尾斜线。仅在隔离的开发隧道内使用 `"dev_http": true` 允许 HTTP。禁止跟随重定向。
+- `address` 取 Router 对线路名称生成的合成地址。端点必须完全一致，不含路径或末尾斜线。Router 和 Gateway 访问 Shell 都必须使用 HTTPS。禁止跟随重定向。
 - `proof_env` 是 Gateway 读取凭据的环境变量名。对应 Shell 的 `Line.ProofEnv` 指定的只读令牌，至少 32 字节。推理和账单令牌由 Router 单独持有。
 - 升级前删除旧配置中的 `signer` 字段。Gateway 会拒绝含有未知字段的配置。符合线路和度量策略的新实例可以使用自己的签名密钥，无需更新地址白名单。
 - 度量、启动清单及叶证书的 SHA-256 指纹使用小写十六进制，无前缀。按实际厂商标识配置指纹，换证时先加入新指纹，再移除旧值。配置变动需要重启 Gateway。
-- `default_vendor` 可选。仅当无厂商标识的模型明确对应固定厂商时填写。省略后只接受能匹配厂商的候选。线路可以配置多个厂商。
-- TeeTLS 采用本地信任配置，无需链上服务注册。保留其他 Broker 原有链上验证设置。要求密封的调用传入 `X-0G-Encrypted-Transit: required`，不要为此类请求允许明文回退。
+- `default_vendor` 默认留空。只在单厂商线路使用裸模型名时填写。多厂商线路必须省略该字段，并为密封模型配置 `模型@厂商` 别名。缺少厂商身份的候选会在请求发出前被过滤。
+- TeeTLS 采用本地信任配置，无需链上服务注册。保留其他 Broker 原有链上验证设置。强制注册表审批的 `PROVIDER_ENFORCE=true` 与链下线路不兼容，同时配置会导致启动失败。要求密封的调用传入 `X-0G-Encrypted-Transit: required`，不要为此类请求允许明文回退。
 
 ## 验证和计费
 
@@ -41,7 +40,3 @@ Gateway 将密封请求经 Router 转发，直接向已配置的 Shell 请求 `G
 证书指纹标识 TLS 对端。单次调用与该对端的关联依赖受信任的 Shell 和 Egress 实现。Dev CVM 手动启动容器时，启动清单不能证明后加的二进制版本。正式环境应核准包含实际工作负载的部署及其度量。
 
 Router 在 Gateway 取回响应证明之前已记录上游消耗。预览中的能力标记和账单中的 `trust_mode=verified` 均不能替代逐请求验签结论。返回证明错误时，普通请求失败，流式可能已经交付部分内容。流式调用方需要处理错误事件并确认成功结束，不能只看 HTTP 状态。
-
-## Dev 检查记录（移除固定签名地址之前）
-
-本地 Gateway、Router server、worker、MySQL 经隔离隧道接入 Dev CVM 的 Shell、New API 和 Egress。使用真实中转站的 qwen-flash，链上列表为空的本地模拟服务。普通和 SSE 请求均能解密并完成验签。错误签名者或 MRTD 导致推理前拒绝。改动厂商标识导致普通响应 502，改动指纹导致流末尾返回错误。两种响应验签失败均保留上游费用。没有测试真实链上注册、生产镜像或原生多厂商。

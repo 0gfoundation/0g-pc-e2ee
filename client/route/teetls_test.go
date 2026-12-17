@@ -77,6 +77,11 @@ func TestTeeLinePolicy(t *testing.T) {
 	for _, change := range []func(*teeLine){
 		func(l *teeLine) { l.Endpoint = "http://insecure.example" },
 		func(l *teeLine) { l.Endpoint += "?other" },
+		func(l *teeLine) { l.Endpoint += "#" },
+		func(l *teeLine) {
+			l.DefaultVendor = "alpha"
+			l.Vendors = map[string][]string{"alpha": l.Vendors["alpha"], "beta": l.Vendors["alpha"]}
+		},
 		func(l *teeLine) { l.ProofEnv = "" },
 		func(l *teeLine) { l.RTMR2 = "" },
 		func(l *teeLine) { l.DefaultVendor = "beta" },
@@ -89,6 +94,21 @@ func TestTeeLinePolicy(t *testing.T) {
 		}
 	}
 }
+func TestTeeLineRejectsLegacyHTTPFlag(t *testing.T) {
+	raw, err := json.Marshal([]teeLine{testLine(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/policy.json"
+	policy := strings.Replace(string(raw), "{", "{\"dev_http\":true,", 1)
+	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadTeeLines(path, dcap.Config{}, slog.Default()); err == nil {
+		t.Fatal("accepted obsolete development policy")
+	}
+}
+
 func teeSign(t *testing.T, keyID byte, text string) (string, string) {
 	t.Helper()
 	key := secp256k1.PrivKeyFromBytes([]byte{keyID})
@@ -109,7 +129,7 @@ func TestTeeLineSignatures(t *testing.T) {
 	text := "request:response:centralized:alpha:" + leaf
 	signer, rs := teeSign(t, 1, text)
 	proof := fmt.Sprintf(`{"text":"scheme:request:response","routing_proof":{"text":%q,"signature":%q,"provider_identity":"alpha","provider_type":"centralized","tls_cert_fingerprint":%q}}`, text, rs, leaf)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/signature/abc" || r.Header.Get("Authorization") != "Bearer "+os.Getenv(l.ProofEnv) {
 			t.Error("incorrect destination or credential")
 		}
@@ -117,12 +137,12 @@ func TestTeeLineSignatures(t *testing.T) {
 	}))
 	defer srv.Close()
 	l.Endpoint = srv.URL
-	l.DevHTTP = true
 	lines, e := loadTestLines(t, l)
 	if e != nil {
 		t.Fatal(e)
 	}
 	p := core.Provider{Address: l.Address, Endpoint: l.Endpoint, SignerAddr: signer, RouterProviderIdentity: &id}
+	lines[l.Address].verifier.http.Transport = srv.Client().Transport
 	f := lines.SignatureFetcher()
 	if s, e := f.FetchSignature(t.Context(), p, "abc"); e != nil || s.Text != "scheme:request:response" {
 		t.Fatal(s, e)
@@ -206,7 +226,7 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			copy(nextData[32:52], mustHex(t, nextSigner[2:]))
 			second := makeReply(2, nextData)
 			var hits atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reply := first
 				if hits.Add(1) > 1 {
 					reply = second
@@ -219,12 +239,12 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			defer srv.Close()
 			line := l
 			line.Endpoint = srv.URL
-			line.DevHTTP = true
 			lines, err := loadTestLines(t, line)
 			if err != nil {
 				t.Fatal(err)
 			}
 			active := lines[line.Address]
+			active.verifier.http.Transport = srv.Client().Transport
 			active.verifier.verifier = attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{attest.BootChainOf(m)}}, attest.WithQuoteParser(func(raw []byte) (attest.Measurement, [64]byte, error) {
 				body, err := attest.ParseTDXQuoteBody(raw)
 				if err != nil {
@@ -261,6 +281,11 @@ func TestTeeLineImageCandidates(t *testing.T) {
 		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "text-to-image", Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "image", TEEEnabled: true}}})
 	}))
 	defer srv.Close()
+	strict := New(srv.URL, WithTeeLines(lines), WithProviderEnforce(true))
+	candidates, err := strict.Resolve(t.Context(), endpoint.Image, wire.Request{"model": json.RawMessage([]byte("\"image\""))})
+	if err != nil || len(candidates.(*routeCandidates).providers) != 0 {
+		t.Fatalf("off-chain candidate under provider enforcement: %v", err)
+	}
 	for _, tc := range []struct {
 		ep    endpoint.Endpoint
 		allow TeeLines

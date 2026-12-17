@@ -477,3 +477,11 @@ func TestEnvIntEmptyIsUnset(t *testing.T) {
 		t.Errorf("set: got %d, want 800", got)
 	}
 }
+
+func TestTeeLinesDisabledByDefault(t *testing.T) {
+	t.Setenv("ZG_TEST_TEETLS_LINES_FILE", "")
+	f := RegisterFlags(flag.NewFlagSet("t", flag.ContinueOnError), "ZG_TEST", ":0", route.DefaultRouterURL)
+	if *f.teeLines != "" {
+		t.Fatal("unexpected default TeeTLS policy")
+	}
+}

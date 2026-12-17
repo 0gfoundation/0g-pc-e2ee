@@ -549,6 +549,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	var routeOpts []route.Option
 	var lines route.TeeLines
 	if *f.teeLines != "" {
+		if *f.providerEnforce {
+			logger.Error("off-chain TeeTLS lines are incompatible with provider-enforce")
+			os.Exit(1)
+		}
 		if directMode || !*f.attestOn || !*f.verifyResponses {
 			logger.Error("TeeTLS requires router mode, attestation and response verification")
 			os.Exit(1)
