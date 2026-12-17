@@ -81,9 +81,23 @@ func TestSetPassthrough(t *testing.T) {
 		"Content-Type":              {"application/json"}, // not allowlisted
 		"X-Router-Internal":         {"do-not-surface"},   // not allowlisted
 	}
+	notices := map[string]string{
+		"X-0G-Params-Ignored":            "stop",
+		"X-0G-Params-Dropped":            "temperature",
+		"X-0G-Params-Unrecognized":       "2",
+		"X-0G-Noncanonical-Keys-Dropped": "1",
+	}
+	for name, value := range notices {
+		src.Set(name, value)
+	}
 	rec := httptest.NewRecorder()
 	setPassthrough(rec, src)
 	got := rec.Header()
+	for name, want := range notices {
+		if got.Get(name) != want {
+			t.Errorf("%s = %q, want %q", name, got.Get(name), want)
+		}
+	}
 
 	// X-Provider is NOT relayed. The router's version of it is an unauthenticated
 	// assertion about where it routed, which the gateway never checked against its own

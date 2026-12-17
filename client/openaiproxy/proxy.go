@@ -62,7 +62,8 @@ const headerProvider = "X-Provider"
 // headers the gateway surfaces back to its own user. All are non-sensitive
 // operational metadata a thin client needs to behave correctly: the broker's
 // fault attribution (and its legacy alias), the per-IP rate-limit counters with
-// their reset/Retry-After hints, and the request-correlation id for bug reports.
+// their reset/Retry-After hints, the request-correlation id for bug reports,
+// and router parameter notices (catalog names or counts, never values).
 //
 // Two headers are absent from the list but still reach the user, by different
 // routes and for different reasons. ZG-Res-Key is RELAYED, just not from here:
@@ -78,6 +79,10 @@ var passthroughResponseHeaders = []string{
 	"ZG-Failure-Source",
 	"X-ZG-Failure-Source",
 	"Retry-After",
+	"X-0G-Params-Ignored",
+	"X-0G-Params-Dropped",
+	"X-0G-Params-Unrecognized",
+	"X-0G-Noncanonical-Keys-Dropped",
 	"X-Request-ID",
 	"X-RateLimit-Limit-Requests",
 	"X-RateLimit-Remaining-Requests",
