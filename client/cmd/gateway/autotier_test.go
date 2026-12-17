@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func TestAutoLookalikeNamesAreNotAuto(t *testing.T) {
 func TestAutoUnknownTierIsRefusedBeforeClassifying(t *testing.T) {
 	const refusal = `{"error":{"code":"model_not_found","message":"unknown model 0g/auto-foo"}}`
 	f := &fakeAutoRouter{precheckStatus: http.StatusNotFound, precheckBody: refusal}
-	before := autoRoutedCount("none", "none", "none", "client_error")
+	before := autoRoutedCount("none", "other", "none", "client_error")
 	resp, body := postAuto(t, autoGateway(t, f).URL, autoBodyFor("0g/auto-foo"), nil)
 	if resp.StatusCode != http.StatusNotFound || body != refusal {
 		t.Errorf("got %d %s, want the router's 404 unchanged", resp.StatusCode, body)
@@ -83,8 +84,8 @@ func TestAutoUnknownTierIsRefusedBeforeClassifying(t *testing.T) {
 	if got := resp.Header.Values(openaiproxy.HeaderAutoTier); len(got) != 0 {
 		t.Errorf("%s = %q on a refused name", openaiproxy.HeaderAutoTier, got)
 	}
-	if d := autoRoutedCount("none", "none", "none", "client_error") - before; d != 1 {
-		t.Errorf("metric delta = %v, want 1 with tier none", d)
+	if d := autoRoutedCount("none", "other", "none", "client_error") - before; d != 1 {
+		t.Errorf("metric delta = %v, want 1 with tier other", d)
 	}
 }
 
@@ -151,6 +152,135 @@ func TestAutoTierReported(t *testing.T) {
 			}
 			if d := autoRoutedCount("software.debugging", tc.label, model, "ok") - before; d != 1 {
 				t.Errorf("metric delta with tier=%q is %v, want 1", tc.label, d)
+			}
+		})
+	}
+}
+
+// A request that fails before the model-choice preview names a tier is counted
+// under the tier its model name asks for, wherever it failed and whether or not a
+// cached task skipped the precheck. The caller is not told a tier the router did
+// not name.
+func TestAutoFailureCountsUnderRequestedTier(t *testing.T) {
+	const refusal = `{"error":{"code":"no_available_provider","message":"none"}}`
+	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
+		for _, name := range []struct{ model, label string }{
+			{"0g/auto", "balanced"},
+			{"0g/auto-eco", "eco"},
+			{" 0G/Auto-Perf ", "performance"},
+			{"0g/auto-next", "other"},
+		} {
+			check := func(t *testing.T, gw, task string, status int, result string) {
+				t.Helper()
+				before := autoRoutedCount(task, name.label, "none", result)
+				resp, body := postAutoTo(t, gw, path, autoBodyFor(name.model), nil)
+				if resp.StatusCode != status {
+					t.Fatalf("status = %d (%s), want %d", resp.StatusCode, body, status)
+				}
+				if got := resp.Header.Values(openaiproxy.HeaderAutoTier); len(got) != 0 {
+					t.Errorf("%s = %q, but the router named no tier", openaiproxy.HeaderAutoTier, got)
+				}
+				if d := autoRoutedCount(task, name.label, "none", result) - before; d != 1 {
+					t.Errorf("metric delta with tier=%s is %v, want 1", name.label, d)
+				}
+			}
+			t.Run(path+" "+name.model+" precheck refused", func(t *testing.T) {
+				f := &fakeAutoRouter{precheckStatus: http.StatusForbidden, precheckBody: refusal}
+				check(t, autoGateway(t, f).URL, "none", http.StatusForbidden, "client_error")
+			})
+			t.Run(path+" "+name.model+" no model to offer", func(t *testing.T) {
+				f := &fakeAutoRouter{task: "software.debugging", selectStatus: http.StatusServiceUnavailable, selectBody: refusal}
+				gw := autoGateway(t, f)
+				for range 2 { // the second turn has its task cached
+					check(t, gw.URL, "software.debugging", http.StatusServiceUnavailable, "server_error")
+				}
+				if p, _, _ := f.counts(); p != 1 {
+					t.Errorf("%d prechecks, want 1", p)
+				}
+			})
+			t.Run(path+" "+name.model+" answer without a model", func(t *testing.T) {
+				f := &fakeAutoRouter{task: "software.debugging"}
+				check(t, autoGateway(t, f).URL, "software.debugging", http.StatusBadGateway, "server_error")
+			})
+			t.Run(path+" "+name.model+" precheck unreadable", func(t *testing.T) {
+				f := &fakeAutoRouter{precheckStatus: http.StatusOK, precheckBody: "not json"}
+				check(t, autoGateway(t, f).URL, "none", http.StatusBadGateway, "server_error")
+			})
+			t.Run(path+" "+name.model+" model choice unreadable", func(t *testing.T) {
+				f := &fakeAutoRouter{task: "software.debugging", selectStatus: http.StatusOK, selectBody: "not json"}
+				check(t, autoGateway(t, f).URL, "software.debugging", http.StatusBadGateway, "server_error")
+			})
+			t.Run(path+" "+name.model+" account refused at classification", func(t *testing.T) {
+				f := &fakeAutoRouter{decisionStatus: http.StatusPaymentRequired, decisionBody: refusal}
+				check(t, autoGateway(t, f).URL, "none", http.StatusPaymentRequired, "client_error")
+			})
+		}
+	}
+}
+
+// A tier the router names counts over the one asked for, even when it names no
+// model with it.
+func TestAutoRouterTierWinsWithoutAModel(t *testing.T) {
+	f := &fakeAutoRouter{task: "software.debugging", tier: `"performance"`}
+	before := autoRoutedCount("software.debugging", "performance", "none", "server_error")
+	resp, body := postAuto(t, autoGateway(t, f).URL, autoBodyFor("0g/auto-eco"), nil)
+	if resp.StatusCode != http.StatusBadGateway || resp.Header.Get(openaiproxy.HeaderAutoTier) != "performance" {
+		t.Errorf("got %d, tier %q: %s", resp.StatusCode, resp.Header.Get(openaiproxy.HeaderAutoTier), body)
+	}
+	if d := autoRoutedCount("software.debugging", "performance", "none", "server_error") - before; d != 1 {
+		t.Errorf("metric delta = %v, want 1", d)
+	}
+}
+
+// The tier on the precheck's answer is not read: a request that fails between
+// the previews counts under the tier it asked for, and reports none.
+func TestAutoPrecheckTierIsNotRead(t *testing.T) {
+	f := &fakeAutoRouter{tier: `"performance"`, decisionStatus: http.StatusPaymentRequired, decisionBody: `{"error":{"code":"insufficient_balance","message":"none"}}`}
+	before := autoRoutedCount("none", "eco", "none", "client_error")
+	resp, body := postAuto(t, autoGateway(t, f).URL, autoBodyFor("0g/auto-eco"), nil)
+	if resp.StatusCode != http.StatusPaymentRequired || len(resp.Header.Values(openaiproxy.HeaderAutoTier)) != 0 {
+		t.Errorf("got %d, tier %q: %s", resp.StatusCode, resp.Header.Values(openaiproxy.HeaderAutoTier), body)
+	}
+	if d := autoRoutedCount("none", "eco", "none", "client_error") - before; d != 1 {
+		t.Errorf("metric delta = %v, want 1", d)
+	}
+}
+
+// A request dispatched to the sealed path reports and counts its tier like one
+// forwarded in the clear, on both surfaces and on a stream, which still flushes.
+func TestAutoTierReportedOnSealedStream(t *testing.T) {
+	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
+		t.Run(path, func(t *testing.T) {
+			f := &fakeAutoRouter{task: "software.debugging", chosen: sealedModel, tier: `"eco"`}
+			s := mustSealModels(t, sealedModel+","+defaultAutoClassifierModel)
+			auto := newAutoRouter(mustURL(t, f.server(t).URL), s, "", discardLogger())
+			sealed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == endpoint.Decisions.Path {
+					_, _ = io.WriteString(w, `{"answers":{"task":{"choice":"software.debugging","confidence":0.9}}}`)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: 1\n\n")
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, "data: 2\n\n")
+			})
+			cleartext := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("a sealed model's request took the cleartext path")
+			})
+			before := autoRoutedCount("software.debugging", "eco", sealedModel, "ok")
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(
+				strings.Replace(autoBodyFor("0g/auto-eco"), "{", `{"stream":true,`, 1)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			s.dispatchAuto(sealed, cleartext, auto).ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || !rec.Flushed || rec.Body.String() != "data: 1\n\ndata: 2\n\n" {
+				t.Errorf("got %d, flushed %v, %q", rec.Code, rec.Flushed, rec.Body)
+			}
+			if got := rec.Header().Get(openaiproxy.HeaderAutoTier); got != "eco" {
+				t.Errorf("%s = %q, want eco", openaiproxy.HeaderAutoTier, got)
+			}
+			if d := autoRoutedCount("software.debugging", "eco", sealedModel, "ok") - before; d != 1 {
+				t.Errorf("metric delta = %v, want 1", d)
 			}
 		})
 	}

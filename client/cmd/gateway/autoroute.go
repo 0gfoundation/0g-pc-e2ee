@@ -51,12 +51,14 @@ import (
 // "0g/auto-eco", "0g/auto-perf" and every other "0g/auto-…" name are auto
 // requests too. Which of them exist is the router's to say: both previews name
 // the model the caller asked for, the router ranks the models for that tier, and
-// it answers 404 to a name it does not know — on the precheck, so before the
-// opening is sent to be classified. A new tier needs no change here. The tier
-// the router says it applied is reported in X-0G-Auto-Tier and the metrics when
-// it is one this build knows (autoTierLabel). It has no say in anything else: the
-// task does not depend on it (one classification serves every tier), and neither
-// do the sealing rules.
+// it answers 404 to a name it does not know — on the precheck, where there is one,
+// so before the opening is sent to be classified. A new tier is routed without a change here.
+// The tier the router says it applied is reported in X-0G-Auto-Tier and the
+// metrics when it is one this build knows (autoTierLabel); a request that fails
+// before the model-choice preview says so is counted under the tier its name asks
+// for (requestedTierLabel). The tier has no say in anything else: the task does not
+// depend on it (one classification serves every tier), and neither do the
+// sealing rules.
 //
 // # The classification
 //
@@ -342,10 +344,15 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
 		return nil, "", false
 	}
-	// The tier is the router's word, so only a known one is repeated to the caller.
-	w.tier = autoTierLabel(sel.Auto.Tier)
-	if isAutoTier(w.tier) {
-		w.Header().Set(openaiproxy.HeaderAutoTier, w.tier)
+	// The tier is the router's word, so only a known one is repeated to the
+	// caller. A refusal carries none and keeps the requested tier in the metric;
+	// a choice made without one is counted as that.
+	tier := autoTierLabel(sel.Auto.Tier)
+	if tier != "none" || sel.Auto.Model != "" {
+		w.tier = tier
+	}
+	if isAutoTier(tier) {
+		w.Header().Set(openaiproxy.HeaderAutoTier, tier)
 	}
 	if status != http.StatusOK || sel.Auto.Model == "" {
 		fail()
@@ -776,10 +783,27 @@ func autoTierLabel(tier any) string {
 	return "other"
 }
 
+// requestedTierLabel is the tier the caller's model name asks for, for
+// metrics.AutoRouted on a request that fails before the model-choice preview
+// names one (the precheck's is not read: a cached task skips it). Without it, a
+// tier with no model to offer would not show as failing. A name this build does
+// not know is "other", so a caller cannot add label values.
+func requestedTierLabel(model string) string {
+	switch autoModelName(model) {
+	case autoModel:
+		return "balanced"
+	case autoTierPrefix + "eco":
+		return "eco"
+	case autoTierPrefix + "perf":
+		return "performance"
+	}
+	return "other"
+}
+
 // autoOutcome records, for metrics.AutoRouted, the status written for an auto
-// request, the tier the router applied (autoTierLabel) and the model it was
-// dispatched as. It passes Flush through for streams, and Unwrap for
-// http.ResponseController.
+// request, its tier (requestedTierLabel until the model-choice preview
+// answers, then autoTierLabel) and the model it was dispatched as. It passes
+// Flush through for streams, and Unwrap for http.ResponseController.
 type autoOutcome struct {
 	http.ResponseWriter
 	status      int

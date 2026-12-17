@@ -1422,7 +1422,7 @@
       "gridPos": {
         "x": 0,
         "y": 47,
-        "w": 12,
+        "w": 8,
         "h": 8
       },
       "targets": [
@@ -1487,7 +1487,7 @@
           "sort": "desc"
         }
       },
-      "description": "Rate by the tier the router says it applied. \"none\": it named none (tiers off, or its model-choice preview refused or was never reached); \"other\": a value this gateway does not know."
+      "description": "Rate by tier: what the router says it applied or, for a request that failed before it said so, what the model name asks for. \"none\": the router chose a model and named no tier (tiers off); \"other\": a tier or name this gateway does not know."
     },
     {
       "id": 407,
@@ -1498,9 +1498,9 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
+        "x": 8,
         "y": 47,
-        "w": 12,
+        "w": 8,
         "h": 8
       },
       "targets": [
@@ -1566,6 +1566,84 @@
         }
       },
       "description": "Rate by tier and the model the router chose for it: the ranking of each tier at work."
+    },
+    {
+      "id": 408,
+      "type": "timeseries",
+      "title": "Auto-routed failures by tier and result",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (tier, result) (rate(zg_gateway_auto_routed_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\", result!=\"ok\"}[$__rate_interval]))",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "{{tier}} / {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Rate of requests answered 4xx (client_error) or 5xx (server_error), by tier. A tier that has no model to offer shows here, and so do callers refused for their own key or rules. While the router's tiers are off, every \"0g/auto-eco\" and \"0g/auto-perf\" request is a client_error here, and early \"0g/auto\" failures are \"balanced\"."
     },
     {
       "id": 200,

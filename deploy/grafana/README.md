@@ -68,10 +68,17 @@ screen:
    count per chat request naming "0g/auto" or a tier of it ("0g/auto-eco",
    "0g/auto-perf"). The share of each model the router chose over the selected
    range, and the rate by chosen model, by classified task, by result, by tier,
-   and by tier and chosen model. `tier` is what the router says it applied:
-   `tier="none"` is a request it named no tier for (its tiers are off, or its
-   model-choice preview refused or was never reached); `tier="other"` is a value
-   this gateway does not know: a tier this build predates, or a malformed one.
+   by tier and chosen model, and failures by tier and result. `tier` is what the
+   router says it applied, or, for a request that failed before it said so, what
+   the model name asks for ("0g/auto" is `balanced`). `tier="none"` is a request
+   the router chose a model for without naming a tier: its tiers are off. While
+   they are, "0g/auto" successes count as `none` and its early failures as
+   `balanced`, so a failure share per tier means nothing yet;
+   "0g/auto-eco" and "0g/auto-perf" are refused as unknown models and count as
+   `eco` and `performance` client errors, as does a caller refused for its own key
+   or rules at any time. `tier="other"` is a
+   tier or a name this gateway does not know: one this build predates, a
+   misspelt one, or a malformed answer.
    `model="none"` is a request no model was settled for; it keeps its tier when
    the gateway refused the router's choice (encrypted_transit=required and a
    model it cannot seal). `task="general"` is one that was not classified.
