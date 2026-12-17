@@ -115,11 +115,12 @@ func TestNoEncryptedProvider_NotAfterTheBudget(t *testing.T) {
 	}
 }
 
-// A walk that SENT a sealed request is never downgraded: a provider may already
-// be serving it, and sending it again in the clear would run it twice.
+// A walk that SENT a sealed request a provider may have run is never downgraded:
+// sending it again in the clear would run it twice. A 500 is such an answer (a
+// 429 or 503 is not: TestEncryptedProvidersBusy_*).
 func TestNoEncryptedProvider_NotAfterASend(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "busy", http.StatusServiceUnavailable)
+		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 	_, encPub, err := crypto.GenerateRecipientKey()
@@ -131,8 +132,194 @@ func TestNoEncryptedProvider_NotAfterASend(t *testing.T) {
 	c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
 	_, err = c.Complete(WithPlaintextPermitted(context.Background()), transitChatReq())
 	var e *Error
-	if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable {
-		t.Errorf("err = %v, want the provider's 503", err)
+	if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != http.StatusInternalServerError {
+		t.Errorf("err = %v, want the provider's 500", err)
+	}
+}
+
+// statusProvider returns a provider whose sealed endpoint answers each attempt
+// with the next of statuses (the last one repeating), counting the attempts.
+func statusProvider(t *testing.T, statuses ...int) (*Provider, *int) {
+	t.Helper()
+	return bodyProvider(t, providerBody("upstream says no", ""), statuses...)
+}
+
+// providerBody is an error body as the router relays a provider's answer: the
+// provider's error object plus x_0g_trace naming the provider it went to.
+func providerBody(message, code string) string {
+	return `{"error":{"message":"` + message + `","code":"` + code + `"},"x_0g_trace":{"request_id":"r1","provider":"0xC0FFEE0000000000000000000000000000000001"}}`
+}
+
+// routerBody is an error body the router answers itself, before dispatching.
+func routerBody(code string) string {
+	return `{"error":{"message":"refused","type":"rate_limit_error","code":"` + code + `"},"request_id":"r1"}`
+}
+
+// bodyProvider is statusProvider answering with body.
+func bodyProvider(t *testing.T, body string, statuses ...int) (*Provider, *int) {
+	t.Helper()
+	var n int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := min(n, len(statuses)-1)
+		n++
+		w.Header().Set("Retry-After", "7")
+		http.Error(w, body, statuses[i])
+	}))
+	t.Cleanup(srv.Close)
+	_, encPub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Provider{URL: srv.URL, EncPubKey: encPub, Address: "0xC0FFEE0000000000000000000000000000000001",
+		SignerAddr: "0xd45b4301940B297F76d6e622c1CeA2AE660617d4"}, &n
+}
+
+// Every sealed attempt declined with a 429 or 503 — no provider ran the
+// request — and the caller permits plaintext: hand it back to go out in the
+// clear, as ErrEncryptedProvidersBusy (which is also ErrNoEncryptedProvider), on
+// all three walks, after trying every candidate. The async case is the core's
+// rule given a traced answer; the router does not trace an async submit's error
+// today, so in production it does not overflow yet
+// (TestEncryptedProvidersBusy_AsyncAsTheRouterAnswersToday).
+func TestEncryptedProvidersBusy_Overflow(t *testing.T) {
+	for _, statuses := range [][]int{{429}, {503}, {429, 503}} {
+		p, n := statusProvider(t, statuses...)
+		cands := transitCands{transit: TransitPreferred, n: 2, p: p}
+		ctx := WithPlaintextPermitted(context.Background())
+		c := NewWithResolver(fixedResolver{cands})
+		_, err := c.Complete(ctx, transitChatReq())
+		if !errors.Is(err, ErrEncryptedProvidersBusy) || !errors.Is(err, ErrNoEncryptedProvider) {
+			t.Errorf("%v: Complete err = %v, want ErrEncryptedProvidersBusy", statuses, err)
+		}
+		if *n != 2 {
+			t.Errorf("%v: %d sealed attempts, want both candidates tried first", statuses, *n)
+		}
+		stream := transitChatReq()
+		stream["stream"] = json.RawMessage(`true`)
+		if err := c.CompleteStream(ctx, stream, func(wire.Response) error { return nil }); !errors.Is(err, ErrEncryptedProvidersBusy) {
+			t.Errorf("%v: CompleteStream err = %v, want ErrEncryptedProvidersBusy", statuses, err)
+		}
+		async := NewWithResolver(fixedResolver{cands}, WithEndpoint(endpoint.AsyncImage))
+		if _, _, err := async.SubmitAsync(ctx, wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`),
+			"response_format": json.RawMessage(`"b64_json"`)}); !errors.Is(err, ErrEncryptedProvidersBusy) {
+			t.Errorf("%v: SubmitAsync err = %v, want ErrEncryptedProvidersBusy", statuses, err)
+		}
+	}
+}
+
+// The overflow is only for a walk in which no provider can have run the request,
+// with the same permission and veto as any downgrade: one attempt answered
+// otherwise (a 429 then a 500), no caller permission, or the router's required
+// keep the walk's own error.
+func TestEncryptedProvidersBusy_NotOtherwise(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	for name, tc := range map[string]struct {
+		ctx      context.Context
+		transit  string
+		statuses []int
+	}{
+		"429 then 500":                {permitted, TransitPreferred, []int{429, 500}},
+		"no permission":               {context.Background(), TransitPreferred, []int{429}},
+		"permission, router required": {permitted, TransitRequired, []int{503}},
+	} {
+		p, _ := statusProvider(t, tc.statuses...)
+		c := NewWithResolver(fixedResolver{transitCands{transit: tc.transit, n: 2, p: p}})
+		_, err := c.Complete(tc.ctx, transitChatReq())
+		var e *Error
+		if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status == 0 {
+			t.Errorf("%s: err = %v, want the provider's own status", name, err)
+		}
+	}
+}
+
+// An async submit's provider error as the router relays it today: the
+// provider's body verbatim, with no x_0g_trace (0g-router SubmitAsyncJob). Its
+// origin cannot be told, so a sealed image submit that every broker declines
+// does not overflow: the caller gets the broker's 429 / 503.
+func TestEncryptedProvidersBusy_AsyncAsTheRouterAnswersToday(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		p, _ := bodyProvider(t, `{"error":"engine busy"}`, status)
+		async := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}}, WithEndpoint(endpoint.AsyncImage))
+		_, _, err := async.SubmitAsync(WithPlaintextPermitted(context.Background()), wire.Request{"model": json.RawMessage(`"z-image"`),
+			"prompt": json.RawMessage(`"p"`), "response_format": json.RawMessage(`"b64_json"`)})
+		var e *Error
+		if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != status {
+			t.Errorf("%d: err = %v, want the broker's %d", status, err, status)
+		}
+	}
+}
+
+// A 429 / 503 the ROUTER answered itself, before dispatching — its rate limit,
+// the key's credit limit, the self-hosted pool's fair-share cap, encryption it
+// requires, an API key lookup that failed — is not a provider declining the
+// request: no x_0g_trace names a provider. It does not overflow, even with the
+// caller's permission, and the caller gets the router's own answer with its
+// Retry-After. On all three walks.
+func TestEncryptedProvidersBusy_NotForRouterRefusals(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusTooManyRequests, "rate_limit_exceeded"},
+		{http.StatusTooManyRequests, "credit_limit_exceeded"},
+		{http.StatusTooManyRequests, "fair_share_exceeded"},
+		{http.StatusTooManyRequests, "auth_failure_rate_limited"},
+		{http.StatusServiceUnavailable, "no_provider_for_encrypted_transit"},
+		{http.StatusServiceUnavailable, "no_provider_for_trust_mode"},
+		{http.StatusServiceUnavailable, "lookup_unavailable"},
+		{http.StatusServiceUnavailable, "routing_policy_unavailable"},
+		{http.StatusServiceUnavailable, "some_code_the_router_adds_later"},
+	} {
+		p, n := bodyProvider(t, routerBody(tc.code), tc.status)
+		cands := transitCands{transit: TransitPreferred, n: 2, p: p}
+		c := NewWithResolver(fixedResolver{cands})
+		check := func(walk string, err error) {
+			t.Helper()
+			var e *Error
+			if errors.Is(err, ErrNoEncryptedProvider) || !errors.As(err, &e) || e.Status != tc.status ||
+				UpstreamErrorCode([]byte(e.Body)) != tc.code || e.Header.Get("Retry-After") != "7" {
+				t.Errorf("%s / %s: err = %v, want the router's %d with its body and Retry-After", tc.code, walk, err, tc.status)
+			}
+		}
+		_, err := c.Complete(permitted, transitChatReq())
+		check("Complete", err)
+		if *n == 0 {
+			t.Errorf("%s: no sealed attempt was made", tc.code)
+		}
+		stream := transitChatReq()
+		stream["stream"] = json.RawMessage(`true`)
+		check("CompleteStream", c.CompleteStream(permitted, stream, func(wire.Response) error { return nil }))
+		async := NewWithResolver(fixedResolver{cands}, WithEndpoint(endpoint.AsyncImage))
+		_, _, err = async.SubmitAsync(permitted, wire.Request{"model": json.RawMessage(`"z-image"`), "prompt": json.RawMessage(`"p"`),
+			"response_format": json.RawMessage(`"b64_json"`)})
+		check("SubmitAsync", err)
+	}
+}
+
+// What does overflow, and what does not, by the mark on the answer: a provider's
+// own 429 / 503 (traced), whatever its code, and the router's
+// no_available_provider for the pinned provider do; an untraced 503 — origin
+// unknown — does not.
+func TestEncryptedProvidersBusy_ByOrigin(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	for name, tc := range map[string]struct {
+		status   int
+		body     string
+		overflow bool
+	}{
+		"provider 503":                    {http.StatusServiceUnavailable, providerBody("engine full", "provider_unavailable"), true},
+		"provider 429, rate_limit code":   {http.StatusTooManyRequests, providerBody("slow down", "rate_limit_exceeded"), true},
+		"router no_available_provider":    {http.StatusServiceUnavailable, routerBody("no_available_provider"), true},
+		"untraced 503, not JSON":          {http.StatusServiceUnavailable, "upstream connect error", false},
+		"untraced 429 with provider code": {http.StatusTooManyRequests, routerBody("provider_unavailable"), false},
+	} {
+		p, _ := bodyProvider(t, tc.body, tc.status)
+		c := NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
+		_, err := c.Complete(permitted, transitChatReq())
+		if got := errors.Is(err, ErrEncryptedProvidersBusy); got != tc.overflow {
+			t.Errorf("%s: overflow = %v (err %v), want %v", name, got, err, tc.overflow)
+		}
 	}
 }
 
@@ -158,19 +345,17 @@ func TestNoEncryptedProvider_NotAfterARefusal(t *testing.T) {
 	}
 }
 
-// No candidate to try and plaintext not permitted: a 503 ErrNoSealableProvider
-// on all three walks, with a message of its own. RouterRequiresEncryption tells
-// the router's required apart, which a front end must not answer by suggesting
-// preferred.
+// No candidate to try and plaintext not permitted (no caller permission, or the
+// router's required vetoing it): a 503 ErrNoSealableProvider on all three walks,
+// with a message of its own.
 func TestNoSealableProvider_EmptyListAndNoPermission(t *testing.T) {
 	for name, tc := range map[string]struct {
-		ctx            context.Context
-		transit        string
-		routerRequired bool
+		ctx     context.Context
+		transit string
 	}{
-		"no permission":                {context.Background(), TransitPreferred, false},
-		"no permission, router silent": {context.Background(), "", false},
-		"permission, router required":  {WithPlaintextPermitted(context.Background()), TransitRequired, true},
+		"no permission":                {context.Background(), TransitPreferred},
+		"no permission, router silent": {context.Background(), ""},
+		"permission, router required":  {WithPlaintextPermitted(context.Background()), TransitRequired},
 	} {
 		cands := transitCands{transit: tc.transit, n: 0}
 		check := func(walk string, err error) {
@@ -182,9 +367,6 @@ func TestNoSealableProvider_EmptyListAndNoPermission(t *testing.T) {
 			}
 			if err.Error() != ErrNoSealableProvider.Error() {
 				t.Errorf("%s / %s: message = %q, want %q", name, walk, err.Error(), ErrNoSealableProvider.Error())
-			}
-			if got := RouterRequiresEncryption(err); got != tc.routerRequired {
-				t.Errorf("%s / %s: RouterRequiresEncryption = %v, want %v", name, walk, got, tc.routerRequired)
 			}
 		}
 		c := NewWithResolver(fixedResolver{cands})

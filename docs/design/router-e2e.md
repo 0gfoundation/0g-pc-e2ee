@@ -211,11 +211,14 @@ rotation and CDN multi-cert fronting; only an optional secondary check.
 
 `encrypted_transit` is how much encryption a request requires: `off` |
 `preferred` | `required`. Two parties speak about it, and the gateway trusts them
-differently, because the router is untrusted and must never be able to make a
-sealed model's prompt go out in the clear:
+differently, because the router is untrusted: its *value* must never be able to make a
+sealed model's prompt go out in the clear. Only a caller that sends `required` is
+protected from the router outright; for `preferred` and the default (no header) the
+router still decides the *outcome* — see below.
 
 - **The caller**, through its own `X-0G-Encrypted-Transit` request header, which the
-  gateway reads directly. This is the only thing that can permit plaintext.
+  gateway reads directly — or by sending none, which reads as `preferred`, the default.
+  This is the only thing that can permit plaintext.
 - **The router**, which merges the account's and the API key's routing rules with that
   header and returns the result as `encrypted_transit` in the route-preview reply. The
   gateway lets this value make the requirement **stricter only**: under its `required`
@@ -223,8 +226,13 @@ sealed model's prompt go out in the clear:
   permit nothing. That is a statement about the router's *value*; under the caller's
   `preferred` the router still decides the *outcome* (see below).
 
-So loosening is the caller's alone: without its header a sealed model stays sealed,
-as before. The router agrees: since 0g-router #1296 an account or a key can set
+So loosening is the caller's alone, and the default loosens: a caller that sends no
+header gets `preferred`, and one that wants a sealed model to stay sealed whatever
+happens sends `required`. (Until 2026-12 the default was `required`: without a header a
+model with nothing to seal to was an error. Product chose availability: a broker
+outage, or brokers that are full, would otherwise fail every such request, while the
+same model's standard providers sat idle.) The router's value still grants nothing.
+The router agrees: since 0g-router #1296 an account or a key can set
 `encrypted_transit` only to `required` (or leave it unset), and the router refuses
 `off` / `preferred` there with `400 invalid_routing_policy`. That validation is not
 what protects the caller — the gateway would ignore a laxer router value anyway — it
@@ -236,8 +244,8 @@ separate design.
 prepared for sealing is decided by things the router controls: the candidate list
 itself and the endpoints in it. A router that wants a `preferred` caller's prompt can
 list nothing, or nothing reachable, and the gateway forwards the prompt to it in the
-clear. A caller that sends `preferred` is trusting the router with the decision; one
-that does not want to sends nothing (or `required`). What the gateway does refuse is to
+clear. A caller that sends `preferred` — or no header — is trusting the router with
+the decision; one that does not want to sends `required`. What the gateway does refuse is to
 answer **its own verification's refusal** with plaintext: when a candidate's quote did
 not verify, the chain contradicted or did not acknowledge its signer (on-chain enforce),
 or the provider checks refused it (`core.ErrProviderRefused`), the walk is never
@@ -255,8 +263,8 @@ separate design.
 | caller's header | router says | the gateway |
 |---|---|---|
 | `off` | anything | forwards the request to the router in the clear at once, without a preview (`forwardOff`). The router still merges that header with the account's and key's rules and refuses the plaintext request (`403 encrypted_transit_mismatch`) if either requires encryption |
-| `preferred` | not `required` | seals; if no candidate could be prepared for sealing (no key, a quote that could not be fetched) and nothing was sent, forwards in the clear marked `X-0G-Encrypted-Transit-Reason: no_encrypted_provider` (`core.ErrNoEncryptedProvider`). Never after a sealed request was sent (a provider may be serving it), after the walk budget ran out, after this gateway's own verification refused a candidate, or for a caller that went away. The router decides whether anything can be sealed, so this gives no confidentiality from the router (above) |
-| absent, `required`, or unreadable | not `required` | seals, as before: a model with nothing to seal to is an error |
+| `preferred`, or absent (the default) | not `required` | seals; forwards in the clear when no provider ran the request: no candidate could be prepared for sealing (no key, a quote that could not be fetched, an empty list) — marked `X-0G-Encrypted-Transit-Reason: no_encrypted_provider` (`core.ErrNoEncryptedProvider`) — or every candidate was tried and each declined the sealed request with a `429` or `503` — marked `encrypted_provider_busy` (`core.ErrEncryptedProvidersBusy`). Only a provider's answer counts as a decline — the router marks one with `x_0g_trace.provider` — plus the router's `no_available_provider` for the pinned provider. A `429` / `503` the router gives itself before dispatching (its rate limit, the key's credit limit, the self-hosted pool's `fair_share_exceeded`, `no_provider_for_encrypted_transit`, a failed API key lookup, any it adds later) returns the router's answer, `Retry-After` included: a refusal of the caller would be repeated for the clear request, and the fair-share cap asks the wallet to wait for the pool, not to move to a paid third-party upstream in the clear. The router does not relay the broker's `ZG-Failure-Source`, so it cannot serve here. And since the router can forge a provider's `429` / `503` as easily as an empty list, this too gives a `preferred` or default caller no confidentiality from it. **Async image submits do not overflow yet:** the router relays an async submit's provider error verbatim, without `x_0g_trace` (`SubmitAsyncJob`), so a declined one returns the broker's error; they start overflowing, with no gateway change, once the router traces those errors. Never after any other answer to a sealed request (a `500`, a transport failure, a body that would not open: the provider may have run it, and sending it again would run it twice), after the walk budget ran out, after this gateway's own verification refused a candidate, or for a caller that went away. The router decides whether anything can be sealed, so this gives no confidentiality from the router (above) |
+| `required`, or unreadable | not `required` | seals: a model with nothing to seal to is an error (`503 no_encrypted_provider` when there was no candidate to try) |
 | any | `required` | seals; the router lists only providers that can be sealed to (none → its `503 no_provider_for_encrypted_transit` is relayed) |
 
 An async image submit asking for `response_format: "url"` cannot be sealed and always
@@ -276,8 +284,8 @@ Every inference response carries `X-0G-Encrypted-Transit-Status: encrypted | pla
 (the same statement as the older `X-0G-E2EE: sealed | none`, still sent during the
 transition). Requests sent in the clear or refused because of `encrypted_transit` are
 counted in `zg_gateway_encrypted_transit_decisions_total{outcome,policy,reason}`, its
-`policy` label bounded to `off` / `preferred` / `required` / `unknown`. The
-`no_encrypted_provider` rows are worth an alert (see `deploy/grafana/README.md`): a
+`policy` label bounded to `off` / `preferred` / `required` / `default` (no header) /
+`unknown`. The `no_encrypted_provider` and `encrypted_provider_busy` rows are worth an alert (see `deploy/grafana/README.md`): a
 broker outage — or a router that lists nothing sealable — turns into plaintext for every
 caller that permitted it.
 

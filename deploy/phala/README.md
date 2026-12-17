@@ -663,8 +663,10 @@ for models listed in `ZG_GATEWAY_SEAL_MODELS` (SPEC §7.5):
   router's route-preview — and then it is refused with
   `400 encrypted_transit_unsupported_feature` (send `b64_json` instead). Only the
   caller's header can permit plaintext for a request the gateway would seal (`off`:
-  forwarded at once; `preferred`: forwarded only when nothing could be sealed, and
-  never after the gateway's own verification refused a candidate); the router's value
+  forwarded at once; `preferred`, or no header — the default: forwarded only when no
+  provider ran the request — nothing could be sealed, or every one declined it with a
+  `429` / `503` — and never after the gateway's own verification refused a candidate;
+  `required`: never); the router's value
   can only make the requirement stricter (and since 0g-router #1296 an account or key
   can only set `required`). That holds for the router's *value* only: under
   `preferred` the router decides whether anything can be sealed (it chooses the

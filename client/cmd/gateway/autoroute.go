@@ -54,7 +54,8 @@ import (
 // when the classifier is in -seal-models.
 //
 // The opening crosses the router in the clear only when the caller's own
-// X-0G-Encrypted-Transit allows it with "off" or "preferred": a sealed
+// X-0G-Encrypted-Transit allows it with "off" or "preferred", or by sending no
+// such header (preferred is the default): a sealed
 // classification falls back to the clear on those, and a classifier outside
 // -seal-models is used only for such callers. For anyone else that
 // classifier is not called; the task is "general" and nothing is sent. Whenever the
@@ -356,10 +357,11 @@ func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte
 }
 
 // callerAllowsClear reports whether the caller's own X-0G-Encrypted-Transit
-// allows a cleartext request: off or preferred.
+// allows a cleartext request: off, preferred, or no header at all (preferred is
+// the default).
 func callerAllowsClear(r *http.Request) bool {
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get(openaiproxy.HeaderEncryptedTransit))) {
-	case "off", "preferred":
+	case "", "off", "preferred":
 		return true
 	}
 	return false
@@ -684,7 +686,7 @@ func (a *autoRouter) classify(r *http.Request, cred string, req wire.Request, in
 	if err != nil {
 		a.logger.Info("auto classification failed", "err", err)
 		t := strings.ToLower(strings.TrimSpace(h.Get(openaiproxy.HeaderEncryptedTransit)))
-		return autoGeneral, !a.classifierSealed || t == "off" || t == "preferred", nil, autoFailureTTL
+		return autoGeneral, !a.classifierSealed || t == "" || t == "off" || t == "preferred", nil, autoFailureTTL
 	}
 	inClear = !a.classifierSealed || header.Get(openaiproxy.HeaderE2EE) == openaiproxy.E2EEValueNone
 	if status != http.StatusOK {
@@ -758,30 +760,10 @@ func (o *autoOutcome) Flush() {
 func (o *autoOutcome) Unwrap() http.ResponseWriter { return o.ResponseWriter }
 
 // isAccountRefusal reports whether the router refused the account rather
-// than the classifier: by error code where the status alone does not say.
-func isAccountRefusal(status int, body []byte) bool {
-	switch status {
-	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusLocked:
-		return true
-	}
-	code := routerErrorCode(body)
-	switch code {
-	case "rate_limit_exceeded", "credit_limit_exceeded", "usd_billing_frozen", "vault_unavailable":
-		return true
-	}
-	// 0G Pay's balance gate (pay_no_balance, pay_account_cap, …).
-	return strings.HasPrefix(code, "pay_")
-}
+// than the classifier (core.AccountRefusal, the list the downgrade reads too).
+func isAccountRefusal(status int, body []byte) bool { return core.AccountRefusal(status, body) }
 
-func routerErrorCode(body []byte) string {
-	var e struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(body, &e)
-	return e.Error.Code
-}
+func routerErrorCode(body []byte) string { return core.UpstreamErrorCode(body) }
 
 // decideOnce serves one classification through a.decide, in process. The
 // request carries ctx, so it keeps what the caller's request context holds

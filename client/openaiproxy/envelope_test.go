@@ -36,7 +36,7 @@ func TestErrorEnvelope_UpstreamPassthroughVerbatim(t *testing.T) {
 	body := `{"error":{"message":"No available providers","type":"server_error","code":"no_available_provider"}}`
 	err := &core.Error{Stage: core.StageUpstream, Status: 503, Err: errors.New("route preview returned 503"), Body: body}
 
-	env := options{}.errorEnvelope(nil, err)
+	env := options{}.errorEnvelope(err)
 	e := errObj(env, t)
 	// Router's fields pass through verbatim.
 	if e["message"] != "No available providers" || e["type"] != "server_error" || e["code"] != "no_available_provider" {
@@ -53,7 +53,7 @@ func TestErrorEnvelope_UpstreamPassthroughVerbatim(t *testing.T) {
 }
 
 func TestErrorEnvelope_GatewayNonCoreError(t *testing.T) {
-	env := options{}.errorEnvelope(nil, errors.New("boom"))
+	env := options{}.errorEnvelope(errors.New("boom"))
 	e := errObj(env, t)
 	if e["message"] != "boom" || e["type"] != "gateway_error" {
 		t.Errorf("error = %#v", e)
@@ -65,7 +65,7 @@ func TestErrorEnvelope_GatewayNonCoreError(t *testing.T) {
 
 func TestErrorEnvelope_GatewayStageInternal(t *testing.T) {
 	err := &core.Error{Stage: core.StageInternal, Err: errors.New("generate ephemeral key")}
-	env := options{}.errorEnvelope(nil, err)
+	env := options{}.errorEnvelope(err)
 	if errObj(env, t)["type"] != "gateway_error" {
 		t.Errorf("type = %v, want gateway_error", errObj(env, t)["type"])
 	}
@@ -78,7 +78,7 @@ func TestErrorEnvelope_UpstreamNonJSONBody(t *testing.T) {
 	err := &core.Error{Stage: core.StageUpstream, Status: 502, Err: errors.New("provider returned 502"), Body: "<html>502 Bad Gateway</html>"}
 
 	// Non-verbose (gateway): synthesized error, raw body NOT echoed.
-	env := options{}.errorEnvelope(nil, err)
+	env := options{}.errorEnvelope(err)
 	if errObj(env, t)["type"] != "upstream_error" {
 		t.Errorf("type = %v, want upstream_error", errObj(env, t)["type"])
 	}
@@ -87,7 +87,7 @@ func TestErrorEnvelope_UpstreamNonJSONBody(t *testing.T) {
 	}
 
 	// Verbose (sidecar): raw body echoed under _0g.
-	venv := options{verboseUpstreamErrors: true}.errorEnvelope(nil, err)
+	venv := options{verboseUpstreamErrors: true}.errorEnvelope(err)
 	if got := meta(venv, t)["upstream_body"]; got != "<html>502 Bad Gateway</html>" {
 		t.Errorf("upstream_body = %v, want the raw body", got)
 	}
@@ -172,32 +172,16 @@ func noSealableReq() wire.Request {
 }
 
 // No candidate to seal to and plaintext not permitted: a 503 with code
-// no_encrypted_provider, attributed to the gateway. The message suggests
-// X-0G-Encrypted-Transit: preferred only where sending it would let the request
-// through — a surface with a cleartext path, and a caller that sent no such
-// header itself.
+// no_encrypted_provider, attributed to the gateway, that suggests no header — it
+// reaches only a caller who could not have gone out in the clear.
 func TestErrorEnvelope_NoSealableProvider(t *testing.T) {
 	_, err := core.NewWithResolver(failingResolver{0}).Complete(context.Background(), noSealableReq())
 	if !errors.Is(err, core.ErrNoSealableProvider) {
 		t.Fatalf("Complete err = %v, want ErrNoSealableProvider", err)
 	}
-	cleartext := http.NotFoundHandler()
-	for name, tc := range map[string]struct {
-		o         options
-		header    string
-		wantOffer bool
-	}{
-		"gateway, no header":        {options{cleartext: cleartext}, "", true},
-		"gateway, caller preferred": {options{cleartext: cleartext}, "preferred", false},
-		"gateway, caller required":  {options{cleartext: cleartext}, "required", false},
-		"sidecar (no cleartext)":    {options{verboseUpstreamErrors: true}, "", false},
-	} {
-		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-		if tc.header != "" {
-			r.Header.Set(HeaderEncryptedTransit, tc.header)
-		}
+	for name, o := range map[string]options{"gateway": {cleartext: http.NotFoundHandler()}, "sidecar": {verboseUpstreamErrors: true}} {
 		rec := httptest.NewRecorder()
-		tc.o.writeError(rec, r, err)
+		o.writeError(rec, err)
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: status = %d, want 503", name, rec.Code)
 		}
@@ -209,34 +193,10 @@ func TestErrorEnvelope_NoSealableProvider(t *testing.T) {
 		if e["code"] != "no_encrypted_provider" || e["type"] != "gateway_error" || meta(env, t)["source"] != "gateway" {
 			t.Errorf("%s: envelope = %#v", name, env)
 		}
-		if offered := strings.Contains(e["message"].(string), "preferred"); offered != tc.wantOffer {
-			t.Errorf("%s: message offers preferred = %v, want %v: %q", name, offered, tc.wantOffer, e["message"])
+		if strings.Contains(e["message"].(string), "X-0G-Encrypted-Transit") {
+			t.Errorf("%s: message suggests a header: %q", name, e["message"])
 		}
 	}
-
-	// The router's required vetoes the downgrade, so it is not offered either.
-	_, err = core.NewWithResolver(requiredResolver{}).Complete(context.Background(), noSealableReq())
-	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	rec := httptest.NewRecorder()
-	options{cleartext: cleartext}.writeError(rec, r, err)
-	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "preferred") {
-		t.Errorf("router required: status %d, body %s; want a 503 that does not offer preferred", rec.Code, rec.Body.String())
-	}
-}
-
-// requiredResolver returns an empty list from a router that says required.
-type requiredResolver struct{}
-
-func (requiredResolver) Resolve(context.Context, endpoint.Endpoint, wire.Request) (core.Candidates, error) {
-	return requiredCands{}, nil
-}
-
-type requiredCands struct{}
-
-func (requiredCands) Len() int                 { return 0 }
-func (requiredCands) EncryptedTransit() string { return core.TransitRequired }
-func (requiredCands) Provider(context.Context, int) (core.Provider, error) {
-	return core.Provider{}, errors.New("unreachable")
 }
 
 // A walk that tried candidates keeps the last one's own failure: its status and,
@@ -246,9 +206,8 @@ func TestErrorEnvelope_TriedCandidateKeepsItsFailure(t *testing.T) {
 	if errors.Is(err, core.ErrNoSealableProvider) {
 		t.Fatalf("err = %v, want the candidate's own failure", err)
 	}
-	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	rec := httptest.NewRecorder()
-	options{cleartext: http.NotFoundHandler()}.writeError(rec, r, err)
+	options{cleartext: http.NotFoundHandler()}.writeError(rec, err)
 	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "quote endpoint busy") {
 		t.Errorf("status %d, body %s; want the candidate's 429 and its error object", rec.Code, rec.Body.String())
 	}

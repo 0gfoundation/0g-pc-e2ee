@@ -122,6 +122,12 @@ type candidateWalk struct {
 	// own verification refused it (ErrProviderRefused); such a walk is never
 	// downgraded to plaintext (downgradeUnsent).
 	refused bool
+	// notDeclined is set once a sealed attempt failed with anything but a 429 or
+	// 503 status — a 500, a transport failure, a body that would not open. A walk
+	// whose every attempt was declined that way may still go out in the clear
+	// (downgradeUnsent); one with any other failure may not, because the provider
+	// may have run the request.
+	notDeclined bool
 }
 
 // limit is the walk's budget, defaulted.
