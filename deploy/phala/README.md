@@ -934,7 +934,10 @@ it). Search there by `request_id` or `router_request_id`.
   fails its readiness check rather than going live without logs. The workflow
   passes both keys even while the secrets are unset, so turning the push on or
   off changes values only and the key list stays the one the GATEWAY record was
-  made for.
+  made for. The flip side: from the workflow change on, every deploy carries the
+  two keys, an older release included, so its app-compose is new and needs a
+  GATEWAY record of its own ([blue-green.md](./blue-green.md), "Publish the
+  gateway record first").
 
 **Telling the router (`X-0G-Client-IP`).** By default the router sees every request
 through the gateway as coming from this CVM's egress address, so its per-IP limits put
