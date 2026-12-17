@@ -67,6 +67,20 @@ type ResponseMeta struct {
 	// path that produced the delivered response, so it never reflects a discarded
 	// fallback attempt.
 	Header http.Header
+
+	// Attempts counts the attempts this call started against a provider: one per
+	// candidate the fallback chain reached, plus a stale-key re-seal. Unlike the
+	// fields above it is kept on failure too, so a front end can log how far down
+	// the chain a failed request got. Zero when no candidate was attempted (the
+	// route preview offered none, or none could be materialized).
+	Attempts int
+
+	// LastProvider is the address the most recent attempt was sealed to, kept on
+	// failure too. On success it equals Provider. Like Provider it is the client's
+	// own resolution, never an upstream claim; unlike Provider it is for operator
+	// logs, not for a caller-facing header (see openaiproxy.setProvider for why a
+	// failed request names no provider to its caller).
+	LastProvider string
 }
 
 // WithResponseMeta returns a context carrying a sink the core fills with
@@ -96,5 +110,15 @@ func recordMeta(ctx context.Context, provider Provider, header http.Header) {
 		m.ResKey = header.Get(headerResKey)
 		m.Provider = provider.Address
 		m.Header = header.Clone()
+	}
+}
+
+// recordAttempt notes one attempt against provider in the sink carried by ctx,
+// if one is attached. Called at the start of every attempt, so a request that
+// fails still records how many attempts it made and the last address it tried.
+func recordAttempt(ctx context.Context, provider Provider) {
+	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
+		m.Attempts++
+		m.LastProvider = provider.Address
 	}
 }

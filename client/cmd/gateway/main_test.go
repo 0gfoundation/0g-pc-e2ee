@@ -490,6 +490,47 @@ func TestGatewayAccessLog(t *testing.T) {
 	}
 }
 
+// A request relayed to the router in the clear logs the router's status and its
+// X-Request-ID (recorded by the reverse proxy's ModifyResponse), and the transit
+// status the response was stamped with.
+func TestGatewayAccessLogPassthroughUpstream(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-ID", "rtr-models-7")
+		http.Error(w, "nope", http.StatusNotImplemented)
+	}))
+	defer upstream.Close()
+	gw := httptest.NewServer(newHandler(sealedClients(routeClient(), nil), mustURL(t, upstream.URL), testOrigins(), "", "", noInFlightCap, nil, nil, nil, logger))
+	defer gw.Close()
+
+	resp, err := http.Get(gw.URL + "/v1/models")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	resp.Body.Close()
+	gw.Close()
+
+	lines := splitLogLines(buf.String())
+	if len(lines) != 1 {
+		t.Fatalf("want 1 log line, got %d:\n%s", len(lines), buf.String())
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatalf("log line is not JSON: %v", err)
+	}
+	want := map[string]any{
+		"upstream_status":   float64(http.StatusNotImplemented),
+		"router_request_id": "rtr-models-7",
+		"transit":           "plaintext",
+	}
+	for k, v := range want {
+		if rec[k] != v {
+			t.Errorf("%s = %v, want %v (%s)", k, rec[k], v, lines[0])
+		}
+	}
+}
+
 // An empty metrics address disables the endpoint; the returned stop must still
 // be a safe no-op the caller can defer unconditionally.
 func TestStartMetricsDisabled(t *testing.T) {

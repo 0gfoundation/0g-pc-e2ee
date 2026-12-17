@@ -373,6 +373,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			writeGatewayError(w, http.StatusBadRequest, "request body is not a JSON object")
 			return
 		}
+		noteModel(r.Context(), req["model"])
 		// `stream` is parsed for EVERY surface, so a malformed value gets one
 		// answer whichever one the caller hit. What a true means is the surface's
 		// property: a mode to serve where ep.Streams, and a caller error where it
@@ -413,6 +414,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		// user, who can fetch and audit the §8 signature from the broker.
 		meta := &core.ResponseMeta{}
 		ctx = core.WithResponseMeta(ctx, meta)
+		noteMeta(ctx, meta)
 		// The caller's header may permit a downgrade when nothing can be
 		// sealed; see transitFallback.
 		fallback := o.transitFallback(w, r, body)
@@ -424,6 +426,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		resp, err := c.Complete(ctx, req)
+		noteSealedOutcome(ctx, meta, http.StatusOK, err)
 		if fallback != nil && fallback(err) {
 			// Not recorded as a completion: nothing was sealed or sent, and the
 			// request is now the cleartext path's (counted in
@@ -651,6 +654,7 @@ func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep
 		flusher.Flush()
 		return nil
 	})
+	noteSealedOutcome(ctx, meta, http.StatusOK, err)
 	if fallback != nil && !wroteHeader && fallback(err) {
 		// Answered before any frame: nothing was sent, so the request can still
 		// go out in the clear. Not a completion, as in Register.
@@ -778,6 +782,7 @@ func forwardCleartext(w http.ResponseWriter, r *http.Request, body []byte, h htt
 
 // writeErrorObject emits a JSON error response body at the given status.
 func writeErrorObject(w http.ResponseWriter, code int, body map[string]any) {
+	noteErrorBody(w, body)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
