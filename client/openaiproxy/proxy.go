@@ -457,7 +457,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			// encrypted_transit_decisions_total instead).
 			return
 		}
-		recordCompletion(err)
+		recordCompletion(ctx, err)
 		if err != nil {
 			o.writeError(w, r, err)
 			return
@@ -585,17 +585,22 @@ func streamRequested(req wire.Request) (bool, error) {
 // gateway-side fault is countable apart from a router/provider one. A success
 // carries neutral source/stage; a non-core error (should not occur on this path)
 // is attributed to the gateway with an "unknown" stage rather than dropped.
-func recordCompletion(err error) {
-	if err == nil {
-		metrics.Completion("success", "none", "none")
+//
+// Under HoldCompletion the outcome is kept for the holder to count or drop.
+func recordCompletion(ctx context.Context, err error) {
+	result, source, stage := "success", "none", "none"
+	if err != nil {
+		result, source, stage = "error", "gateway", "unknown"
+		var e *core.Error
+		if errors.As(err, &e) {
+			source, stage = e.Source(), e.Stage
+		}
+	}
+	if h, ok := ctx.Value(heldCompletionKey{}).(*HeldCompletion); ok && h != nil {
+		h.set, h.result, h.source, h.stage = true, result, source, stage
 		return
 	}
-	var e *core.Error
-	if errors.As(err, &e) {
-		metrics.Completion("error", e.Source(), e.Stage)
-		return
-	}
-	metrics.Completion("error", "gateway", "unknown")
+	metrics.Completion(result, source, stage)
 }
 
 // statusFor maps a Complete failure to an HTTP status. A non-2xx provider status
@@ -684,7 +689,7 @@ func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep
 		// go out in the clear. Not a completion, as in Register.
 		return
 	}
-	recordCompletion(err)
+	recordCompletion(ctx, err)
 	if err != nil {
 		if !wroteHeader {
 			// Nothing sent yet — a normal error response with a real status.
@@ -844,6 +849,7 @@ func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 // broker's fault attribution), which must be set before writeErrorObject writes
 // the status line.
 func (o options) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	noteUpstreamError(r.Context(), err)
 	setPassthrough(w, upstreamHeader(err))
 	writeErrorObject(w, statusFor(err), o.errorEnvelope(r, err))
 }

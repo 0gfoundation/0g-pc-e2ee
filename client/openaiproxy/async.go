@@ -116,7 +116,7 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 		if fallback != nil && fallback(err) {
 			return // not a completion; see Register
 		}
-		recordCompletion(err)
+		recordCompletion(ctx, err)
 		if err != nil {
 			o.writeError(w, r, err)
 			return

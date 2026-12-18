@@ -161,7 +161,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 		// only on a transient provider status (429 / 5xx).
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSSELine))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
-		return retryableStatus(resp.StatusCode), &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Header: resp.Header.Clone()}
+		return retryableStatus(resp.StatusCode), &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Answer: true, Header: resp.Header.Clone()}
 	}
 	// A 200 that is not an event stream (a provider that ignored stream:true) would
 	// be read as zero frames and silently yield an empty stream; fail loud. Nothing

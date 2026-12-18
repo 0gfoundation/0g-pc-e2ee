@@ -215,7 +215,8 @@ differently, because the router is untrusted and must never be able to make a
 sealed model's prompt go out in the clear:
 
 - **The caller**, through its own `X-0G-Encrypted-Transit` request header, which the
-  gateway reads directly. This is the only thing that can permit plaintext.
+  gateway reads directly. For a model the caller names, this is the only thing that
+  can permit plaintext ("0g/auto": see below).
 - **The router**, which merges the account's and the API key's routing rules with that
   header and returns the result as `encrypted_transit` in the route-preview reply. The
   gateway lets this value make the requirement **stricter only**: under its `required`
@@ -231,6 +232,16 @@ what protects the caller — the gateway would ignore a laxer router value anywa
 only keeps the Console from offering a setting that could never take effect.
 Loosening from the Console would need a statement the router cannot forge; that is a
 separate design.
+
+**"0g/auto" is the exception, because there the caller names no model.** The router
+chooses it, and may choose one this gateway does not seal; the request then goes out
+in the clear without any header from the caller. With `-auto-retry` (off by default)
+that can also happen after a sealed attempt: when the chosen model refuses the request
+as too long or for a parameter, the gateway may send it once more to the next model the
+router names, sealed or not. This gives the router nothing new, as it could have named
+the unsealed model first. Under `required`, the caller's or the router's, neither
+happens: only a model the gateway seals is used. A caller that needs "0g/auto"
+encrypted sends `X-0G-Encrypted-Transit: required`.
 
 **`preferred` gives no confidentiality from the router.** Whether a candidate can be
 prepared for sealing is decided by things the router controls: the candidate list
@@ -255,7 +266,7 @@ separate design.
 | caller's header | router says | the gateway |
 |---|---|---|
 | `off` | anything | forwards the request to the router in the clear at once, without a preview (`forwardOff`). The router still merges that header with the account's and key's rules and refuses the plaintext request (`403 encrypted_transit_mismatch`) if either requires encryption |
-| `preferred` | not `required` | seals; if no candidate could be prepared for sealing (no key, a quote that could not be fetched) and nothing was sent, forwards in the clear marked `X-0G-Encrypted-Transit-Reason: no_encrypted_provider` (`core.ErrNoEncryptedProvider`). Never after a sealed request was sent (a provider may be serving it), after the walk budget ran out, after this gateway's own verification refused a candidate, or for a caller that went away. The router decides whether anything can be sealed, so this gives no confidentiality from the router (above) |
+| `preferred` | not `required` | seals; if no candidate could be prepared for sealing (no key, a quote that could not be fetched) and nothing was sent, forwards in the clear marked `X-0G-Encrypted-Transit-Reason: no_encrypted_provider` (`core.ErrNoEncryptedProvider`). Never after a sealed request was sent (a provider may be serving it; the "0g/auto" retry, above, is separate), after the walk budget ran out, after this gateway's own verification refused a candidate, or for a caller that went away. The router decides whether anything can be sealed, so this gives no confidentiality from the router (above) |
 | absent, `required`, or unreadable | not `required` | seals, as before: a model with nothing to seal to is an error |
 | any | `required` | seals; the router lists only providers that can be sealed to (none → its `503 no_provider_for_encrypted_transit` is relayed) |
 
@@ -281,7 +292,8 @@ stricter value added after this build — and is counted in
 
 Every inference response carries `X-0G-Encrypted-Transit-Status: encrypted | plaintext`
 (the same statement as the older `X-0G-E2EE: sealed | none`, still sent during the
-transition). Requests sent in the clear or refused because of `encrypted_transit` are
+transition). For a "0g/auto" request that was retried it covers both attempts:
+`encrypted` only if neither went out in the clear. Requests sent in the clear or refused because of `encrypted_transit` are
 counted in `zg_gateway_encrypted_transit_decisions_total{outcome,policy,reason}`, its
 `policy` label bounded to `off` / `preferred` / `required` / `unknown`. The
 `no_encrypted_provider` rows are worth an alert (see `deploy/grafana/README.md`): a

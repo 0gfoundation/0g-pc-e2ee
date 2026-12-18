@@ -100,6 +100,12 @@ type Error struct {
 	// must not echo it to end users, while a single-user sidecar can opt in to
 	// surfacing it (openaiproxy.WithVerboseUpstreamErrors).
 	Body string
+	// Answer says Body is a non-200 reply to the sealed request or to its route
+	// preview, so in routed mode one that came through the router. False for a
+	// reply to a fetch of a provider's key or quote, which goes to the provider's
+	// own endpoint, and not set for an async job submit or a 200 that is not a
+	// stream.
+	Answer bool
 	// Header is the upstream (router) response header block for a reply built from
 	// a real upstream response — non-2xx or a malformed 2xx. Nil for a transport
 	// failure that never produced a response. Like the success-path
@@ -855,7 +861,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// back only on a transient status (429 / 5xx).
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamErrorBytes))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
-		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Header: resp.Header.Clone()}
+		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Answer: true, Header: resp.Header.Clone()}
 		return nil, retryableStatus(resp.StatusCode), e
 	}
 

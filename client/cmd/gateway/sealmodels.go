@@ -324,39 +324,60 @@ func (s sealModels) dispatchAuto(sealed, cleartext http.Handler, auto *autoRoute
 		if auto != nil && reason == "" && isAutoRequest(r, model) {
 			// Counted once the request is over, whichever path ends it.
 			rec := &autoOutcome{ResponseWriter: w, status: http.StatusOK, tier: requestedTierLabel(model)}
-			w = rec
 			defer func() {
 				metrics.AutoRouted(autoTaskLabel(rec.Header().Get(openaiproxy.HeaderAutoTask)), rec.tier, rec.model, rec.status)
 			}()
-			out, chosen, ok := auto.resolve(rec, r, model, buf)
+			choice, ok := auto.resolve(rec, r, model, buf)
 			if !ok {
 				return
 			}
-			buf, model = out, chosen
-			rec.model = chosen
-			// The model is routing's choice now, not the caller's: a refusal
-			// downstream must not suggest "0g/auto" back to it.
-			r = openaiproxy.MarkAutoRouted(r)
-			r.Body = io.NopCloser(bytes.NewReader(buf))
-			r.ContentLength = int64(len(buf))
-			r.Header.Set("Content-Length", strconv.Itoa(len(buf)))
+			rec.model = choice.model
+			// The seal decision is counted before the request is served, as for
+			// any other request — or, under the retry, handed to it to count for
+			// the attempt whose answer the caller gets.
+			send := func(w http.ResponseWriter, r *http.Request, model string, body []byte, decided func(sealDecision)) {
+				// The model is routing's choice now, not the caller's: a refusal
+				// downstream must not suggest "0g/auto" back to it.
+				r = openaiproxy.MarkAutoRouted(r)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				r.ContentLength = int64(len(body))
+				r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+				h, count := s.route(sealed, cleartext, model, "")
+				decided(sealDecision{count: count, passthrough: !s.seals(model)})
+				h.ServeHTTP(w, r)
+			}
+			retry := auto.retry && retryAllowed(r, choice.req)
+			// Not kept past here: see retryModel.
+			choice.req = nil
+			if retry {
+				auto.serveWithRetry(rec, r, choice, send)
+				return
+			}
+			send(rec, r, choice.model, choice.body, func(d sealDecision) { d.count() })
+			return
 		}
-
-		// Three cases, and only the last one reaches the router.
-		switch {
-		case reason != "":
-			// Could not tell. Seal, which is what this request got yesterday.
-			metrics.RecordSealDecision(s.label(model), "sealed", reason)
-			sealed.ServeHTTP(w, r)
-		case s.seals(model):
-			metrics.RecordSealDecision(s.label(model), "sealed", "in_allowlist")
-			sealed.ServeHTTP(w, r)
-		default:
-			// A model we positively read and positively do not seal.
-			metrics.RecordSealDecision(s.label(model), "passthrough", "not_in_allowlist")
-			cleartext.ServeHTTP(w, r)
-		}
+		h, count := s.route(sealed, cleartext, model, reason)
+		count()
+		h.ServeHTTP(w, r)
 	})
+}
+
+// route picks the handler for a request whose model reading (modelOf) gave
+// model and reason, and returns with it the seal decision to count for it —
+// separately, so that an auto request sent twice counts the one attempt whose
+// answer the caller got.
+func (s sealModels) route(sealed, cleartext http.Handler, model, reason string) (http.Handler, func()) {
+	// Three cases, and only the last one reaches the router.
+	switch {
+	case reason != "":
+		// Could not tell. Seal, which is what this request got yesterday.
+		return sealed, func() { metrics.RecordSealDecision(s.label(model), "sealed", reason) }
+	case s.seals(model):
+		return sealed, func() { metrics.RecordSealDecision(s.label(model), "sealed", "in_allowlist") }
+	default:
+		// A model we positively read and positively do not seal.
+		return cleartext, func() { metrics.RecordSealDecision(s.label(model), "passthrough", "not_in_allowlist") }
+	}
 }
 
 // modelOf extracts the request's model, or names the reason it could not.
