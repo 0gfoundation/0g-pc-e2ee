@@ -99,6 +99,15 @@ var noFileSealedModels = map[string]bool{
 	"qwen3-embedding-8b":   true, // embeddings: no messages
 	"qwen3-embedding-0.6b": true, // embeddings: no messages
 	"vela-2.0-9b":          true, // /v1/decisions
+	// /v1/images/generations: input_modalities ["text"], and the body is a
+	// prompt with no messages, so HasFilePart never fires on it.
+	"z-image-turbo": true,
+	// /v1/audio/transcriptions: input_modalities ["audio"], and the body is a
+	// multipart form with no messages. ("file" in its supported_parameters is
+	// that form's audio field, not a file input modality.) Two ids, for the
+	// reason TestDeployedSealListsSealBothWhisperIds gives.
+	"whisper-large-v3":        true,
+	"openai/whisper-large-v3": true,
 }
 
 // envSealModels reads a deploy target's seal list out of its env file.
