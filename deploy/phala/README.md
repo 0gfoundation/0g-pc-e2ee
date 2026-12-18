@@ -1283,6 +1283,16 @@ to, and the catalog entry's `type` is not the router's service type (`glm-5.3` i
 such an entry is sealed but listed without `e2ee`, which clients read as not
 encrypted. To have the catalog say a model is sealed, name it in the list.
 
+**A catalog the gateway cannot rewrite is refused, not relayed.** The router is the
+party this field keeps honest, so a 2xx in an encoding other than identity, a body
+over 8 MiB, one that is not JSON or whose `data` is not a list, and any 3xx come back
+as a 502 rather than with the router's own `e2ee` in them. The request is sent whole
+and unconditional (no `Range`, no `If-*`); the response is always re-encoded, so a
+repeated key or a case variant (`E2EE`, `ID`, `Data`) leaves only the gateway's
+reading; and it carries `Cache-Control: no-cache` and no `ETag` / `Last-Modified` /
+`Expires`, so no client keeps a stamped list past a change to the seal list. A
+bare top-level array is stamped like `data`.
+
 The field is a statement about this gateway's policy, not a receipt:
 `X-0G-Encrypted-Transit-Status` on the response says what happened to a given
 request. To check a deployment:
