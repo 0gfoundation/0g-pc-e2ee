@@ -1257,6 +1257,40 @@ image, rather than anything wrong with this endpoint. Tell the two apart from
 "boot chain not in the allowlist" log line to look for — that one belongs to warn mode;
 under enforce the refusal is a verification failure like any other.
 
+## Model catalog (`e2ee` on `GET /v1/models`)
+
+The router's model list passes through this gateway, and on the way the gateway
+writes each entry's `e2ee` field from `ZG_GATEWAY_SEAL_MODELS`
+(`client/cmd/gateway/catalogstamp.go`). Whatever the router put there is replaced
+or removed, so the catalog cannot disagree with what this gateway seals, and each
+side of a blue/green pair answers with its own list.
+
+| `ZG_GATEWAY_SEAL_MODELS` | `e2ee` on an entry |
+|---|---|
+| empty (nothing sealed) | `none` |
+| a model list | `required` for a listed id, `none` for the rest |
+| a list with a `<service type>:*` entry | `required` for a listed id, **no field** for the rest |
+| `*` | no field |
+
+The auto model (`0g/auto`) never gets the field: the gateway picks a concrete model
+before it looks at the list. Ids match case-insensitively and exactly, before alias
+resolution, in the default and the `?legacy=true` view alike.
+
+**A `<service type>:*` entry decides routing only; it never makes the catalog say
+`required`.** Whether it covers a model depends on the surface the request is sent
+to, and the catalog entry's `type` is not the router's service type (`glm-5.3` is
+`chat` in the legacy view), so the gateway does not guess. A model covered only by
+such an entry is sealed but listed without `e2ee`, which clients read as not
+encrypted. To have the catalog say a model is sealed, name it in the list.
+
+The field is a statement about this gateway's policy, not a receipt:
+`X-0G-Encrypted-Transit-Status` on the response says what happened to a given
+request. To check a deployment:
+
+```bash
+curl -s https://<DOMAIN>/v1/models | jq -c '.data[] | {id, e2ee}'
+```
+
 ## Pin the image digest
 
 > **Development phase:** the checked-in compose currently references the gateway
