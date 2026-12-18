@@ -96,7 +96,7 @@ func TestTransit_CallerOffForwards(t *testing.T) {
 	for _, tc := range []struct {
 		ep   endpoint.Endpoint
 		body string
-	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}, {endpoint.AsyncImage, transitURL}} {
+	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}, {endpoint.AsyncImage, transitURL}, {endpoint.Image, transitURL}} {
 		res := &transitResolver{transit: core.TransitRequired}
 		rec, ct := serveTransit(t, tc.ep, res, true, " Off ", tc.body)
 		if !ct.hit || ct.body != tc.body || res.resolved || res.previewed {
@@ -181,6 +181,71 @@ func TestTransit_UnsealableAsyncURL(t *testing.T) {
 	res := &transitResolver{transit: core.TransitOff}
 	if rec, ct := serveTransit(t, endpoint.AsyncImage, res, true, "required", transitURL); !refused(rec, ct) || res.previewed {
 		t.Errorf("caller required: status %d, previewed %v", rec.Code, res.previewed)
+	}
+}
+
+// A sync image request asking for a URL cannot be sealed either. The caller's
+// own preferred permits plaintext, so it goes out in the clear, marked, as the
+// async submit does — unless the router says required, or answers the preview
+// definitively. Without that permission (no header, an unreadable one,
+// required) the sync surface stays sealed by default: refused, with nothing
+// previewed or sent.
+func TestTransit_UnsealableSyncURL(t *testing.T) {
+	for _, routerSays := range []string{core.TransitPreferred, "", core.TransitOff} {
+		res := &transitResolver{transit: routerSays}
+		rec, ct := serveTransit(t, endpoint.Image, res, true, "preferred", transitURL)
+		if !ct.hit || ct.body != transitURL || rec.Header().Get(HeaderEncryptedTransitReason) != "response_format=url" ||
+			!res.previewed || res.resolved {
+			t.Errorf("router %q: cleartext %v body %q, Reason %q, previewed %v, resolved %v (status %d %s)",
+				routerSays, ct.hit, ct.body, rec.Header().Get(HeaderEncryptedTransitReason), res.previewed, res.resolved, rec.Code, rec.Body)
+		}
+	}
+
+	rec, ct := serveTransit(t, endpoint.Image, &transitResolver{transit: core.TransitRequired}, true, "preferred", transitURL)
+	var out map[string]map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != http.StatusBadRequest || ct.hit || out["error"]["code"] != "encrypted_transit_unsupported_feature" ||
+		out["error"]["param"] != "response_format" || !strings.Contains(rec.Body.String(), "b64_json") {
+		t.Errorf("router required: status %d, cleartext %v, body %s; want the required refusal", rec.Code, ct.hit, rec.Body)
+	}
+
+	// A definitive preview answer is relayed, as for the async submit.
+	bad := &core.Error{Stage: core.StageUpstream, Status: 401, Err: errors.New("route preview failed"),
+		Body: `{"error":{"message":"bad key","code":"invalid_api_key"}}`}
+	if rec, ct := serveTransit(t, endpoint.Image, &transitResolver{err: bad}, true, "preferred", transitURL); rec.Code != 401 || ct.hit {
+		t.Errorf("preview 401: status %d, cleartext %v; want 401 relayed", rec.Code, ct.hit)
+	}
+
+	const hint = `X-0G-Encrypted-Transit: preferred`
+	for _, tc := range []struct {
+		header   string
+		wantHint bool
+	}{{"", true}, {"prefer", true}, {"required", false}} {
+		res := &transitResolver{transit: core.TransitOff}
+		rec, ct := serveTransit(t, endpoint.Image, res, true, tc.header, transitURL)
+		if rec.Code != http.StatusBadRequest || ct.hit || res.previewed || res.resolved {
+			t.Errorf("header %q: status %d, cleartext %v, previewed %v, resolved %v; want refused, nothing sent",
+				tc.header, rec.Code, ct.hit, res.previewed, res.resolved)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, "b64_json") || strings.Contains(body, hint) != tc.wantHint {
+			t.Errorf("header %q: body %s; want b64_json named, header hint %v", tc.header, body, tc.wantHint)
+		}
+	}
+
+	// Without a cleartext path (the sidecar) the header is not acted on, and
+	// nothing points at it.
+	res := &transitResolver{transit: core.TransitOff}
+	rec, ct = serveTransit(t, endpoint.Image, res, false, "preferred", transitURL)
+	if rec.Code != http.StatusBadRequest || ct.hit || res.previewed || strings.Contains(rec.Body.String(), hint) {
+		t.Errorf("no cleartext path: status %d, cleartext %v, previewed %v, body %s", rec.Code, ct.hit, res.previewed, rec.Body)
+	}
+
+	// b64_json under preferred is untouched: the sealed path, downgraded only
+	// when nothing could be sealed (TestTransit_CallerPreferredDowngrades).
+	res = &transitResolver{transit: core.TransitOff}
+	rec, _ = serveTransit(t, endpoint.Image, res, true, "preferred", transitAsync)
+	if !res.resolved || rec.Header().Get(HeaderEncryptedTransitReason) != "no_encrypted_provider" {
+		t.Errorf("b64_json: resolved %v, Reason %q; want the sealed path", res.resolved, rec.Header().Get(HeaderEncryptedTransitReason))
 	}
 }
 

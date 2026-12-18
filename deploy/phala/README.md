@@ -673,6 +673,13 @@ for models listed in `ZG_GATEWAY_SEAL_MODELS` (SPEC §7.5):
 - A job id without a key segment is polled in the clear, as before. Async image
   edits and video are not sealed.
 
+`POST /v1/images/generations` (sync) refuses `response_format: "url"` with `400`
+unless the caller's own `X-0G-Encrypted-Transit` header permits plaintext: `off`
+forwards it at once; `preferred` forwards it in the clear like the async submit above
+(marked `X-0G-Encrypted-Transit-Reason: response_format=url`, refused with
+`400 encrypted_transit_unsupported_feature` when the router says `required`). With no
+header the request stays sealed by default, and the `400` says which header to send.
+
 ### Without a domain (dev / smoke test)
 
 To boot a build in a CVM without owning a zone, deploy the gateway *alone* — drop

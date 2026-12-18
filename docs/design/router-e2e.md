@@ -267,6 +267,13 @@ gateway asks the router with one preview for this request only; it relays a defi
 answer (a 4xx, or `503 no_provider_for_encrypted_transit`) and otherwise — a 5xx after
 retries, no answer — forwards as before.
 
+A sync image request (`POST /v1/images/generations`) asking for `url` takes the same
+path only under the caller's `preferred`, which is the caller permitting plaintext.
+Without it — no header, an unreadable one, `required` — it is refused with `400` as
+before (SPEC §7.1), and the message names `X-0G-Encrypted-Transit: preferred` to a
+caller that sent no readable header. The sync surface never forwarded `url` in the
+clear, so unlike the async submit it stays sealed by default.
+
 The router's value is folded where it enters (`route.normalizeTransit`) onto `off` /
 `preferred` / `required` / absent; any other value reads as `required` — most likely a
 stricter value added after this build — and is counted in
