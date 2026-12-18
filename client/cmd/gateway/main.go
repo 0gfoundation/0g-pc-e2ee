@@ -997,8 +997,10 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	sealingOn := policy.sealingOn()
 	routerProxy := newRouterProxy(routerTarget, logger)
 	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, routerProxy)
+	// The catalog's `e2ee` field is written UNDER the cache (catalogstamp.go), so
+	// a cached body is stamped once per fill.
 	cachedPassthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone,
-		policy.newCatalogCache().wrap(routerProxy))
+		policy.newCatalogCache().wrap(policy.sealModels.stampCatalog(routerProxy)))
 	mux := http.NewServeMux()
 	// Mount the sealed inference path behind the gateway's front-door credential
 	// gate. The gate is a cheap presence/shape check (reject missing credentials

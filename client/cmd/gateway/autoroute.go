@@ -224,7 +224,14 @@ func newAutoRouter(routerTarget *url.URL, s sealModels, classifier string, logge
 func isAutoRequest(r *http.Request, model string) bool {
 	return r.Method == http.MethodPost &&
 		(r.URL.Path == endpoint.Chat.Path || r.URL.Path == endpoint.Anthropic.Path) &&
-		strings.EqualFold(strings.TrimSpace(model), autoModel)
+		isAutoModel(model)
+}
+
+// isAutoModel reports whether model names auto routing. The catalog's `e2ee`
+// field (catalogstamp.go) reads it too, so the two cannot disagree on which
+// model the dispatcher replaces before it consults the seal list.
+func isAutoModel(model string) bool {
+	return strings.EqualFold(strings.TrimSpace(model), autoModel)
 }
 
 // resolve chooses the model for an auto request and returns body with `model`
