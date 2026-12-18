@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -49,13 +52,32 @@ import (
 //
 // Whatever the router put in the field is replaced or removed, never kept.
 //
-// # When the body cannot be read
+// # When the body cannot be read: refuse
 //
-// A response that is not a 200, is encoded in anything but gzip or identity,
-// is over catalogCacheMaxBody, or is not a `{"data":[…]}` object is passed on
-// as it arrived. That leaves the router's own field, if it sends one, which is
-// the state before this existed; once the router stops publishing it, the
-// fallback is no field, which clients read as "not encrypted".
+// The router is the party this field exists to keep honest, so anything the
+// gateway cannot stamp is refused (502), never relayed with the router's own
+// field in it. That covers a 2xx in an encoding other than identity (the
+// gateway asks for none, and the Transport decodes the gzip it asks for
+// itself), a body over catalogCacheMaxBody, one that is not JSON, one whose
+// `data` is not a list, and any 3xx (a redirect elsewhere would hand the
+// client an unstamped list). An error status is relayed as it is: no client
+// reads a model list out of it.
+//
+// The request is made whole and unconditional (no Range, no If-*), so the
+// router cannot answer with a 206 or 304 that bypasses the rewrite, and the
+// response carries no validator or lifetime the router chose: ETag,
+// Last-Modified and Expires are dropped and Cache-Control is no-cache, so a
+// client does not keep a stamped list past a change to the seal list.
+//
+// # One reading for every parser
+//
+// A stamped body is always re-encoded from its parsed form, never relayed as
+// it arrived, so a repeated key collapses to the one the gateway stamped and a
+// first-wins parser cannot read the router's. Keys that a case-insensitive
+// decoder (Go's encoding/json matching a struct tag) would take for `data`,
+// `id` or `e2ee` are removed, so it cannot read a different list, a different
+// id, or a different claim. A top-level array, which web-ui's router client
+// also accepts, is stamped like `data`.
 
 // catalogModelsPath is the one catalog read whose entries carry `e2ee`.
 const catalogModelsPath = "/v1/models"
@@ -97,6 +119,15 @@ func (s sealModels) catalogPolicy(id string) string {
 // reader.
 func (s sealModels) stampCatalog(proxy *httputil.ReverseProxy) http.Handler {
 	stamping := *proxy
+	rewrite := proxy.Rewrite
+	stamping.Rewrite = func(pr *httputil.ProxyRequest) {
+		if rewrite != nil {
+			rewrite(pr)
+		}
+		for _, h := range catalogDroppedRequestHeaders {
+			pr.Out.Header.Del(h)
+		}
+	}
 	base := proxy.ModifyResponse
 	stamping.ModifyResponse = func(resp *http.Response) error {
 		if base != nil {
@@ -108,134 +139,173 @@ func (s sealModels) stampCatalog(proxy *httputil.ReverseProxy) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == catalogModelsPath {
-			stamping.ServeHTTP(w, r)
+			gz := acceptsGzip(r.Header.Get("Accept-Encoding"))
+			stamping.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), catalogGzipKey{}, gz)))
 			return
 		}
 		proxy.ServeHTTP(w, r)
 	})
 }
 
-// stampModelList rewrites resp's body in place. It returns an error only when
-// the upstream body could not be read, which is a broken response either way.
+// catalogDroppedRequestHeaders make the router's answer a whole, fresh,
+// uncompressed 200. Without Accept-Encoding the Transport asks for gzip itself
+// and decodes it, so the body arrives as identity.
+var catalogDroppedRequestHeaders = []string{
+	"Accept-Encoding", "Range", "If-Range",
+	"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since",
+}
+
+// catalogDroppedResponseHeaders describe the router's bytes or its choice of
+// lifetime, neither of which holds for the stamped body.
+var catalogDroppedResponseHeaders = []string{
+	"ETag", "Last-Modified", "Expires", "Age",
+	"Content-Range", "Accept-Ranges",
+	"Content-MD5", "Digest", "Content-Digest", "Repr-Digest",
+}
+
+// catalogGzipKey carries whether the CLIENT accepts gzip to ModifyResponse,
+// which sees only the outbound request.
+type catalogGzipKey struct{}
+
+// errCatalogUnstampable is a router answer the gateway refuses rather than
+// relay with the router's own `e2ee` in it. ReverseProxy's ErrorHandler turns
+// it into the passthrough's 502 and logs it.
+var errCatalogUnstampable = errors.New("router model list could not be stamped")
+
+// stampModelList rewrites resp's body in place, or returns
+// errCatalogUnstampable for an answer that must not reach the client.
 func (s sealModels) stampModelList(resp *http.Response) error {
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return fmt.Errorf("%w: status %d", errCatalogUnstampable, resp.StatusCode)
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return nil
 	}
-	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
-	if enc != "" && enc != "identity" && enc != "gzip" {
-		return nil
+	if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+		return fmt.Errorf("%w: content encoding %q", errCatalogUnstampable, ce)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, catalogCacheMaxBody+1))
+	_ = resp.Body.Close()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errCatalogUnstampable, err)
 	}
 	if len(raw) > catalogCacheMaxBody {
-		// Too large to hold: hand on what was read and the rest as it comes.
-		resp.Body = struct {
-			io.Reader
-			io.Closer
-		}{io.MultiReader(bytes.NewReader(raw), resp.Body), resp.Body}
-		return nil
+		return fmt.Errorf("%w: body over %d bytes", errCatalogUnstampable, catalogCacheMaxBody)
 	}
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(raw))
-
-	plain := raw
-	if enc == "gzip" {
-		zr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil
-		}
-		plain, err = io.ReadAll(io.LimitReader(zr, catalogCacheMaxBody+1))
-		if err != nil || len(plain) > catalogCacheMaxBody {
-			return nil
-		}
+	out, err := s.stampModelJSON(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errCatalogUnstampable, err)
 	}
-	out, changed := s.stampModelJSON(plain)
-	if !changed {
-		return nil
-	}
-	if enc == "gzip" {
+	resp.Header.Del("Content-Encoding")
+	if gz, _ := resp.Request.Context().Value(catalogGzipKey{}).(bool); gz {
 		var buf bytes.Buffer
 		zw := gzip.NewWriter(&buf)
-		if _, err := zw.Write(out); err != nil {
-			return nil
-		}
+		_, _ = zw.Write(out)
 		if err := zw.Close(); err != nil {
-			return nil
+			return fmt.Errorf("%w: %v", errCatalogUnstampable, err)
 		}
 		out = buf.Bytes()
+		resp.Header.Set("Content-Encoding", "gzip")
 	}
+	for _, h := range catalogDroppedResponseHeaders {
+		resp.Header.Del(h)
+	}
+	resp.Header.Set("Cache-Control", "no-cache")
+	addVary(resp.Header, "Accept-Encoding")
 	resp.Body = io.NopCloser(bytes.NewReader(out))
 	resp.ContentLength = int64(len(out))
 	resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
-	// The router's validator names its own bytes, not these.
-	resp.Header.Del("ETag")
 	return nil
 }
 
-// stampModelJSON returns body with every entry's `e2ee` set from the seal
-// list, and whether anything changed. An unchanged body is returned as is, so
-// a listing that already agrees is passed on byte for byte.
-//
-// Entries are re-encoded from json.RawMessage, so every other value keeps its
-// exact bytes (no float64 round trip for a large number); only key order and
-// whitespace can change.
-func (s sealModels) stampModelJSON(body []byte) ([]byte, bool) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(body, &top); err != nil {
-		return body, false
-	}
-	var data []json.RawMessage
-	if err := json.Unmarshal(top["data"], &data); err != nil || data == nil {
-		return body, false
-	}
-	changed := false
-	for i, raw := range data {
-		var entry map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &entry); err != nil || entry == nil {
-			continue
-		}
-		var id string
-		want := ""
-		if err := json.Unmarshal(entry["id"], &id); err == nil {
-			want = s.catalogPolicy(id)
-		}
-		var have string
-		cur, present := entry[catalogE2EEField]
-		if present {
-			if json.Unmarshal(cur, &have) != nil {
-				have = "\x00" // not a string: never equal to a value we write
+// addVary adds name to Vary unless some Vary value already lists it.
+func addVary(h http.Header, name string) {
+	for _, v := range h.Values("Vary") {
+		for _, f := range strings.Split(v, ",") {
+			if f = strings.TrimSpace(f); f == "*" || strings.EqualFold(f, name) {
+				return
 			}
 		}
-		if (want == "" && !present) || (want != "" && present && have == want) {
+	}
+	h.Add("Vary", name)
+}
+
+// stampModelJSON returns body re-encoded with every entry's `e2ee` set from the
+// seal list: a `{"data":[…]}` object (a `data` of null, or no `data` at all, is
+// a list of nothing) or a bare array. Anything else is an error.
+//
+// Values are carried as json.RawMessage, so their bytes survive (no float64
+// round trip for a large number); key order and whitespace do not.
+func (s sealModels) stampModelJSON(body []byte) ([]byte, error) {
+	if t := bytes.TrimLeft(body, " \t\r\n"); len(t) > 0 && t[0] == '[' {
+		var data []json.RawMessage
+		if err := json.Unmarshal(body, &data); err != nil {
+			return nil, err
+		}
+		if err := s.stampEntries(data); err != nil {
+			return nil, err
+		}
+		return marshalNoEscape(data)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, err
+	}
+	if top == nil {
+		return nil, errors.New("not a JSON object or array")
+	}
+	for k := range top {
+		if k != "data" && strings.EqualFold(k, "data") {
+			delete(top, k)
+		}
+	}
+	if raw, ok := top["data"]; ok {
+		var data []json.RawMessage
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return nil, fmt.Errorf("data: %w", err)
+		}
+		if data != nil {
+			if err := s.stampEntries(data); err != nil {
+				return nil, err
+			}
+			enc, err := marshalNoEscape(data)
+			if err != nil {
+				return nil, err
+			}
+			top["data"] = enc
+		}
+	}
+	return marshalNoEscape(top)
+}
+
+// stampEntries rewrites each object entry in place: every key a parser could
+// read as `e2ee`, and every case variant of `id`, removed, then the gateway's
+// value set from the exact `id`. An entry that is not an object carries no
+// field and is left as it is.
+func (s sealModels) stampEntries(data []json.RawMessage) error {
+	for i, raw := range data {
+		var entry map[string]json.RawMessage
+		if json.Unmarshal(raw, &entry) != nil || entry == nil {
 			continue
 		}
-		if want == "" {
-			delete(entry, catalogE2EEField)
-		} else {
-			entry[catalogE2EEField] = json.RawMessage(strconv.Quote(want))
+		for k := range entry {
+			if strings.EqualFold(k, catalogE2EEField) || (k != "id" && strings.EqualFold(k, "id")) {
+				delete(entry, k)
+			}
+		}
+		var id string
+		if json.Unmarshal(entry["id"], &id) == nil {
+			if want := s.catalogPolicy(id); want != "" {
+				entry[catalogE2EEField] = json.RawMessage(strconv.Quote(want))
+			}
 		}
 		enc, err := marshalNoEscape(entry)
 		if err != nil {
-			return body, false
+			return err
 		}
 		data[i] = enc
-		changed = true
 	}
-	if !changed {
-		return body, false
-	}
-	encData, err := marshalNoEscape(data)
-	if err != nil {
-		return body, false
-	}
-	top["data"] = encData
-	out, err := marshalNoEscape(top)
-	if err != nil {
-		return body, false
-	}
-	return out, true
+	return nil
 }
 
 // marshalNoEscape is json.Marshal without HTML escaping, so a `&` in a
