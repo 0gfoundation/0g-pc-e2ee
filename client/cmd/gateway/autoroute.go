@@ -46,6 +46,20 @@ import (
 // does not seal is refused, not forwarded. Without it, "0g/auto" promises no
 // encryption and the chosen model is dispatched as any request naming it.
 //
+// # Tiers
+//
+// "0g/auto-eco", "0g/auto-perf" and every other "0g/auto-…" name are auto
+// requests too. Which of them exist is the router's to say: both previews name
+// the model the caller asked for, the router ranks the models for that tier, and
+// it answers 404 to a name it does not know — on the precheck, where there is one,
+// so before the opening is sent to be classified. A new tier is routed without a change here.
+// The tier the router says it applied is reported in X-0G-Auto-Tier and the
+// metrics when it is one this build knows (autoTierLabel); a request that fails
+// before the model-choice preview says so is counted under the tier its name asks
+// for (requestedTierLabel). The tier has no say in anything else: the task does not
+// depend on it (one classification serves every tier), and neither do the
+// sealing rules.
+//
 // # The classification
 //
 // The opening (classifierSystemBytes + classifierUserBytes, truncated) goes to
@@ -86,8 +100,10 @@ import (
 // decides whether it does anything (the precheck answers 404 or 400 when off).
 
 const (
-	// autoModel is the model id that asks for auto routing.
-	autoModel = "0g/auto"
+	// autoModel is the model id that asks for auto routing, and
+	// autoTierPrefix starts the ids that ask for it in a tier (see "Tiers").
+	autoModel      = "0g/auto"
+	autoTierPrefix = autoModel + "-"
 	// autoGeneral is the task for a request that was not classified.
 	autoGeneral = "general"
 
@@ -220,16 +236,22 @@ func newAutoRouter(routerTarget *url.URL, s sealModels, classifier string, logge
 	}
 }
 
-// isAutoRequest reports whether r is a chat request naming "0g/auto".
+// autoModelName is model as it is compared and sent to the router: trimmed and
+// lowercased.
+func autoModelName(model string) string { return strings.ToLower(strings.TrimSpace(model)) }
+
+// isAutoRequest reports whether r is a chat request naming "0g/auto" or a tier
+// of it ("0g/auto-…", whether or not the router knows that tier).
 func isAutoRequest(r *http.Request, model string) bool {
+	name := autoModelName(model)
 	return r.Method == http.MethodPost &&
 		(r.URL.Path == endpoint.Chat.Path || r.URL.Path == endpoint.Anthropic.Path) &&
-		strings.EqualFold(strings.TrimSpace(model), autoModel)
+		(name == autoModel || strings.HasPrefix(name, autoTierPrefix))
 }
 
-// resolve chooses the model for an auto request and returns body with `model`
-// rewritten to it. On ok=false the response has been written.
-func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte) (out []byte, model string, ok bool) {
+// resolve chooses the model for an auto request naming requested, and returns
+// body with `model` rewritten to it. On ok=false the response has been written.
+func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, body []byte) (out []byte, model string, ok bool) {
 	ep := endpoint.Chat
 	if r.URL.Path == endpoint.Anthropic.Path {
 		ep = endpoint.Anthropic
@@ -239,6 +261,7 @@ func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte
 		openaiproxy.WriteError(w, http.StatusBadRequest, "gateway", "request body is not a JSON object")
 		return nil, "", false
 	}
+	requested = autoModelName(requested)
 	opening := parseOpening(req)
 	cred := openaiproxy.Credential(r)
 	// classified: this conversation's opening has gone to the classifier,
@@ -267,7 +290,7 @@ func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte
 		if p, ok := req["provider"]; ok {
 			preReq = wire.Request{"provider": p}
 		}
-		pre, status, rbody, rh, err := a.preview(r, cred, ep, map[string]any{"precheck": true}, preReq)
+		pre, status, rbody, rh, err := a.preview(r, cred, ep, requested, map[string]any{"precheck": true}, preReq)
 		if err != nil {
 			openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
 			return nil, "", false
@@ -315,11 +338,21 @@ func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte
 	if len(opening.media) > 0 {
 		auto["input_modalities"] = opening.media
 	}
-	sel, status, rbody, rh, err := a.preview(r, cred, ep, auto, req)
+	sel, status, rbody, rh, err := a.preview(r, cred, ep, requested, auto, req)
 	if err != nil {
 		fail()
 		openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
 		return nil, "", false
+	}
+	// The tier is the router's word, so only a known one is repeated to the
+	// caller. A refusal carries none and keeps the requested tier in the metric;
+	// a choice made without one is counted as that.
+	tier := autoTierLabel(sel.Auto.Tier)
+	if tier != "none" || sel.Auto.Model != "" {
+		w.tier = tier
+	}
+	if isAutoTier(tier) {
+		w.Header().Set(openaiproxy.HeaderAutoTier, tier)
 	}
 	if status != http.StatusOK || sel.Auto.Model == "" {
 		fail()
@@ -351,7 +384,7 @@ func (a *autoRouter) resolve(w http.ResponseWriter, r *http.Request, body []byte
 		return nil, "", false
 	}
 	w.Header().Set(openaiproxy.HeaderAutoModel, model)
-	a.logger.Debug("auto routing", "task", task, "model", model, "classified", classified, "classified_in_clear", inClear)
+	a.logger.Debug("auto routing", "task", task, "tier", w.tier, "model", model, "classified", classified, "classified_in_clear", inClear)
 	return out, model, true
 }
 
@@ -587,14 +620,17 @@ type autoPreviewResponse struct {
 	EncryptedTransit string `json:"encrypted_transit"`
 	Auto             struct {
 		Model string `json:"model"`
+		// Tier is the tier the router applied, absent from a router without
+		// tiers. Of any type, so that an odd one is not a failed request.
+		Tier any `json:"tier"`
 	} `json:"auto"`
 }
 
-// preview calls the router's route preview for "0g/auto" with req stripped as
-// the sealed path strips it (the whole request for the model choice, only its
-// provider object for the precheck). A non-200 answer is returned, not an
-// error.
-func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint, auto map[string]any, req wire.Request) (
+// preview calls the router's route preview for model — the auto model the
+// caller named (autoModelName) — with req stripped as the sealed path strips it
+// (the whole request for the model choice, only its provider object for the
+// precheck). A non-200 answer is returned, not an error.
+func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint, model string, auto map[string]any, req wire.Request) (
 	pr autoPreviewResponse, status int, body []byte, header http.Header, err error) {
 	payload := map[string]any{}
 	if req != nil {
@@ -602,7 +638,7 @@ func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint,
 			payload[k] = v
 		}
 	}
-	payload["model"] = autoModel
+	payload["model"] = model
 	payload["service_type"] = ep.ServiceType
 	// Name the surface for chat too: an omitted api_format previews either
 	// one, and a model that serves only /v1/messages must not be chosen for
@@ -726,13 +762,53 @@ func autoTaskLabel(t string) string {
 	return "none"
 }
 
+// isAutoTier reports whether t is a tier this build knows.
+func isAutoTier(t string) bool {
+	switch t {
+	case "eco", "balanced", "performance":
+		return true
+	}
+	return false
+}
+
+// autoTierLabel bounds the tier the router answered for metrics.AutoRouted: a
+// known tier, "none" when it named none, "other" for anything else.
+func autoTierLabel(tier any) string {
+	if tier == nil || tier == "" {
+		return "none"
+	}
+	if t, ok := tier.(string); ok && isAutoTier(t) {
+		return t
+	}
+	return "other"
+}
+
+// requestedTierLabel is the tier the caller's model name asks for, for
+// metrics.AutoRouted on a request that fails before the model-choice preview
+// names one (the precheck's is not read: a cached task skips it). Without it, a
+// tier with no model to offer would not show as failing. A name this build does
+// not know is "other", so a caller cannot add label values.
+func requestedTierLabel(model string) string {
+	switch autoModelName(model) {
+	case autoModel:
+		return "balanced"
+	case autoTierPrefix + "eco":
+		return "eco"
+	case autoTierPrefix + "perf":
+		return "performance"
+	}
+	return "other"
+}
+
 // autoOutcome records, for metrics.AutoRouted, the status written for an auto
-// request and the model it was dispatched as. It passes Flush through for
-// streams, and Unwrap for http.ResponseController.
+// request, its tier (requestedTierLabel until the model-choice preview
+// answers, then autoTierLabel) and the model it was dispatched as. It passes
+// Flush through for streams, and Unwrap for http.ResponseController.
 type autoOutcome struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	tier        string
 	model       string
 }
 

@@ -1412,13 +1412,247 @@
       "description": "Status class of the response the gateway wrote (ok < 400, client_error 4xx, server_error 5xx). A stream that fails after its 200 counts as ok."
     },
     {
+      "id": 406,
+      "type": "timeseries",
+      "title": "Auto-routed requests by tier",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (tier) (rate(zg_gateway_auto_routed_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "{{tier}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Rate by tier: what the router says it applied or, for a request that failed before it said so, what the model name asks for. \"none\": the router chose a model and named no tier (tiers off); \"other\": a tier or name this gateway does not know."
+    },
+    {
+      "id": 407,
+      "type": "timeseries",
+      "title": "Auto-routed requests by tier and chosen model",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (tier, model) (rate(zg_gateway_auto_routed_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "{{tier}} / {{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Rate by tier and the model the router chose for it: the ranking of each tier at work."
+    },
+    {
+      "id": 408,
+      "type": "timeseries",
+      "title": "Auto-routed failures by tier and result",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (tier, result) (rate(zg_gateway_auto_routed_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\", result!=\"ok\"}[$__rate_interval]))",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "{{tier}} / {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Rate of requests answered 4xx (client_error) or 5xx (server_error), by tier. A tier that has no model to offer shows here, and so do callers refused for their own key or rules. While the router's tiers are off, every \"0g/auto-eco\" and \"0g/auto-perf\" request is a client_error here, and early \"0g/auto\" failures are \"balanced\"."
+    },
+    {
       "id": 200,
       "type": "row",
       "title": "Route preview \u2014 the uncached control plane",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 47,
+        "y": 55,
         "w": 24,
         "h": 1
       },
@@ -1434,7 +1668,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 56,
         "w": 5,
         "h": 6
       },
@@ -1501,7 +1735,7 @@
       },
       "gridPos": {
         "x": 5,
-        "y": 48,
+        "y": 56,
         "w": 5,
         "h": 6
       },
@@ -1568,7 +1802,7 @@
       },
       "gridPos": {
         "x": 10,
-        "y": 48,
+        "y": 56,
         "w": 7,
         "h": 6
       },
@@ -1645,7 +1879,7 @@
       },
       "gridPos": {
         "x": 17,
-        "y": 48,
+        "y": 56,
         "w": 7,
         "h": 6
       },
@@ -1733,7 +1967,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 62,
         "w": 12,
         "h": 6
       },
@@ -1810,7 +2044,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 54,
+        "y": 62,
         "w": 12,
         "h": 6
       },
@@ -1884,7 +2118,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 60,
+        "y": 68,
         "w": 24,
         "h": 1
       },
@@ -1900,7 +2134,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 61,
+        "y": 69,
         "w": 5,
         "h": 6
       },
@@ -1967,7 +2201,7 @@
       },
       "gridPos": {
         "x": 5,
-        "y": 61,
+        "y": 69,
         "w": 5,
         "h": 6
       },
@@ -2046,7 +2280,7 @@
       },
       "gridPos": {
         "x": 10,
-        "y": 61,
+        "y": 69,
         "w": 7,
         "h": 6
       },
@@ -2123,7 +2357,7 @@
       },
       "gridPos": {
         "x": 17,
-        "y": 61,
+        "y": 69,
         "w": 7,
         "h": 6
       },
@@ -2211,7 +2445,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 67,
+        "y": 75,
         "w": 8,
         "h": 6
       },
@@ -2299,7 +2533,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 67,
+        "y": 75,
         "w": 8,
         "h": 6
       },
@@ -2387,7 +2621,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 67,
+        "y": 75,
         "w": 8,
         "h": 6
       },
@@ -2464,7 +2698,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 73,
+        "y": 81,
         "w": 8,
         "h": 6
       },
@@ -2549,7 +2783,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 79,
+        "y": 87,
         "w": 24,
         "h": 1
       },
@@ -2565,7 +2799,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 80,
+        "y": 88,
         "w": 6,
         "h": 6
       },
@@ -2632,7 +2866,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 80,
+        "y": 88,
         "w": 9,
         "h": 6
       },
@@ -2709,7 +2943,7 @@
       },
       "gridPos": {
         "x": 15,
-        "y": 80,
+        "y": 88,
         "w": 9,
         "h": 6
       },
@@ -2786,7 +3020,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 86,
+        "y": 94,
         "w": 8,
         "h": 8
       },
@@ -2874,7 +3108,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 86,
+        "y": 94,
         "w": 8,
         "h": 8
       },
@@ -2955,7 +3189,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 86,
+        "y": 94,
         "w": 4,
         "h": 8
       },
@@ -3018,7 +3252,7 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 86,
+        "y": 94,
         "w": 4,
         "h": 8
       },
@@ -3078,7 +3312,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 94,
+        "y": 102,
         "w": 24,
         "h": 1
       },
@@ -3094,7 +3328,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 95,
+        "y": 103,
         "w": 4,
         "h": 6
       },
@@ -3157,7 +3391,7 @@
       },
       "gridPos": {
         "x": 4,
-        "y": 95,
+        "y": 103,
         "w": 4,
         "h": 6
       },
@@ -3220,7 +3454,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 95,
+        "y": 103,
         "w": 4,
         "h": 6
       },
@@ -3283,7 +3517,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 95,
+        "y": 103,
         "w": 6,
         "h": 6
       },
@@ -3360,7 +3594,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 95,
+        "y": 103,
         "w": 6,
         "h": 6
       },
@@ -3445,7 +3679,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 101,
+        "y": 109,
         "w": 24,
         "h": 1
       },
@@ -3461,7 +3695,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 102,
+        "y": 110,
         "w": 4,
         "h": 6
       },
@@ -3524,7 +3758,7 @@
       },
       "gridPos": {
         "x": 4,
-        "y": 102,
+        "y": 110,
         "w": 4,
         "h": 6
       },
@@ -3587,7 +3821,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 102,
+        "y": 110,
         "w": 6,
         "h": 6
       },
@@ -3664,7 +3898,7 @@
       },
       "gridPos": {
         "x": 14,
-        "y": 102,
+        "y": 110,
         "w": 6,
         "h": 6
       },
@@ -3741,7 +3975,7 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 102,
+        "y": 110,
         "w": 4,
         "h": 6
       },
@@ -3805,7 +4039,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 108,
+        "y": 116,
         "w": 24,
         "h": 6
       },
@@ -3880,7 +4114,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 114,
+        "y": 122,
         "w": 24,
         "h": 1
       },
@@ -3896,7 +4130,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 115,
+        "y": 123,
         "w": 6,
         "h": 6
       },
@@ -3963,7 +4197,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 115,
+        "y": 123,
         "w": 9,
         "h": 6
       },
@@ -4051,7 +4285,7 @@
       },
       "gridPos": {
         "x": 15,
-        "y": 115,
+        "y": 123,
         "w": 9,
         "h": 6
       },
@@ -4139,7 +4373,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 121,
+        "y": 129,
         "w": 12,
         "h": 8
       },
@@ -4224,7 +4458,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 129,
+        "y": 137,
         "w": 24,
         "h": 1
       },
@@ -4240,7 +4474,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 130,
+        "y": 138,
         "w": 8,
         "h": 6
       },
@@ -4317,7 +4551,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 130,
+        "y": 138,
         "w": 8,
         "h": 6
       },
@@ -4394,7 +4628,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 130,
+        "y": 138,
         "w": 8,
         "h": 6
       },

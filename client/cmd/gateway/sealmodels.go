@@ -293,9 +293,10 @@ func (s sealModels) dispatch(sealed, cleartext http.Handler) http.Handler {
 }
 
 // dispatchAuto is dispatch with the "0g/auto" layer (autoroute.go): a chat
-// request naming that model first has its model chosen and rewritten, and is
-// then dispatched as a request naming the chosen model. auto is nil when
-// every model is sealed or none is, which is when newAutoRouter returns nil.
+// request naming it, or a tier of it, first has its model chosen and
+// rewritten, and is then dispatched as a request naming the chosen model. auto
+// is nil when every model is sealed or none is, which is when newAutoRouter
+// returns nil.
 func (s sealModels) dispatchAuto(sealed, cleartext http.Handler, auto *autoRouter) http.Handler {
 	if s.all() {
 		return sealed
@@ -322,12 +323,12 @@ func (s sealModels) dispatchAuto(sealed, cleartext http.Handler, auto *autoRoute
 		model, reason := modelOf(buf, r.Header.Get("Content-Type"), err, len(buf))
 		if auto != nil && reason == "" && isAutoRequest(r, model) {
 			// Counted once the request is over, whichever path ends it.
-			rec := &autoOutcome{ResponseWriter: w, status: http.StatusOK}
+			rec := &autoOutcome{ResponseWriter: w, status: http.StatusOK, tier: requestedTierLabel(model)}
 			w = rec
 			defer func() {
-				metrics.AutoRouted(autoTaskLabel(rec.Header().Get(openaiproxy.HeaderAutoTask)), rec.model, rec.status)
+				metrics.AutoRouted(autoTaskLabel(rec.Header().Get(openaiproxy.HeaderAutoTask)), rec.tier, rec.model, rec.status)
 			}()
-			out, chosen, ok := auto.resolve(w, r, buf)
+			out, chosen, ok := auto.resolve(rec, r, model, buf)
 			if !ok {
 				return
 			}

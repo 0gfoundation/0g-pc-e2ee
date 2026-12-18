@@ -168,11 +168,12 @@ var (
 			"with the model bucketed to the configured allowlist or \"other\".",
 	}, []string{"model", "decision", "reason"})
 	// Auto routing (cmd/gateway/autoroute.go): one per chat request naming
-	// "0g/auto", by the task it was classified as, the model the router chose
-	// for it, and how the request ended. This is the selected-model
-	// distribution: sum by (model), or by (task, model) to see the ranking at work.
+	// "0g/auto" or a tier of it ("0g/auto-…"), by the task it was classified
+	// as, its tier, the model the router chose for it, and how the request
+	// ended. This is the selected-model distribution: sum by
+	// (model), or by (task, model) to see the ranking at work.
 	//
-	// task is the classifier's tag (a fixed set of 29), "general" when the
+	// task is the classifier's tag (a fixed set of 34), "general" when the
 	// request was not classified, or "none" when it failed before a task was
 	// settled. model is the router's choice, "none" when none was chosen
 	// (the preview refused, or the gateway refused the choice), "other" past
@@ -184,15 +185,24 @@ var (
 	// "other" after that — and a misbehaving router cannot mint a series per
 	// request.
 	//
+	// tier is what the router answered: eco, balanced or performance; "none"
+	// when it chose a model and named no tier (a router without tiers); "other"
+	// for any other value. A request that failed before the model-choice preview
+	// named a tier counts under the one its model name asks for, so that a tier
+	// with no model to offer shows as failing: "0g/auto" is balanced, a name the
+	// gateway does not know is "other".
+	//
 	// result is the status class of the response this gateway wrote: ok (< 400),
 	// client_error (4xx), server_error (5xx). A stream that fails after its 200
 	// counts as ok; completions_total has that split, by source and stage.
 	autoRouted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "auto_routed_total",
-		Help: "Chat requests naming model \"0g/auto\", by classified task, the model routing chose " +
+		Help: "Chat requests naming model \"0g/auto\" or a tier of it, by classified task, tier " +
+			"(eco|balanced|performance: what the router applied, or what was asked for if it failed first; \"none\" if " +
+			"the router named none, \"other\" if unknown), the model routing chose " +
 			"(\"none\" if none was chosen, \"other\" past the label cap) and result " +
 			"(ok|client_error|server_error, from the response status).",
-	}, []string{"task", "model", "result"})
+	}, []string{"task", "tier", "model", "result"})
 
 	// Requests on a sealed surface that went to the router in the clear, or were
 	// refused, because of their encrypted_transit (0g-router #1215, G1) — by the
@@ -870,10 +880,11 @@ func autoModelLabel(model string) string {
 	return m
 }
 
-// AutoRouted counts one "0g/auto" chat request. task must already be bounded by
-// the caller (a classifier tag, "general" or "none"); model is bounded here, see
-// autoRouted. status is the response status the gateway wrote.
-func AutoRouted(task, model string, status int) {
+// AutoRouted counts one "0g/auto" chat request. task and tier must already be
+// bounded by the caller (a classifier tag, "general" or "none"; a known tier,
+// "none" or "other"); model is bounded here, see autoRouted. status is the
+// response status the gateway wrote.
+func AutoRouted(task, tier, model string, status int) {
 	result := "ok"
 	switch {
 	case status >= 500:
@@ -881,7 +892,7 @@ func AutoRouted(task, model string, status int) {
 	case status >= 400:
 		result = "client_error"
 	}
-	autoRouted.WithLabelValues(task, autoModelLabel(model), result).Inc()
+	autoRouted.WithLabelValues(task, tier, autoModelLabel(model), result).Inc()
 }
 
 // UnknownEncryptedTransit counts one route-preview answer whose

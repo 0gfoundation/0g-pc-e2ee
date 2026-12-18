@@ -38,11 +38,16 @@ type fakeAutoRouter struct {
 	decisionDelay  time.Duration
 	chosen         string // auto.model on the model-choice preview
 	selectTransit  string // encrypted_transit on the model-choice preview
+	selectStatus   int    // 0 = 200
+	selectBody     string // used when selectStatus != 0
+	tier           string // auto.tier on both previews, as raw JSON ("" = absent)
+	chatHeader     http.Header
 
 	prechecks, decisions, selects int
 	decisionHeaders               http.Header
 	decisionReq                   map[string]any
 	selectReq                     map[string]any
+	precheckModels, selectModels  []string // the previews' model, in order
 	chatBodies                    []string
 }
 
@@ -57,19 +62,31 @@ func (f *fakeAutoRouter) server(t *testing.T) *httptest.Server {
 			var body map[string]any
 			_ = json.Unmarshal(b, &body)
 			auto, _ := body["auto"].(map[string]any)
+			model, _ := body["model"].(string)
+			tier := ""
+			if f.tier != "" {
+				tier = `,"tier":` + f.tier
+			}
 			if auto["precheck"] == true {
 				f.prechecks++
+				f.precheckModels = append(f.precheckModels, model)
 				if f.precheckStatus != 0 {
 					w.WriteHeader(f.precheckStatus)
 					_, _ = io.WriteString(w, f.precheckBody)
 					return
 				}
-				_, _ = io.WriteString(w, `{"providers":[],"auto":{"enabled":true},"encrypted_transit":"`+f.transit+`"}`)
+				_, _ = io.WriteString(w, `{"providers":[],"auto":{"enabled":true`+tier+`},"encrypted_transit":"`+f.transit+`"}`)
 				return
 			}
 			f.selects++
+			f.selectModels = append(f.selectModels, model)
 			f.selectReq = body
-			_, _ = io.WriteString(w, `{"providers":[{"address":"0xp"}],"auto":{"enabled":true,"task":"x","model":"`+f.chosen+`"},"encrypted_transit":"`+f.selectTransit+`"}`)
+			if f.selectStatus != 0 {
+				w.WriteHeader(f.selectStatus)
+				_, _ = io.WriteString(w, f.selectBody)
+				return
+			}
+			_, _ = io.WriteString(w, `{"providers":[{"address":"0xp"}],"auto":{"enabled":true,"task":"x","model":"`+f.chosen+`"`+tier+`},"encrypted_transit":"`+f.selectTransit+`"}`)
 		case "/v1/decisions":
 			f.decisions++
 			if d := f.decisionDelay; d > 0 {
@@ -86,7 +103,10 @@ func (f *fakeAutoRouter) server(t *testing.T) *httptest.Server {
 				return
 			}
 			_, _ = io.WriteString(w, `{"answers":{"task":{"choice":"`+f.task+`","confidence":0.9}}}`)
-		case endpoint.Chat.Path:
+		case endpoint.Chat.Path, endpoint.Anthropic.Path:
+			for k, vs := range f.chatHeader {
+				w.Header()[k] = vs
+			}
 			f.chatBodies = append(f.chatBodies, string(b))
 			_, _ = io.WriteString(w, `{"ok":true}`)
 		default:
@@ -113,7 +133,12 @@ func autoGateway(t *testing.T, f *fakeAutoRouter) *httptest.Server {
 // -seal-models (autoGateway's) classify in the clear.
 func postAuto(t *testing.T, gwURL, body string, headers map[string]string) (*http.Response, string) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, gwURL+endpoint.Chat.Path, strings.NewReader(body))
+	return postAutoTo(t, gwURL, endpoint.Chat.Path, body, headers)
+}
+
+func postAutoTo(t *testing.T, gwURL, path, body string, headers map[string]string) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, gwURL+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer sk-user-key")
 	req.Header.Set(openaiproxy.HeaderEncryptedTransit, "preferred")
@@ -756,41 +781,42 @@ func TestIsAccountRefusal(t *testing.T) {
 	}
 }
 
-// Every auto request is counted once with the task, the chosen model and the
-// result; one that fails before a model is chosen counts as model "none".
-func TestAutoRoutedMetric(t *testing.T) {
-	// Read from the exposition, as the scraper does.
-	counter := func(task, model, result string) float64 {
-		rec := httptest.NewRecorder()
-		metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		series := `zg_gateway_auto_routed_total{model="` + model + `",result="` + result + `",task="` + task + `"} `
-		for _, line := range strings.Split(rec.Body.String(), "\n") {
-			if v, ok := strings.CutPrefix(line, series); ok {
-				f, _ := strconv.ParseFloat(v, 64)
-				return f
-			}
+// autoRoutedCount reads one auto_routed_total series from the exposition, as
+// the scraper does.
+func autoRoutedCount(task, tier, model, result string) float64 {
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	series := `zg_gateway_auto_routed_total{model="` + model + `",result="` + result + `",task="` + task + `",tier="` + tier + `"} `
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if v, ok := strings.CutPrefix(line, series); ok {
+			f, _ := strconv.ParseFloat(v, 64)
+			return f
 		}
-		return 0
 	}
+	return 0
+}
 
+// Every auto request is counted once with the task, the tier, the chosen model
+// and the result; one that fails before a model is chosen counts as model "none".
+func TestAutoRoutedMetric(t *testing.T) {
 	f := &fakeAutoRouter{task: "writing.translation_localization", chosen: "metric-test-model"}
 	gw := autoGateway(t, f)
-	before := counter("writing.translation_localization", "metric-test-model", "ok")
+	before := autoRoutedCount("writing.translation_localization", "none", "metric-test-model", "ok")
 	if resp, _ := postAuto(t, gw.URL, autoBody, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if d := counter("writing.translation_localization", "metric-test-model", "ok") - before; d != 1 {
-		t.Errorf("auto_routed_total{writing.translation_localization,metric-test-model,ok} delta = %v, want 1", d)
+	if d := autoRoutedCount("writing.translation_localization", "none", "metric-test-model", "ok") - before; d != 1 {
+		t.Errorf("auto_routed_total{writing.translation_localization,none,metric-test-model,ok} delta = %v, want 1", d)
 	}
 
 	refused := &fakeAutoRouter{precheckStatus: http.StatusForbidden, precheckBody: `{"error":{"code":"trust_mode_mismatch"}}`}
 	gw = autoGateway(t, refused)
-	before = counter("none", "none", "client_error")
+	before = autoRoutedCount("none", "balanced", "none", "client_error")
 	if resp, _ := postAuto(t, gw.URL, autoBody, nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if d := counter("none", "none", "client_error") - before; d != 1 {
-		t.Errorf("auto_routed_total{none,none,client_error} delta = %v, want 1", d)
+	if d := autoRoutedCount("none", "balanced", "none", "client_error") - before; d != 1 {
+		t.Errorf("auto_routed_total{none,balanced,none,client_error} delta = %v, want 1", d)
 	}
 }
 

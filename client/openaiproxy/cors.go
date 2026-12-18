@@ -190,7 +190,7 @@ const corsMaxAge = "43200"
 var corsExposeHeaders = strings.Join(append(
 	[]string{headerResKey, headerProvider, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
-		HeaderAutoTask, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...), ", ")
+		HeaderAutoTask, HeaderAutoTier, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...), ", ")
 
 // ParseOrigins splits a comma-separated origin allowlist into trimmed, non-empty
 // patterns. An empty (or all-blank) value yields nil — no origin matches, i.e.
