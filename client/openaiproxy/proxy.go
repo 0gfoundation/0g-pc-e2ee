@@ -379,6 +379,18 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		noteModel(r.Context(), req["model"])
+		// A sync image request asking for a URL cannot be sealed (imagePreSeal,
+		// SPEC §7.1). The caller's own preferred permits plaintext for it, so it is
+		// handled as the async submit's is (serveUnsealable): in the clear, marked,
+		// unless the router says required. Without that permission it is refused
+		// at PreSeal below, as before: this surface is sealed by default. (The
+		// async submit forwards a url request with no header too, only because
+		// those always went out in the clear.)
+		urlFormat := o.cleartext != nil && ep.Profile == wire.ProfileImage && wantsURLFormat(req)
+		if urlFormat && callerTransit(r) == core.TransitPreferred {
+			o.serveUnsealable(w, r, c, req, body, "response_format", "url", urlFormatHint)
+			return
+		}
 		// `stream` is parsed for EVERY surface, so a malformed value gets one
 		// answer whichever one the caller hit. What a true means is the surface's
 		// property: a mode to serve where ep.Streams, and a caller error where it
@@ -404,7 +416,14 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		}
 		if ep.PreSeal != nil {
 			if req, err = ep.PreSeal(req); err != nil {
-				writeGatewayError(w, http.StatusBadRequest, err.Error())
+				msg := err.Error()
+				// The url refusal, to a caller that sent no readable header: say
+				// how to permit plaintext. Not to one that sent required.
+				if urlFormat && callerTransit(r) == "" {
+					msg += `, or send the header "` + HeaderEncryptedTransit + `: ` + core.TransitPreferred +
+						`" to let this request go to the router unencrypted`
+				}
+				writeGatewayError(w, http.StatusBadRequest, msg)
 				return
 			}
 		}

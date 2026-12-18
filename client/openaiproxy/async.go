@@ -46,16 +46,22 @@ const pollTimeout = 2 * time.Minute
 //   - the caller's header says preferred, and none of the request's candidates
 //     could be prepared for sealing before anything was sent
 //     (core.ErrNoEncryptedProvider) — unless the router says required;
-//   - an async submit asking for `response_format: "url"`, which cannot be
+//   - an image request asking for `response_format: "url"`, which cannot be
 //     served sealed (the images would be published outside the channel, SPEC
-//     §7.1). It always went out in the clear; now it is refused instead under
-//     required, from the caller's header or the router (see serveUnsealable).
+//     §7.1): an async submit with or without the caller's header (it always
+//     went out in the clear), a sync one only under the caller's preferred.
+//     Either is refused instead under required, from the caller's header or the
+//     router (see serveUnsealable).
 //
 // Each is marked plaintext; the last two, which are downgrades, also carry
 // HeaderEncryptedTransitReason.
 func WithCleartext(h http.Handler) Option {
 	return func(o *options) { o.cleartext = h }
 }
+
+// urlFormatHint is what a refused `response_format: "url"` request is told to
+// send instead.
+const urlFormatHint = `use "response_format": "b64_json" to receive the images inside the encrypted channel`
 
 // registerAsync mounts an async surface's submit. Same body handling as the
 // sync surfaces (Register), then core.SubmitAsync instead of Complete.
@@ -78,8 +84,7 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 		}
 		noteModel(r.Context(), req["model"])
 		if wantsURLFormat(req) && o.cleartext != nil {
-			o.serveUnsealable(w, r, c, req, body, "response_format", "url",
-				`use "response_format": "b64_json" to receive the images inside the encrypted channel`)
+			o.serveUnsealable(w, r, c, req, body, "response_format", "url", urlFormatHint)
 			return
 		}
 		stream, err := streamRequested(req)
@@ -130,8 +135,9 @@ func registerAsync(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, o o
 }
 
 // serveUnsealable handles a request this surface cannot seal because of one of
-// its fields (field=value). Such a request always went to the router in the
-// clear; it still does, marked with HeaderEncryptedTransitReason, unless the
+// its fields (field=value): an async url submit, whatever the caller's header,
+// or a sync url request under the caller's preferred (Register). It goes to the
+// router in the clear, marked with HeaderEncryptedTransitReason, unless the
 // requirement is required — from the caller's own header, or from the router's
 // value, which it asks for with one route-preview (the router may tighten,
 // never loosen) — and then it is refused with 400
