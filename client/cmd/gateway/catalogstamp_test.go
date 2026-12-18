@@ -371,3 +371,20 @@ func TestModelsCatalogRequestIsWholeAndUnconditional(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-cache", cc)
 	}
 }
+
+// The trailing-slash spelling of the list is stamped too.
+func TestModelsCatalogTrailingSlashIsStamped(t *testing.T) {
+	router, _ := stubModels(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"id":"qwen3.6-35b-a3b","e2ee":"required"}]}`)
+	})
+	gw := catalogGateway(t, router, entryPolicy{sealModels: mustSealModels(t, "glm-5.3")})
+	resp, err := noRedirects.Get(gw.URL + catalogModelsPath + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if bytes.Contains(body, []byte("required")) {
+		t.Errorf("router claim relayed on the trailing-slash path: %s", body)
+	}
+}

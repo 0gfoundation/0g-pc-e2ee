@@ -138,8 +138,11 @@ func (s sealModels) stampCatalog(proxy *httputil.ReverseProxy) http.Handler {
 		return s.stampModelList(resp)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == catalogModelsPath {
+		// The trailing-slash spelling is the same list to a client, so it is
+		// stamped too, and asked of the router under the canonical path.
+		if r.Method == http.MethodGet && (r.URL.Path == catalogModelsPath || r.URL.Path == catalogModelsPath+"/") {
 			gz := acceptsGzip(r.Header.Get("Accept-Encoding"))
+			r = withPath(r, catalogModelsPath)
 			stamping.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), catalogGzipKey{}, gz)))
 			return
 		}
