@@ -670,6 +670,11 @@ for models listed in `ZG_GATEWAY_SEAL_MODELS` (SPEC §7.5):
   `preferred` the router decides whether anything can be sealed (it chooses the
   candidates), so `preferred` gives no confidentiality from the router — see
   `docs/design/router-e2e.md`. `X-0G-E2EE: none` is still sent alongside, for now.
+  None of this covers model "0g/auto", where the router picks the model: it may pick,
+  or with `-auto-retry` retry with, one the gateway does not seal, and the request
+  then goes out in the clear unless `encrypted_transit` is `required`. The retry is
+  off, and the compose has no variable for it: turning it on changes the compose, and
+  so its measured hash.
 - A job id without a key segment is polled in the clear, as before. Async image
   edits and video are not sealed.
 
@@ -897,7 +902,11 @@ transit verdict (`transit`, `transit_reason`, `transit_requested`), the last
 provider sealed to and the number of `attempts`, the router's `upstream_status` and
 `router_request_id`, and the error `code` and `error_source` the client was
 answered with; that is what tells why a request failed, and `router_request_id`
-finds the same request in the router's logs. For counts, and the reasons the
+finds the same request in the router's logs. An "0g/auto" refusal that `-auto-retry`
+acted on adds `auto_retry` (`<reason>:<result>`). If it was sent again, `transit`
+covers both attempts and the other fields the one answered with; the "auto retry"
+line with the same `request_id` names both models and, if the second failed, its
+status and router request id. For counts, and the reasons the
 metrics label, use what `prometheus-agent` remote-writes.
 
 **Retention.** In the CVM: plain docker logs, capped per container

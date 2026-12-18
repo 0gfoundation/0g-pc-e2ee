@@ -38,7 +38,8 @@ import (
 // rewrites `model` to that model. From there the request is exactly one that
 // named the model: dispatch seals it if the model is in -seal-models and
 // forwards it in the clear otherwise. The router never sees "0g/auto" on an
-// inference request.
+// inference request. With -auto-retry, a request the chosen model refuses may
+// be sent once more to another model, dispatched the same way (autoretry.go).
 //
 // The router is not trusted, and here it picks the model — so it would also
 // pick whether the request is sealed. Under encrypted_transit=required (the
@@ -207,8 +208,11 @@ type autoRouter struct {
 	// encrypted_transit=required it must be one this gateway seals.
 	seals    func(model string) bool
 	sealable []string
-	cache    *autoTaskCache
-	logger   *slog.Logger
+	// retry: send a request the chosen model refused once more, to another
+	// model (-auto-retry; autoretry.go).
+	retry  bool
+	cache  *autoTaskCache
+	logger *slog.Logger
 }
 
 // newAutoRouter returns nil — auto off — unless s is a model list.
@@ -257,9 +261,29 @@ func isAutoModel(model string) bool {
 	return name == autoModel || strings.HasPrefix(name, autoTierPrefix)
 }
 
+// autoChoice is what resolve decided for a request: the model, the body naming
+// it, and what a retry (autoretry.go) asks the router again with.
+type autoChoice struct {
+	ep endpoint.Endpoint
+	// req is the parsed request, for deciding whether it may be retried; the
+	// dispatch drops it before sending (see retryModel).
+	req wire.Request
+	// requested is the auto model the caller named (autoModelName).
+	requested string
+	// auto is the model-choice preview's auto object.
+	auto map[string]any
+	// transit is the encrypted_transit the model-choice preview answered.
+	transit string
+	model   string
+	body    []byte
+	// orig is the request as the caller sent it. A retry rewrites it again
+	// rather than keep body; serveWithRetry says how long it is held.
+	orig []byte
+}
+
 // resolve chooses the model for an auto request naming requested, and returns
 // body with `model` rewritten to it. On ok=false the response has been written.
-func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, body []byte) (out []byte, model string, ok bool) {
+func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, body []byte) (choice *autoChoice, ok bool) {
 	ep := endpoint.Chat
 	if r.URL.Path == endpoint.Anthropic.Path {
 		ep = endpoint.Anthropic
@@ -267,7 +291,7 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 	var req wire.Request
 	if err := json.Unmarshal(body, &req); err != nil {
 		openaiproxy.WriteError(w, http.StatusBadRequest, "gateway", "request body is not a JSON object")
-		return nil, "", false
+		return nil, false
 	}
 	requested = autoModelName(requested)
 	opening := parseOpening(req)
@@ -301,11 +325,11 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		pre, status, rbody, rh, err := a.preview(r, cred, ep, requested, map[string]any{"precheck": true}, preReq)
 		if err != nil {
 			openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
-			return nil, "", false
+			return nil, false
 		}
 		if status != http.StatusOK {
 			relayRouterError(w, status, rbody, rh)
-			return nil, "", false
+			return nil, false
 		}
 		if strings.EqualFold(pre.EncryptedTransit, "required") && !a.classifierSealed {
 			// The opening may not leave in the clear at all.
@@ -317,7 +341,7 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		if accountRefusal != nil {
 			markClassified(w, inClear)
 			relayRouterError(w, accountRefusal.status, accountRefusal.body, accountRefusal.header)
-			return nil, "", false
+			return nil, false
 		}
 		task = t
 		// A caller that went away cut the classification short; that says
@@ -350,7 +374,7 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 	if err != nil {
 		fail()
 		openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
-		return nil, "", false
+		return nil, false
 	}
 	// The tier is the router's word, so only a known one is repeated to the
 	// caller. A refusal carries none and keeps the requested tier in the metric;
@@ -366,12 +390,12 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		fail()
 		if status == http.StatusOK {
 			openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview chose no model")
-			return nil, "", false
+			return nil, false
 		}
 		relayRouterError(w, status, rbody, rh)
-		return nil, "", false
+		return nil, false
 	}
-	model = sel.Auto.Model
+	model := sel.Auto.Model
 	// The router chose the model, and with it whether dispatch seals this
 	// request or forwards it in the clear. Under encrypted_transit=required —
 	// the caller's own header, or the router's merged value, which can only be
@@ -383,17 +407,17 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		a.logger.Warn("auto routing chose a model that is not sealed under encrypted_transit=required", "model", model)
 		openaiproxy.WriteError(w, http.StatusBadGateway, "gateway",
 			"route preview chose a model that cannot be sent end-to-end encrypted, and encrypted_transit is required")
-		return nil, "", false
+		return nil, false
 	}
-	out, err = setModel(body, model)
+	out, err := setModel(body, model)
 	if err != nil {
 		fail()
 		openaiproxy.WriteError(w, http.StatusBadRequest, "gateway", "request body is not a JSON object")
-		return nil, "", false
+		return nil, false
 	}
 	w.Header().Set(openaiproxy.HeaderAutoModel, model)
 	a.logger.Debug("auto routing", "task", task, "tier", w.tier, "model", model, "classified", classified, "classified_in_clear", inClear)
-	return out, model, true
+	return &autoChoice{ep: ep, req: req, requested: requested, auto: auto, transit: sel.EncryptedTransit, model: model, body: out, orig: body}, true
 }
 
 // callerAllowsClear reports whether the caller's own X-0G-Encrypted-Transit
@@ -434,9 +458,12 @@ func markClassified(w http.ResponseWriter, inClear bool) {
 // markPlaintext overrides the sealed gate's channel markers on a response this
 // layer writes after the opening went out in the clear — both names, which
 // MarkE2EE keeps in agreement.
-func markPlaintext(w http.ResponseWriter) {
-	w.Header().Set(openaiproxy.HeaderE2EE, openaiproxy.E2EEValueNone)
-	w.Header().Set(openaiproxy.HeaderEncryptedTransitStatus, openaiproxy.TransitStatusPlaintext)
+func markPlaintext(w http.ResponseWriter) { setPlaintext(w.Header()) }
+
+// setPlaintext sets both channel markers in h to their cleartext values.
+func setPlaintext(h http.Header) {
+	h.Set(openaiproxy.HeaderE2EE, openaiproxy.E2EEValueNone)
+	h.Set(openaiproxy.HeaderEncryptedTransitStatus, openaiproxy.TransitStatusPlaintext)
 }
 
 // opening is the part of a conversation the classifier reads.

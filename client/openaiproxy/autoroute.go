@@ -8,7 +8,9 @@ import (
 // Response headers the gateway's "0g/auto" layer (cmd/gateway/autoroute.go)
 // sets: the task the conversation was classified as, the tier the router applied
 // (eco, balanced or performance; absent when it named no tier this gateway
-// knows), the model it was sent as, and — once the conversation's opening has
+// knows), the model whose answer this is — after a retry the request was sent to
+// another one too, which only the gateway's "auto retry" log line names — and,
+// once the conversation's opening has
 // been classified — whether that classification was sealed
 // (HeaderAutoClassifierE2EE: sealed or none).
 // Exposed to browsers with the rest (corsExposeHeaders).

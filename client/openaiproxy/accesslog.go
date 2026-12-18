@@ -83,6 +83,7 @@ func LogRequests(logger *slog.Logger, h http.Handler) http.Handler {
 		// runs INSIDE this wrapper, so it cannot hand anything back up, and a
 		// response header would have to be sent to the caller to be readable.
 		r, rl := withRequestLog(r)
+		rl.id = id
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, log: rl}
 		start := time.Now()
@@ -235,6 +236,8 @@ type requestLogKey struct{}
 // caller or the router chose are kept only when they are short printable ASCII
 // (logSafe), so a hostile value cannot bloat or break the log line.
 type requestLog struct {
+	// id is the line's request_id, for a handler that logs a line of its own.
+	id    string
 	shed  bool
 	model string
 	// meta is the sealed call's sink; read at log time for its attempt count and
@@ -244,6 +247,8 @@ type requestLog struct {
 	routerRequestID string
 	code            string
 	source          string
+	// autoRetry is what the gateway's auto retry did (NoteAutoRetry).
+	autoRetry string
 }
 
 // withRequestLog returns r carrying a fresh record, plus the record itself.
@@ -397,6 +402,13 @@ func logSafe(v string, max int) string {
 	return v
 }
 
+// LogSafeModel and LogSafeCode are logSafe, with the access log's bounds, for a
+// model or an error code the router chose that a handler logs on its own line.
+func LogSafeModel(v string) string { return logSafe(v, maxLoggedModelLen) }
+
+// LogSafeCode: see LogSafeModel.
+func LogSafeCode(v string) string { return logSafe(v, maxLoggedCodeLen) }
+
 func printableASCII(v string) bool {
 	for i := 0; i < len(v); i++ {
 		if v[i] < 0x20 || v[i] > 0x7e {
@@ -417,7 +429,8 @@ func printableASCII(v string) bool {
 //   - provider, attempts: the last provider the sealed call was sealed to and how
 //     many attempts it made, kept on failure too;
 //   - upstream_status, router_request_id: the router's status and X-Request-ID;
-//   - code, error_source: error.code and _0g.source of an error body.
+//   - code, error_source: error.code and _0g.source of an error body;
+//   - auto_retry: what the gateway's "0g/auto" retry did, "<reason>:<result>".
 //
 // No field is the request's or the response's content: see requestLog.
 func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Header) []slog.Attr {
@@ -440,5 +453,6 @@ func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Head
 	str("router_request_id", logSafe(l.routerRequestID, maxLoggedIDLen))
 	str("code", logSafe(l.code, maxLoggedCodeLen))
 	str("error_source", logSafe(l.source, maxLoggedCodeLen))
+	str("auto_retry", logSafe(l.autoRetry, maxLoggedCodeLen))
 	return attrs
 }

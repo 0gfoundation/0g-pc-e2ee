@@ -325,3 +325,13 @@ func TestAutoRoutedBoundsModel(t *testing.T) {
 		t.Errorf("a model seen before the cap keeps its label, got %q", got)
 	}
 }
+
+// AutoRetry keeps both labels to their closed sets.
+func TestAutoRetryLabelsBounded(t *testing.T) {
+	AutoRetry("context_length\nx", "maybe")
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), `zg_gateway_auto_retries_total{reason="other",result="other"} 1`) {
+		t.Errorf("unknown labels not bounded:\n%s", rec.Body.String())
+	}
+}

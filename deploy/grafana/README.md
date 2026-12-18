@@ -86,6 +86,28 @@ screen:
    appearing means more than 128 distinct models were seen since the gateway
    started, more than the whole chat catalog: look at what the router is
    answering, or raise `maxAutoModelLabels` if the catalog has grown past it.
+   With `-auto-retry` on, a request the chosen model refused (too long, or a
+   parameter it does not take) still
+   counts once here, under the model whose answer the caller got: the second on
+   success, the first when the retry found no model or failed too.
+   `zg_gateway_auto_retries_total{reason,result}` counts the refusals the retry
+   acted on, and what came of each (no panel yet). It is not a count of all
+   refusals: only ones the retry may act on (a 400/422 with the router's
+   refusal_reason, at most 64 KiB, uncompressed or gzip, no 1xx before it, on a
+   request that pins no provider and does not turn fallbacks off itself; an
+   account's or API key's fallback setting is not visible here). A failing route
+   preview counts as `no_alternative` too; the "auto retry" log line's `why` has
+   its status and code when the router refused it, else `preview failed`. `success` is counted
+   when the second answer starts; a stream that breaks later is still one.
+   `zg_gateway_seal_decisions_total` counts such a request once, as
+   `passthrough` if either attempt went to a model the gateway does not seal.
+   A model it seals can still be sent in the clear (`encrypted_transit` `off`, or
+   a `preferred` downgrade): that counts as `sealed` there, retried or not, and
+   shows in the next one.
+   `zg_gateway_encrypted_transit_decisions_total` is counted per attempt, so
+   such a request can count there twice. `zg_gateway_completions_total` covers
+   the sealed path only: a refused sealed attempt whose retry was answered in the
+   clear is not in it.
 4. **Route preview — the uncached control plane**: retried-preview ratio, failure
    rate, calls by outcome, preview latency p50/p99, attempts by result, and
    suppressed retries. This row exists because preview is the only outbound

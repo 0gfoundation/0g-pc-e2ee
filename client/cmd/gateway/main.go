@@ -195,6 +195,12 @@ func main() {
 	// The model that classifies a "0g/auto" conversation (autoroute.go).
 	autoClassifier := flag.String("auto-classifier-model", proxycli.EnvOr("ZG_GATEWAY_AUTO_CLASSIFIER_MODEL", defaultAutoClassifierModel),
 		"the decisions model that classifies a \"0g/auto\" conversation's opening (env ZG_GATEWAY_AUTO_CLASSIFIER_MODEL)")
+	// Whether a "0g/auto" request the chosen model refused is sent once more to
+	// another model (autoretry.go). Off by default.
+	autoRetry := flag.Bool("auto-retry", proxycli.EnvBool("ZG_GATEWAY_AUTO_RETRY", false),
+		"send a \"0g/auto\" request that the chosen model refused as too long, or for a parameter it does not take, "+
+			"once more to another model. A request that was sealed may then go out in the clear, if the router picks a model "+
+			"this gateway does not seal, unless encrypted_transit=required applies to it (env ZG_GATEWAY_AUTO_RETRY)")
 	// Directory holding the public attestation evidence bundle to serve at
 	// /evidences/ — in the TEE deployment, the `evidences` volume dstack-ingress
 	// writes, mounted read-only. Empty (the default) mounts no such route, which is
@@ -534,6 +540,7 @@ func main() {
 				openOrigins:    openOrigins,
 				sealModels:     sealModelsList,
 				autoClassifier: *autoClassifier,
+				autoRetry:      *autoRetry,
 			}),
 			withQuoter(quoter)))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
@@ -758,6 +765,8 @@ type entryPolicy struct {
 	// autoClassifier is the model that classifies "0g/auto" conversations
 	// (-auto-classifier-model); empty means defaultAutoClassifierModel.
 	autoClassifier string
+	// autoRetry turns on the "0g/auto" retry (-auto-retry; autoretry.go).
+	autoRetry bool
 	// catalogCacheTTL is how long a public catalog read is reused (catalogcache.go).
 	//
 	// ZERO MEANS defaultCatalogCacheTTL, not "off". That reads backwards for a
@@ -1073,6 +1082,9 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// "0g/auto" (autoroute.go) runs here, inside both guards for the same
 	// reason the dispatcher does: it reads the body.
 	auto := newAutoRouter(routerTarget, policy.sealModels, policy.autoClassifier, logger)
+	if auto != nil {
+		auto.retry = policy.autoRetry
+	}
 	gated.Handle("/", policy.sealModels.dispatchAuto(sealed, passthrough, auto))
 	// The body-read bound sits INSIDE the cap, so its clock starts when a slot is
 	// held — the slot is what a trickled body would otherwise keep — and outside
