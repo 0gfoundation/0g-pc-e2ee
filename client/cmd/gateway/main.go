@@ -189,7 +189,9 @@ func main() {
 			"clear, marked "+openaiproxy.HeaderE2EE+": "+openaiproxy.E2EEValueNone+"; EMPTY seals nothing, "+
 			"which makes this gateway behave as the plain router. An entry '<service type>:*' (e.g. "+
 			"'embedding:*') seals every model on that service type's surfaces; \""+sealModelsAll+"\" "+
-			"mixed with other entries is refused (env ZG_GATEWAY_SEAL_MODELS)")
+			"mixed with other entries is refused. GET /v1/models marks a listed id e2ee \"required\"; a "+
+			"'<service type>:*' entry marks no model, so name a model to have the catalog say it is sealed "+
+			"(env ZG_GATEWAY_SEAL_MODELS)")
 	// The model that classifies a "0g/auto" conversation (autoroute.go).
 	autoClassifier := flag.String("auto-classifier-model", proxycli.EnvOr("ZG_GATEWAY_AUTO_CLASSIFIER_MODEL", defaultAutoClassifierModel),
 		"the decisions model that classifies a \"0g/auto\" conversation's opening (env ZG_GATEWAY_AUTO_CLASSIFIER_MODEL)")
