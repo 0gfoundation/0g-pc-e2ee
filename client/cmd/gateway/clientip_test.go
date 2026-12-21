@@ -88,3 +88,36 @@ func TestPassthroughWithoutKeySendsNoClientIP(t *testing.T) {
 		}
 	}
 }
+
+// What docs/verifying-the-gateway.md ("Current limits") and
+// docs/why-this-is-private.md ("What we can still see") tell users: a request the
+// gateway relays as sent reaches the router with the caller's own User-Agent, next
+// to the X-0G-Client family name. Only the sealed path drops the User-Agent. If the
+// passthrough ever stops forwarding it, this fails: change those two documents
+// with it.
+func TestPassthroughRelaysTheCallersUserAgent(t *testing.T) {
+	router, last := headerRecordingRouter(t)
+	signer, err := clientip.NewSigner(testClientIPKey, mustURL(t, router.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withClientIP(signer, newHandler(sealedClients(routeClient(), nil), mustURL(t, router.URL), testOrigins(), "", "", noInFlightCap, nil, nil, nil, discardLogger()))
+
+	const ua = "claude-cli/2.1.3 (external, cli)"
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.RemoteAddr = "203.0.113.7:51000"
+	req.Header.Set("User-Agent", ua)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+
+	got := last()
+	if v := got.Get("User-Agent"); v != ua {
+		t.Errorf("router saw User-Agent %q, want the caller's %q", v, ua)
+	}
+	if v := got.Get(clientip.HeaderClient); v != "claude-code" {
+		t.Errorf("router saw %s = %q, want claude-code", clientip.HeaderClient, v)
+	}
+}

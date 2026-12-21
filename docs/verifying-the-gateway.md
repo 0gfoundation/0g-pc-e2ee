@@ -720,9 +720,15 @@ in-process SDK forms exist for ([`../client/README.md`](../client/README.md)), b
 is currently offered as a supported entry point — so if a second cleartext enclave is
 unacceptable for your use case, the hosted gateway is not the right form for you today.
 
-**Metadata is visible to the router, including your account and IP address.** The
-enclave protects what you send and what comes back, not the fact that you sent it. The
-router is 0G's and runs outside any enclave. On 0G's deployments it sees:
+**Metadata is visible to the router, including your account and IP address.** Sealing
+protects what you send and what comes back, not the fact that you sent it, and only for
+a request that was sealed. Some are not: the model list and discovery, inference for a
+model the gateway does not seal, and a request with an option the sealed channel cannot
+carry, such as `response_format: "url"` for images
+([`../deploy/phala/README.md`](../deploy/phala/README.md)). Each response that could
+carry content says which it was in its `X-0G-Encrypted-Transit-Status` header
+(`encrypted` or `plaintext`). The router is 0G's and runs outside any enclave. On 0G's
+deployments it sees:
 
 - the account you authenticate as (an API key or a wallet session), and for each request
   the model, the exact token usage it bills on, timing and packet sizes;
@@ -730,9 +736,13 @@ router is 0G's and runs outside any enclave. On 0G's deployments it sees:
   per-IP rate limits and abuse controls apply to you rather than to every gateway user at
   once, and the router may record it, as any API service does
   ([`../deploy/phala/README.md`](../deploy/phala/README.md#client-address-proxy-protocol));
-- the client program you use, as a family name (`claude-code`, `codex`, …, `other`) that
-  the gateway works out from your User-Agent inside the enclave. Your User-Agent itself
-  is not forwarded.
+- the client program you use, and some of your headers. With a sealed request the
+  gateway passes on a family name (`claude-code`, `codex`, …, `other`) that it works out
+  from your User-Agent inside the enclave, plus the `X-0G-*` routing headers, `X-Title`,
+  `HTTP-Referer` and a conversation id (`X-Session-Id`, `X-Claude-Code-Session-Id`) if
+  you send them. Apart from your credential, your other headers, User-Agent included,
+  are not sent. A request the gateway relays as you sent it (the model list, discovery,
+  a model it does not seal) carries all your headers to the router unchanged.
 
 The platform's dstack gateway, which relays your connection to the enclave, sees your
 IP address too, and it is outside the TEE.
