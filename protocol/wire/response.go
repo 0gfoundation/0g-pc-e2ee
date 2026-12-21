@@ -308,7 +308,8 @@ var mustStayCleartextInResponse = []string{"usage", "model"}
 // the router can substitute the served model back to the alias the client asked
 // for, and the resulting un-authenticated `model` is a known, documented
 // trade-off (see DefaultUnboundFields' TODO(model-binding)). `usage` has no such
-// justification — nothing downstream needs to rewrite it.
+// justification — nothing downstream needs to rewrite it. The tool profile is the
+// exception on `model`: it binds it through profileSpec.bound (SPEC §7.8).
 var mustStayBoundInResponse = []string{"usage"}
 
 // validateResponseUnboundFields rejects an unbound set that would strip the
@@ -370,8 +371,8 @@ func validateResponseUnboundFieldsFor(p Profile, unbound []string) error {
 	}
 	// The profile's bound scalar fields (see profileSpec.bound).
 	for _, f := range spec.bound {
-		if slices.Contains(unbound, f) {
-			return fmt.Errorf("%q must stay bound for the %s profile: the receiver keys a check off it, so an unbound one could be rewritten in transit with Open still succeeding", f, p)
+		if slices.Contains(unbound, f.name) {
+			return fmt.Errorf("%q must stay bound for the %s profile: the receiver keys a check off it, so an unbound one could be rewritten in transit with Open still succeeding", f.name, p)
 		}
 	}
 	// And the fields a required quantity is LOCATED in, which is the same trap
@@ -390,6 +391,14 @@ func validateResponseUnboundFieldsFor(p Profile, unbound []string) error {
 		for _, loc := range q.locators {
 			if slices.Contains(unbound, loc.field) {
 				return fmt.Errorf("%q must stay bound for the %s profile: it locates %s, and an unbound field is outside the AAD, so a router could restate the billed quantity with the client's Open and the §8 verification both still passing", loc.field, p, q.what)
+			}
+		}
+	}
+	// Last, so a field with a reason of its own is refused with that reason.
+	if spec.unboundAllowed != nil {
+		for _, f := range unbound {
+			if !slices.Contains(spec.unboundAllowed, f) {
+				return fmt.Errorf("%s-profile frame declares %q unbound; only %s may be", p, f, quotedList(spec.unboundAllowed))
 			}
 		}
 	}
@@ -570,10 +579,17 @@ func validateResponseSealedFieldsForFrame(p Profile, frame Response, fields []st
 		return err
 	}
 	// The profile's bound scalar fields stay cleartext too: sealed, they would
-	// vanish from the half the receiver compares.
+	// vanish from the half the receiver compares. A required one must also be
+	// there to compare — on every frame, so the check does not hang on `final`,
+	// which the sealer chooses.
 	for _, f := range spec.bound {
-		if slices.Contains(fields, f) {
-			return fmt.Errorf("%s-profile frames must keep %q cleartext: the receiver keys a check off it", p, f)
+		if slices.Contains(fields, f.name) {
+			return fmt.Errorf("%s-profile frames must keep %q cleartext: the receiver keys a check off it", p, f.name)
+		}
+		if f.required {
+			if _, err := cleartextString(p, frame, f.name); err != nil {
+				return err
+			}
 		}
 	}
 	rule := spec.responseFrames

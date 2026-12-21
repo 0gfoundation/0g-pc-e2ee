@@ -44,6 +44,7 @@ func TestNilSealedSetNeverLeavesPayloadCleartext(t *testing.T) {
 			`"encoding_format":"base64","dimensions":256}`,
 		wire.ProfileDecisions: `{"model":"m","state":"<user_message>fix my build</user_message>",` +
 			`"questions":{"task":{"type":"choice","criteria":{"code:debugging":"Finding a bug"}}}}`,
+		wire.ProfileTool: `{"model":"web-search","input":{"query":"q"}}`,
 	}
 
 	for _, p := range wire.Profiles() {
