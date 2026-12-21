@@ -240,7 +240,8 @@ func (s sealModels) label(model string) string {
 // 3 x MaxRequestBytes = 30 MiB: a cleartext request at this cap holds the buffer
 // plus io.ReadAll's growth slack, up to about 40 MiB. That is over the per-request
 // price but well under what a sealed request at its own cap was measured at, so
-// the sealed path, not this one, still sets the worst case.
+// the sealed path, not this one, still sets the worst case. An "0g/auto" request
+// costs more: its body is parsed to choose the model (autoretry_peak_test.go).
 const maxPassthroughBytes = 20 << 20 // 20 MiB
 
 // dispatch returns a handler that reads each request's model and sends it to

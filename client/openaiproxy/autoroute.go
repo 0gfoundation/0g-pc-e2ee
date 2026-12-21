@@ -25,7 +25,7 @@ const (
 // They are this gateway's to say: the cleartext proxy copies the router's
 // headers onto the response, where one of these would stand next to the
 // gateway's own, or in place of one it left out (a tier it does not know).
-// It sees the final response's headers only, not a 1xx's or the trailers.
+// It sees the headers only, not the trailers.
 func StripAutoHeaders(h http.Header) {
 	for name := range h {
 		// Delete the literal key, as StripCORSHeaders does and for its reason.

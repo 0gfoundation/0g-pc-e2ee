@@ -179,6 +179,12 @@ func (s *statusRecorder) WriteHeader(code int) {
 	if s.wroteHeader {
 		return
 	}
+	// A 1xx comes before the response, any number of times: the status is still
+	// to come. 101 is the exception, a final answer.
+	if code < 200 && code != http.StatusSwitchingProtocols {
+		s.ResponseWriter.WriteHeader(code)
+		return
+	}
 	s.status = code
 	s.wroteHeader = true
 	s.ResponseWriter.WriteHeader(code)

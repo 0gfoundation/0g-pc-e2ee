@@ -93,7 +93,7 @@ screen:
    `zg_gateway_auto_retries_total{reason,result}` counts the refusals the retry
    acted on, and what came of each (no panel yet). It is not a count of all
    refusals: only ones the retry may act on (a 400/422 with the router's
-   refusal_reason, at most 64 KiB, uncompressed or gzip, no 1xx before it, on a
+   refusal_reason, at most 64 KiB, uncompressed or gzip, on a
    request that pins no provider and does not turn fallbacks off itself; an
    account's or API key's fallback setting is not visible here). A failing route
    preview counts as `no_alternative` too; the "auto retry" log line's `why` has
