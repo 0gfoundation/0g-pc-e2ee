@@ -222,8 +222,8 @@ var (
 	// of these). On no_alternative and failed the caller got the first refusal.
 	// Only refusals the retry may act on are counted: with -auto-retry on, a
 	// request that pins no provider and leaves fallbacks on, a 400 or 422
-	// carrying the router's refusal_reason, no 1xx before it, at most 64 KiB,
-	// uncompressed or gzip. It is not a count of all refusals.
+	// carrying the router's refusal_reason, at most 64 KiB, uncompressed
+	// or gzip. It is not a count of all refusals.
 	autoRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "auto_retries_total",
 		Help: "\"0g/auto\" refusals (too long, or a parameter) the gateway's retry acted on, by reason " +

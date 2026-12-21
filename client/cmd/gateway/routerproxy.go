@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,6 +60,8 @@ import (
 // sealedNamespaceGuard (main.go) now folds every spelling to the registered one
 // before the mux matches, so the claim holds by construction rather than by
 // enumeration — do not narrow it back to a list.
+//
+// Mount it, or a copy with more added to it, under dropInformational.
 func newRouterProxy(target *url.URL, logger *slog.Logger) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		// Every request this proxy makes goes to the one router host, so it needs the
@@ -184,8 +189,67 @@ func newKeylessPollProxy(target *url.URL, logger *slog.Logger) http.Handler {
 			fallback(w, r, err)
 		}
 	}
-	return p
+	return dropInformational(p)
 }
+
+// dropInformational keeps the router's 1xx responses (a 100 Continue, a 103
+// Early Hints) from the caller, and from every response writer in between.
+// ReverseProxy passes each one on and then clears the header map, and with it
+// what this gateway had set for the final response: a router could take
+// X-0G-E2EE: none off a request it read just by sending a 103 first. A caller
+// that waits for a 100 still gets one, from this server once the proxy reads
+// the body; a 103's hints are lost, on purpose, though RFC 9110 (15.2) has a
+// proxy forward them.
+func dropInformational(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(&finalWriter{ResponseWriter: w, own: w.Header().Clone()}, r)
+	})
+}
+
+// finalWriter is dropInformational's writer. own is the headers as they were
+// before the proxy ran, put back in front of the router's when a 1xx cost them.
+type finalWriter struct {
+	http.ResponseWriter
+	own     http.Header
+	cleared bool
+}
+
+func (f *finalWriter) WriteHeader(code int) {
+	if code < 200 && code != http.StatusSwitchingProtocols {
+		f.cleared = true
+		return
+	}
+	f.restore()
+	f.ResponseWriter.WriteHeader(code)
+}
+
+func (f *finalWriter) restore() {
+	if !f.cleared {
+		return
+	}
+	f.cleared = false
+	h := f.Header()
+	for k, v := range f.own {
+		h[k] = append(slices.Clone(v), h[k]...)
+	}
+}
+
+// Hijack is how the proxy answers an upgrade: it takes the connection and
+// writes the 101 itself, with the headers as they are then.
+func (f *finalWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	f.restore()
+	return http.NewResponseController(f.ResponseWriter).Hijack()
+}
+
+func (f *finalWriter) Flush() {
+	if fl, ok := f.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+// Unwrap is for http.ResponseController, and for openaiproxy.WriteError, which
+// finds the request's access-log record through it.
+func (f *finalWriter) Unwrap() http.ResponseWriter { return f.ResponseWriter }
 
 var (
 	errKeylessPollSealed     = errors.New("keyless poll answered with a sealed frame")

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -47,8 +46,8 @@ import (
 // Not retried: a request whose caller pinned a provider or turned fallbacks
 // off (header or body; an account's or API key's own setting is not visible
 // here, only to the router), one whose caller has gone, a response the
-// caller has already received something of (a 1xx, a stream that fails after
-// its 200), and a refusal the gateway does not hold or cannot read (over
+// caller has already received something of (a stream that fails after its
+// 200), and a refusal the gateway does not hold or cannot read (over
 // maxRefusalBody, compressed other than gzip). Everything but a 400 or 422
 // from the first attempt passes straight through, unbuffered.
 //
@@ -274,11 +273,8 @@ func (a *autoRouter) serveWithRetry(w *autoOutcome, r *http.Request, choice *aut
 		a.noteRetry(r, reason, "success", "", choice.model, next, retryFailure{})
 	}
 	// Nothing of this attempt reaches the caller until it is known to have
-	// worked: the first refusal is still held, and a 1xx from the second must
-	// not commit to it (the caller would then get a failure in its place).
-	second := &refusalCatcher{ResponseWriter: w, catch: isFailureStatus, swallowInfo: true, onCommit: success,
-		infoKeys: append(slices.Collect(maps.Keys(base)), openaiproxy.HeaderAutoModel, openaiproxy.HeaderE2EE,
-			openaiproxy.HeaderEncryptedTransitStatus, openaiproxy.HeaderEncryptedTransitReason)}
+	// worked: the first refusal is still held.
+	second := &refusalCatcher{ResponseWriter: w, catch: isFailureStatus, onCommit: success}
 	r2, held2 := openaiproxy.HoldCompletion(r2)
 	decision, other, held = sealDecision{}, decision1, held2
 	sentTo = next
@@ -504,21 +500,13 @@ func setHeader(h, to http.Header) {
 
 // refusalCatcher holds back an attempt's response when its status is one
 // catch selects, until the retry decides whether the caller sees it. Every
-// other response — and every 1xx, after which nothing is held — passes straight
-// through. A held body is kept (keep, up to maxRefusalBody; past it the
-// response is released and passes through) or discarded.
+// other response passes straight through. A held body is kept (keep, up to
+// maxRefusalBody; past it the response is released and passes through) or
+// discarded.
 type refusalCatcher struct {
 	http.ResponseWriter
 	catch func(code int) bool
 	keep  bool
-	// swallowInfo drops 1xx instead of passing them on, and keeps catching.
-	// A reverse proxy clears the response headers after each 1xx it writes;
-	// the gateway's own (infoKeys: the auto layer's and the transit markers),
-	// as they were at the first one dropped, are put back under the final
-	// status if missing. The 1xx's own headers are not.
-	swallowInfo bool
-	infoKeys    []string
-	info        http.Header
 	// onCommit runs once, when a final status first goes to the caller.
 	onCommit  func()
 	committed bool
@@ -539,28 +527,11 @@ func (c *refusalCatcher) WriteHeader(code int) {
 			c.ResponseWriter.WriteHeader(code)
 		}
 		return
-	case code < 200 && c.swallowInfo:
-		if c.info == nil {
-			c.info = http.Header{}
-			for _, k := range c.infoKeys {
-				if v := c.Header().Values(k); len(v) > 0 {
-					c.info[http.CanonicalHeaderKey(k)] = slices.Clone(v)
-				}
-			}
-		}
-		return
 	case code < 200:
-		// Something has reached the caller; nothing is held from here on.
-		c.catch = nil
-		c.ResponseWriter.WriteHeader(code)
+		// Not a final status. None gets here from the router (dropInformational).
 		return
 	}
 	c.decided = true
-	for k, v := range c.info {
-		if _, ok := c.Header()[k]; !ok {
-			c.Header()[k] = v
-		}
-	}
 	if c.catch != nil && c.catch(code) && (!c.keep || readableEncoding(c.Header())) {
 		c.held, c.status, c.header = true, code, c.Header().Clone()
 		return

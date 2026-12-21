@@ -324,13 +324,13 @@ func retryRigHandler(t *testing.T, rr *retryRouter, retry bool, logger *slog.Log
 		}
 		rr.answer(w, r, "sealed")
 	})
-	clear := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clear := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, dropInformational(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == endpoint.Decisions.Path {
 			_, _ = io.WriteString(w, `{"answers":{"task":{"choice":"software.debugging"}}}`)
 			return
 		}
 		rr.answer(w, r, "clear")
-	}))
+	})))
 	if logger == nil {
 		logger = discardLogger()
 	}
@@ -613,9 +613,8 @@ func giveBackCase(t *testing.T, tc giveBack, reason, refusal string) {
 
 // Only a 400 or 422 whose metadata names one of the two reasons is retried.
 // Anything else — another status, a 400 without the field (even one quoting a
-// refusal's words), a body past the hold, an encoding the gateway cannot read,
-// a status after a 1xx already reached the caller — passes through as it
-// would with the retry off.
+// refusal's words), a body past the hold, an encoding the gateway cannot read
+// — passes through as it would with the retry off.
 func TestAutoRetryLeavesOtherAnswersAlone(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -637,7 +636,7 @@ func TestAutoRetryLeavesOtherAnswersAlone(t *testing.T) {
 		{"refusal at the hold", answer{status: http.StatusBadRequest, body: refusalOfSize(maxRefusalBody)}, true},
 		{"brotli refusal", answer{status: http.StatusBadRequest, body: refusedTooLong, enc: "br"}, false},
 		{"identity refusal", answer{status: http.StatusBadRequest, body: refusedTooLong, enc: "identity"}, true},
-		{"refusal after 103", answer{status: http.StatusBadRequest, body: refusedTooLong, early: true}, false},
+		{"refusal after 103", answer{status: http.StatusBadRequest, body: refusedTooLong, early: true}, true},
 		{"stream", answer{stream: true}, false},
 	}
 	for _, tc := range cases {
@@ -1651,26 +1650,6 @@ func TestAutoRetryFirstAbortsWhileHeld(t *testing.T) {
 	}
 }
 
-// A 1xx on the second attempt, from the real reverse proxy (which clears the
-// headers after it), still leaves the gateway's headers on the final answer.
-func TestAutoRetrySecondInformationalKeepsHeaders(t *testing.T) {
-	rr := &retryRouter{first: clearModel, retry: clearToo, answers: map[string]answer{
-		clearModel: {status: http.StatusBadRequest, body: refusedTooLong},
-		clearToo:   {early: true},
-	}}
-	gw := retryGateway(t, rr, nil)
-	resp, body := postRetry(t, gw.URL, endpoint.Chat.Path, retryBody, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, clearToo) {
-		t.Fatalf("status %d body %s", resp.StatusCode, body)
-	}
-	if g := resp.Header.Get(openaiproxy.HeaderAutoModel); g != clearToo {
-		t.Errorf("%s = %q", openaiproxy.HeaderAutoModel, g)
-	}
-	if g := resp.Header.Get(openaiproxy.HeaderE2EE); g != openaiproxy.E2EEValueNone {
-		t.Errorf("%s = %q", openaiproxy.HeaderE2EE, g)
-	}
-}
-
 // A gzip refusal is read up to the hold, decompressed: at it, retried; past
 // it, passed through as it came.
 func TestAutoRetryGzipRefusalLimit(t *testing.T) {
@@ -1848,26 +1827,6 @@ func TestAutoRetryFirstAbortsUnflushed(t *testing.T) {
 	}
 }
 
-// After a 1xx on the second attempt the gateway's own headers are put back on
-// the final answer, and the 1xx's own (an early hint's Link) are not added.
-func TestAutoRetrySecondInformationalOwnHeaders(t *testing.T) {
-	rr := &retryRouter{first: clearModel, retry: clearToo, answers: map[string]answer{
-		clearModel: {status: http.StatusBadRequest, body: refusedTooLong},
-		clearToo:   {early: true},
-	}}
-	gw := retryGateway(t, rr, nil)
-	resp, _ := postRetry(t, gw.URL, endpoint.Chat.Path, retryBody, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", resp.StatusCode)
-	}
-	if g := resp.Header.Get("Link"); g != "" {
-		t.Errorf("Link = %q, from the dropped 1xx", g)
-	}
-	if g := resp.Header.Get(openaiproxy.HeaderAutoModel); g != clearToo {
-		t.Errorf("%s = %q", openaiproxy.HeaderAutoModel, g)
-	}
-}
-
 // A wrapped abort in the second attempt is an abort, not a bug: logged as
 // one, and the caller gets the first refusal.
 func TestAutoRetrySecondWrappedAbort(t *testing.T) {
@@ -1892,23 +1851,23 @@ func TestAutoRetrySecondWrappedAbort(t *testing.T) {
 	}
 }
 
-// Two 1xx on the second attempt: the gateway's headers, as they were before
-// the first, are still put back.
-func TestAutoRetrySecondTwoInformational(t *testing.T) {
+// A 1xx from the router, before either attempt's answer, changes nothing: a
+// refusal after one is retried, and the answer has the gateway's headers and
+// none of the 1xx's.
+func TestAutoRetryInformational(t *testing.T) {
 	rr := &retryRouter{first: clearModel, retry: clearToo, answers: map[string]answer{
-		clearModel: {status: http.StatusBadRequest, body: refusedTooLong},
+		clearModel: {status: http.StatusBadRequest, body: refusedTooLong, early: true},
 		clearToo:   {early: true, earlyTwice: true},
 	}}
 	gw := retryGateway(t, rr, nil)
-	resp, _ := postRetry(t, gw.URL, endpoint.Chat.Path, retryBody, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", resp.StatusCode)
+	resp, body := postRetry(t, gw.URL, endpoint.Chat.Path, retryBody, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, clearToo) {
+		t.Fatalf("status %d body %s", resp.StatusCode, body)
 	}
-	if g := resp.Header.Get(openaiproxy.HeaderAutoModel); g != clearToo {
-		t.Errorf("%s = %q", openaiproxy.HeaderAutoModel, g)
-	}
-	if g := resp.Header.Get(openaiproxy.HeaderE2EE); g != openaiproxy.E2EEValueNone {
-		t.Errorf("%s = %q", openaiproxy.HeaderE2EE, g)
+	for k, want := range map[string]string{"Link": "", openaiproxy.HeaderAutoModel: clearToo, openaiproxy.HeaderE2EE: openaiproxy.E2EEValueNone} {
+		if g := strings.Join(resp.Header.Values(k), ","); g != want {
+			t.Errorf("%s = %q, want %q", k, g, want)
+		}
 	}
 }
 
@@ -1974,21 +1933,6 @@ func TestAutoRetrySecondRedirects(t *testing.T) {
 	gw := retryRig(t, rr, true, nil)
 	if resp, body := postRetry(t, gw.URL, endpoint.Chat.Path, retryBody, nil); resp.StatusCode != http.StatusMultipleChoices || body != "choices" {
 		t.Errorf("status %d body %s, want the second answer", resp.StatusCode, body)
-	}
-}
-
-// A header put back after a dropped 1xx does not override the final answer's.
-func TestRefusalCatcherKeepsFinalHeaders(t *testing.T) {
-	rec := httptest.NewRecorder()
-	c := &refusalCatcher{ResponseWriter: rec, catch: isFailureStatus, swallowInfo: true, infoKeys: []string{"X-A", "X-B"}}
-	c.Header().Set("X-A", "early")
-	c.Header().Set("X-B", "early")
-	c.WriteHeader(http.StatusEarlyHints)
-	clear(c.Header())
-	c.Header().Set("X-A", "final")
-	c.WriteHeader(http.StatusOK)
-	if a, b := rec.Header().Get("X-A"), rec.Header().Get("X-B"); a != "final" || b != "early" {
-		t.Errorf("X-A = %q, X-B = %q; want final and early", a, b)
 	}
 }
 

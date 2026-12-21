@@ -1007,11 +1007,11 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// cleartext claim is made, and the one that could go stale.
 	sealingOn := policy.sealingOn()
 	routerProxy := newRouterProxy(routerTarget, logger)
-	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, routerProxy)
+	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, dropInformational(routerProxy))
 	// The catalog's `e2ee` field is written UNDER the cache (catalogstamp.go), so
 	// a cached body is stamped once per fill.
 	cachedPassthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone,
-		policy.newCatalogCache().wrap(policy.sealModels.stampCatalog(routerProxy)))
+		policy.newCatalogCache().wrap(dropInformational(policy.sealModels.stampCatalog(routerProxy))))
 	mux := http.NewServeMux()
 	// Mount the sealed inference path behind the gateway's front-door credential
 	// gate. The gate is a cheap presence/shape check (reject missing credentials
