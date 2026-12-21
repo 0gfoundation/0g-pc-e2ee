@@ -486,8 +486,8 @@ borrowed only for the minutes it takes the standby to issue.
 duplicate certificates per exact hostname per rolling week**, for any account.
 It is a bucket of 5 that refills one every 34 hours, so after a burst of 5 the
 next comes a day and a half later, not a week. Every side serves the same
-hostname, so new sides, retried deploys and every side's renewals draw on the
-same bucket. Each fresh CVM issues once from an empty `cert-data` volume, so you
+hostname, so new sides, retried deploys and renewals (made only by the side the
+issuance switch points at) draw on the same bucket. Each fresh CVM issues once from an empty `cert-data` volume, so you
 can stand up ~5 fresh CVMs for `router-api.0g.ai` per week. A real cutover costs
 ~1 issuance and is well within budget; what burns it is **re-building a side
 repeatedly against the production hostname while iterating**. When iterating,
@@ -495,14 +495,22 @@ test on the staging CA (`ACME_STAGING=true` in that side's compose — untrusted
 certs, high limits) and switch to the production compose only once it works.
 
 Let's Encrypt has no way to ask what is left; it tells you by refusing an order.
-So before it creates anything, `deploy-side.sh` estimates it from the hostname's
-certificates in Certificate Transparency (Cert Spotter), and **warns, without
-refusing**, when this deploy would take the last one or none is left, with the
-time the next comes back. The deploy workflow raises that warning as an
-annotation on the run. It is an estimate: a certificate issued in the last few
-minutes may not be in the logs yet, and an ARI renewal, which Let's Encrypt
-exempts, is counted anyway. Mainnet came closest on 2026-11-22: four certificates
-in about three hours left about 0.2 in the bucket.
+So before it creates anything, `deploy-side.sh` replays the hostname's
+certificates in Certificate Transparency through that bucket, and **warns,
+without refusing**, when this deploy would take the last one or none is left,
+with the time the next comes back. The deploy workflow raises that warning as an
+annotation on the run. The certificates come from the CT history
+[0g-pc-records](https://github.com/0gfoundation/0g-pc-records) keeps (every one
+since 2026-12-16, expired ones too), plus Cert Spotter for the minutes since its
+last update. Cert Spotter alone would not do: it lists unexpired certificates
+only, and with 6-day certificates that is less than the week the bucket takes to
+refill. The replay starts from an empty bucket, so it can read too low but not
+too high, and once a quiet spell has filled the bucket it is exact. When the
+history cannot be read it falls back to Cert Spotter and says the figure may read
+low. It is still an estimate: a certificate issued in the last few minutes may
+not be in the logs yet, and an ARI renewal, which Let's Encrypt exempts, is
+counted anyway. Mainnet came closest on 2026-11-22: four certificates in about
+three hours left about 0.2 in the bucket.
 
 ## Cutover
 
