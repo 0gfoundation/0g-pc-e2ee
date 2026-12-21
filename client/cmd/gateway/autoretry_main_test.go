@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -78,10 +79,42 @@ func startGatewayMain(t *testing.T, routerURL string, env, args []string) string
 	return ""
 }
 
+// composeAutoRetryDefault is the ZG_GATEWAY_AUTO_RETRY entry a compose file gives
+// the gateway when the deployment sets no value.
+func composeAutoRetryDefault(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^ +- "ZG_GATEWAY_AUTO_RETRY=\$\{ZG_GATEWAY_AUTO_RETRY:-([^}]*)\}"$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatalf("%s does not pass ZG_GATEWAY_AUTO_RETRY on", path)
+	}
+	return "ZG_GATEWAY_AUTO_RETRY=" + string(m[1])
+}
+
+// The Phala deployments list the variable whatever its value: the keys are
+// measured into the app-compose, so a missing one would make turning the retry
+// on a change of the compose hash.
+func TestAutoRetryKeyIsListedOnPhala(t *testing.T) {
+	for _, target := range []string{"staging", "mainnet"} {
+		b, err := os.ReadFile("../../../deploy/phala/env/" + target + ".env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`(?m)^CVM_ENV_ZG_GATEWAY_AUTO_RETRY=(true|false)$`).Match(b) {
+			t.Errorf("%s.env does not set CVM_ENV_ZG_GATEWAY_AUTO_RETRY to true or false", target)
+		}
+	}
+}
+
 // The gateway as deployed, started by its own main: with nothing set the retry
 // is off — a refusal comes back as it was, sent once, with no retry preview —
 // and the flag or its environment variable turns it on.
 func TestAutoRetryFlagDefault(t *testing.T) {
+	phala := composeAutoRetryDefault(t, composePath)
+	tapp := composeAutoRetryDefault(t, "../../../deploy/tapp/docker-compose.yml")
 	for _, tc := range []struct {
 		name      string
 		env, args []string
@@ -91,6 +124,8 @@ func TestAutoRetryFlagDefault(t *testing.T) {
 		{"env false", []string{"ZG_GATEWAY_AUTO_RETRY=false"}, nil, false},
 		{"env true", []string{"ZG_GATEWAY_AUTO_RETRY=true"}, nil, true},
 		{"flag", nil, []string{"-auto-retry"}, true},
+		{"phala compose, nothing set", []string{phala}, nil, false},
+		{"tapp compose, nothing set", []string{tapp}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := &retryRouter{first: clearModel, retry: clearToo, answers: map[string]answer{

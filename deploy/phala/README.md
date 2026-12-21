@@ -295,18 +295,36 @@ ZG_GATEWAY_MAX_INFLIGHT=800    # 800 sealed chat requests at the 10 MiB cap ≈ 
 
 That is the worst case — every request a full-size body. Ordinary chat bodies are
 kilobytes, and a cleartext request (a model the gateway does not seal, up to
-20 MiB) costs one or two copies of its body rather than ~8x. An L3 run
+20 MiB) costs one or two copies of its body rather than ~8x (an "0g/auto" one costs
+more: below). An L3 run
 ([`../../loadtest/`](../../loadtest/)) is what replaces this arithmetic with a
 measurement. Either way the signal to watch is
 `zg_gateway_requests_shed_total`: any sustained non-zero rate means real traffic
 is being turned away. The dashboard's Overview row has it on its own, beside
 `zg_gateway_body_read_timeouts_total` (below).
 
+**The "0g/auto" retry** (`ZG_GATEWAY_AUTO_RETRY`) keeps the caller's body until the
+answer starts or the second attempt is prepared from it, about one body more per auto
+request, and a request that is retried costs a few more during that preparation. With all 409 default slots on
+full-size sealed auto requests (10 MiB), from the means and ranges in
+`client/cmd/gateway/autoretry_peak_test.go`:
+
+| | per body | 409 slots |
+|---|---|---|
+| retry off | ~8.4x | ~34 GiB |
+| on, not refused | ~9.5x | ~38 GiB |
+| on, every request refused and retried | 9.6-15.4x | 38-62 GiB |
+
+Cleartext auto requests (up to 20 MiB) are measured at 4-8x, retried or not: 32-64 GiB.
+All of these are over the 24 GiB limit, with the retry off too, so what
+holds is that real bodies are small: at 100 KB, 409 retried requests take ~0.6 GiB.
+Turning the retry on therefore changes neither `GOMEMLIMIT` nor the cap.
+
 **Body sizes.** A sealed request's body is capped at **10 MiB**
 (`MaxRequestBytes`). A cleartext one — a model outside `ZG_GATEWAY_SEAL_MODELS`,
 e.g. a chat turn carrying a video to a model without E2EE — at **20 MiB**: the
 model dispatcher buffers it to read the model, so it is admitted under the cap,
-and it costs one or two copies of the body. The router applies its own per-route caps
+and it costs one or two copies of the body ("0g/auto": see above). The router applies its own per-route caps
 after that (`chatBodyCap` on `/v1/chat/completions` and `/v1/messages`), so a body
 the router refuses is refused with its 413 whatever the gateway admits.
 
@@ -673,8 +691,10 @@ for models listed in `ZG_GATEWAY_SEAL_MODELS` (SPEC §7.5):
   None of this covers model "0g/auto", where the router picks the model: it may pick,
   or with `-auto-retry` retry with, one the gateway does not seal, and the request
   then goes out in the clear unless `encrypted_transit` is `required`. The retry is
-  off, and the compose has no variable for it: turning it on changes the compose, and
-  so its measured hash.
+  off unless `ZG_GATEWAY_AUTO_RETRY` is `true` in the encrypted environment
+  (`CVM_ENV_ZG_GATEWAY_AUTO_RETRY` in `env/<target>.env`). The compose and
+  `allowed_envs` name it either way, so the measured compose does not say whether it
+  is on.
 - A job id without a key segment is polled in the clear, as before. Async image
   edits and video are not sealed.
 
