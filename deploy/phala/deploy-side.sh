@@ -403,23 +403,35 @@ cvm_status() { # app_id -> status, or empty
 # the account: a bucket of 5 that refills one every 34 hours (the Duplicate
 # Certificate limit, letsencrypt.org/docs/rate-limits). There is no way to ask
 # what is left; it says so only by refusing an order. Every side serves DOMAIN, so
-# a new side's certificate, a retried deploy and each side's renewals all draw on
-# the same bucket, and a side created with it empty gets no certificate: this run
-# then times out at check 3. So before creating anything, the certificates
-# Certificate Transparency shows for DOMAIN are replayed through that bucket. It
-# is an estimate, so it warns and never refuses:
-#   - Cert Spotter lists unexpired certificates only, so the replay starts with a
-#     full bucket at the oldest one listed. With 90-day certificates that is long
-#     enough ago not to matter; with short-lived ones it would be;
-#   - a certificate takes minutes to reach the logs, so one issued just now can be
-#     missing;
-#   - an ARI renewal (an order that names the certificate it replaces) is exempt,
-#     and is counted anyway: that errs towards warning.
+# a new side's certificate, a retried deploy and the renewals (made by whichever
+# side the issuance switch points at) all draw on the same bucket, and a side
+# created with it empty gets no certificate: this run then times out at check 3.
+#
+# So before creating anything, DOMAIN's Let's Encrypt certificates are replayed
+# through that bucket. They come from two places, merged on tbs_sha256 (which a
+# certificate shares with its precertificate):
+#   - the CT history 0g-pc-records keeps on its evidence branch, updated every 15
+#     minutes: every certificate since it began (2026-12-16), expired ones too;
+#   - Cert Spotter, for the minutes since. It lists unexpired certificates only:
+#     with 6-day certificates that is less than the 7 days the bucket takes to
+#     refill, too little to replay on its own.
+# The replay starts EMPTY at the oldest certificate and, before each one after it,
+# lifts the bucket to 1 if it was lower: Let's Encrypt did issue that certificate,
+# so the bucket held at least one. As long as no certificate after the oldest is
+# missing, that never reads more than is left (a history left un-updated for
+# longer than Cert Spotter reaches back would break that; its monitor goes red
+# first). It reads less only until a quiet spell fills the bucket, and from then
+# on it is exact. Without the CT history it has only the last days to work from
+# and can read too little; it then says so.
+# Still an estimate, so it warns and never refuses: a certificate takes minutes
+# to reach the logs, and an ARI renewal (an order that names the certificate it
+# replaces) is exempt from the limit but counted here.
 # A certificate's time of issuance is its notBefore plus an hour: Let's Encrypt
 # backdates it.
 LE_BUCKET=5
 LE_REFILL=122400  # seconds for one certificate to come back (34 h)
 CT_ISSUANCES="https://api.certspotter.com/v1/issuances"
+CT_HISTORY="https://raw.githubusercontent.com/0gfoundation/0g-pc-records/evidence/ct-history"
 
 # Every unexpired issuance Cert Spotter lists for DOMAIN alone, as one JSON array.
 # Pages come in id order and `after` asks for the next. Fails on any error, and
@@ -438,44 +450,61 @@ ct_issuances() {
   return 1
 }
 
+# DOMAIN's CT history from 0g-pc-records (its index.json), in Cert Spotter's shape,
+# as one JSON array. Fails on any error.
+ct_history() {
+  local index
+  index="$(curl -fsS --max-time 20 "${CT_HISTORY}/${DOMAIN}/index.json" 2>/dev/null)" || return 1
+  jq -c '.records | if type == "array" then . else error("no records") end
+    | map({tbs_sha256, cert_sha256, dns_names, not_before, issuer: {name: .issuer}})' <<<"$index" 2>/dev/null
+}
+
 # Prints "<level> <left> <issued in the last 7 days> <when one is back>": level is
 # ok (2 or more left), last (this deploy takes the last one; the time is when the
 # next comes back after it) or none (the time is when one comes back).
-le_estimate() { # issuances-json
+le_estimate() { # issuances (a JSON array) on stdin
   jq -r --arg le "Let's Encrypt" --arg d "$DOMAIN" --argjson cap "$LE_BUCKET" --argjson T "$LE_REFILL" '
-    [ .[] | select(.issuer.friendly_name == $le or ((.issuer.name // "") | contains("O=" + $le)))
+    [ unique_by(.tbs_sha256 // .cert_sha256 // tostring)[]
+      | select(.issuer.friendly_name == $le or ((.issuer.name // "") | contains("O=" + $le)))
       | select((.dns_names // []) | map(ascii_downcase) | unique == [$d | ascii_downcase])
       | (.not_before | fromdateiso8601) + 3600 ] | sort as $t
-    | def refill($tok; $from; $to): [$cap, $tok + (if $from == null then 0 else ($to - $from) / $T end)] | min;
-      (reduce $t[] as $x ({tok: $cap, at: null}; {tok: ([refill(.tok; .at; $x) - 1, 0] | max), at: $x})) as $s
+    | def refill($tok; $from; $to): [$cap, $tok + ($to - $from) / $T] | min;
+      (reduce $t[] as $x ({tok: 0, at: null};
+        {tok: (([if .at == null then .tok else refill(.tok; .at; $x) end, 1] | max) - 1), at: $x})) as $s
     | now as $now
-    | refill($s.tok; $s.at; $now) as $left
+    | (if $s.at == null then $cap else refill($s.tok; $s.at; $now) end) as $left
     | (if $left >= 2 then "ok" elif $left >= 1 then "last" else "none" end) as $level
     | (if $level == "none" then 1 - $left else 2 - $left end) as $wait
     | [ $level, ($left | floor), ([$t[] | select(. > $now - 7 * 86400)] | length),
-        (($now + $wait * $T) | ceil | strftime("%Y-%m-%d %H:%M UTC")) ] | map(tostring) | join(" ")' <<<"$1"
+        (($now + $wait * $T) | ceil | strftime("%Y-%m-%d %H:%M UTC")) ] | map(tostring) | join(" ")'
 }
 
 # Warns when the new side's certificate would take the last of DOMAIN's budget or
 # find none; never refuses (above).
 le_budget() {
-  local all est level left n7 at
+  local seen history issued est level left n7 at
   # The staging CA has its own, far higher limits and logs nowhere Cert Spotter reads.
   if [ "${CVM_ENV_ACME_STAGING:-}" = true ]; then
     info "Let's Encrypt budget: not checked, the side uses the staging CA (ACME_STAGING=true)"
     return 0
   fi
-  if ! all="$(ct_issuances)" || ! est="$(le_estimate "$all" 2>/dev/null)" || [ -z "$est" ]; then
-    warn "Let's Encrypt budget for ${DOMAIN} not checked: the Certificate Transparency lookup (api.certspotter.com) failed. If none is left, the new side gets no certificate."
+  history="$(ct_history)" || history=""
+  issued="$(ct_issuances)" || issued=""
+  if [ -z "${history}${issued}" ] \
+    || ! est="$(printf '%s\n%s\n' "${history:-[]}" "${issued:-[]}" | jq -cs add | le_estimate 2>/dev/null)" \
+    || [ -z "$est" ]; then
+    warn "Let's Encrypt budget for ${DOMAIN} not checked: Certificate Transparency could not be read (0g-pc-records' CT history, Cert Spotter). If none is left, the new side gets no certificate."
     return 0
   fi
   read -r level left n7 at <<<"$est"
-  local seen="${n7} issued for ${DOMAIN} in the last 7 days, per Certificate Transparency"
+  seen="${n7} issued for ${DOMAIN} in the last 7 days, per Certificate Transparency"
   case "$level" in
     ok)   info "Let's Encrypt budget: about ${left} of ${LE_BUCKET} certificates left (${seen}); this deploy uses one" ;;
-    last) warn "Let's Encrypt budget for ${DOMAIN}: about 1 certificate left (${seen}) and this deploy takes it. Until about ${at}, the next one — retrying this deploy, deploying another side, any side's renewal — would be refused." ;;
+    last) warn "Let's Encrypt budget for ${DOMAIN}: about 1 certificate left (${seen}) and this deploy takes it. Until about ${at}, the next one — retrying this deploy, deploying another side, a renewal — would be refused." ;;
     none) warn "Let's Encrypt budget for ${DOMAIN}: none left (${seen}) until about ${at}. Let's Encrypt would refuse the new side's certificate, so the side would not become ready (check 3)." ;;
   esac
+  [ -n "$history" ] || warn "Let's Encrypt budget for ${DOMAIN}: 0g-pc-records' CT history could not be read, so only the certificates Cert Spotter still lists were counted; with short-lived certificates that can read too low."
+  [ -n "$issued" ] || warn "Let's Encrypt budget for ${DOMAIN}: Cert Spotter could not be read, so a certificate from the last minutes, since the CT history last updated, may be missing."
 }
 
 # ---------------------------------------------------------------------------
