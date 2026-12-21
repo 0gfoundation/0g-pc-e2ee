@@ -126,6 +126,17 @@ const (
 	// output_tokens), and output is not billed, so input is the one quantity a
 	// sealed decisions response must restate.
 	fieldInputTokens = "input_tokens"
+	// The tool profile's response fields (SPEC §7.8). fieldOutput is the tool's
+	// whole result; its request payload reuses fieldInput. fieldUnits is the
+	// billable count, in whatever unit the tool itself defines.
+	fieldOutput = "output"
+	fieldUnits  = "units"
+	// fieldModel names what served the response. On every other profile it is
+	// unbound and proves nothing; on the tool profile it is authenticated — see
+	// ProfileTool.
+	fieldModel = "model"
+	// fieldTrace is the object the router adds to a response on the way back.
+	fieldTrace = "x_0g_trace"
 	// The speech profile's request fields (SPEC §5.3.2). The request reaches this
 	// protocol JSON-ified: the audio that was a multipart file part is a base64
 	// string in fieldFileBase64, which is why the payload field has a name at all
@@ -235,6 +246,15 @@ const (
 	// and restates one billable quantity — with two mandatory payload fields
 	// instead of one.
 	ProfileDecisions Profile = "decisions"
+	// ProfileTool is a server-side tool run by an enclave (SPEC §7.8): the payload
+	// is "input" and the response seals "output". One profile serves every tool;
+	// which one is named by "model".
+	//
+	// It is decisions' shape with one difference, on the response: "model" must be
+	// present and authenticated. The request's "model" is unbound like everywhere
+	// else, so a router can redirect a sealed input to another tool, and the
+	// response's "model" is the only thing that can tell the caller it happened.
+	ProfileTool Profile = "tool"
 	// ProfileAsyncImage is /v1/async/images/generations (SPEC §7.5): the image
 	// profile split in time. The request is image's plus a mandatory sealed
 	// `_bind`, and the result — sealed by the enclave when the job completes,
@@ -318,6 +338,11 @@ type profileSpec struct {
 	// AUTHENTICATED — see protectedCleartext. Empty for a profile whose router
 	// inputs are all covered by the profile-independent floor.
 	protected []protectedCleartext
+	// unboundAllowed, when non-nil, is the only set of response fields a frame of
+	// this profile may declare unbound; any subset is accepted, since declaring
+	// less is binding more. nil means no such limit: only the fields that must
+	// stay bound are refused (validateResponseUnboundFieldsFor).
+	unboundAllowed []string
 	// bound are top-level SCALAR response fields this profile's receiver keys a
 	// check off, so they must stay cleartext and inside the AAD: never sealed,
 	// never unbound. async-image's `jobId` and `status` (§7.5.2) — with either
@@ -328,7 +353,18 @@ type profileSpec struct {
 	// field as a JSON object to check the arrays inside it, which a string field
 	// fails on every frame. Declared here, it is enforced on every seal and open
 	// path for the profile — not only in a wrapper a caller might not use.
-	bound []string
+	bound []boundField
+}
+
+// boundField is one entry of profileSpec.bound.
+type boundField struct {
+	name string
+	// required says every frame must also CARRY the field, as a non-empty JSON
+	// string. Being bound does not imply it: an absent field is neither sealed nor
+	// unbound, so a frame without it passes both of those rules. The tool
+	// profile's `model` needs it. async-image leaves it false because
+	// SealAsyncImageResult / OpenAsyncImageResult check its two fields' values.
+	required bool
 }
 
 // requiresBind reports whether every request of this profile carries the
@@ -706,7 +742,7 @@ var profiles = map[Profile]profileSpec{
 		}},
 		// Which job, and that it is the terminal frame: the receiver compares
 		// both, so both must be authenticated (§7.5.2).
-		bound: []string{fieldJobID, fieldStatus},
+		bound: []boundField{{name: fieldJobID}, {name: fieldStatus}},
 	},
 	ProfileChat: {
 		// "tools" is optional payload, not a mere default: the schemas name what
@@ -936,6 +972,21 @@ var profiles = map[Profile]profileSpec{
 			kind:     numberWhole,
 			what:     "the billable count of input tokens actually decided on",
 		}},
+	},
+	ProfileTool: {
+		payload:         []payloadField{{name: fieldInput}},
+		responsePayload: []payloadField{{name: fieldOutput}},
+		// Written by the enclave; the router has nothing to estimate it from. Zero
+		// is legitimate (a search that found nothing), and an upper limit is each
+		// tool's own rule, not the protocol's.
+		requiredResponseCleartext: []cleartextQuantity{{
+			locators: []cleartextNumber{{field: fieldUsage, key: fieldUnits}},
+			kind:     numberWhole,
+			what:     "the billable count of units the tool actually used",
+		}},
+		// Which tool ran: the receiver compares it with the one it asked for.
+		bound:          []boundField{{name: fieldModel, required: true}},
+		unboundAllowed: []string{fieldTrace},
 	},
 }
 
