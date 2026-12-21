@@ -45,6 +45,10 @@
 #   cert_bad           if present, the side serves no valid certificate
 #   untrusted          if present, its certificate does not verify (self-signed, say):
 #                      `s_client -verify_return_error` fails on it
+#   ct.json            Cert Spotter's first page of issuances for DOMAIN ([] if
+#                      absent); the page after id N is ct.after.N ([] if absent)
+#   ct_fails           if present, every Cert Spotter lookup fails
+#   ct.urls            written by the fake: each Cert Spotter URL asked, one per line
 #
 # `node provision.cjs` stands in for the new CVM's ingress too: it publishes the side's
 # app-address TXT and serving CNAME at once, as a booted ingress would.
@@ -228,6 +232,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 host="${url#https://}"; path="/${host#*/}"; host="${host%%/*}"
+if [ "$host" = api.certspotter.com ]; then
+  echo "$url" >>"$S/ct.urls"
+  [ -f "$S/ct_fails" ] && { echo "curl: (22) The requested URL returned error: 429" >&2; exit 22; }
+  case "$url" in *'&after='*) f="$S/ct.after.${url##*&after=}" ;; *) f="$S/ct.json" ;; esac
+  if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
+  exit 0
+fi
 app="${host%%-443s.*}"; base="${host#*-443s.}"
 cluster="$(cat "$S/cluster" 2>/dev/null || echo in1.phala.network)"
 [ "$base" = "$cluster" ] || { [ -n "$wfmt" ] && printf 000; exit 0; }
@@ -776,6 +787,85 @@ expect_err "fails when the side matches a different release" "not release-2026.1
 fresh; : >"$S/release"
 run b --compose "$COMPOSE" --release release-2026.10.28.1 --yes
 expect_err "fails when matched_release never settles" "matched_release not reported"
+
+# ---------------------------------------------------------------------------
+# Let's Encrypt budget: an estimate from CT, so it warns and never refuses
+# ---------------------------------------------------------------------------
+# Let's Encrypt certificates for DOMAIN alone, issued the given numbers of hours
+# ago (oldest first), as Cert Spotter lists them: ids from first-id up, notBefore
+# backdated an hour.
+ct_certs() { # first-id hours-ago…
+  local id="$1"; shift
+  jq -n --arg d "$DOMAIN" --arg le "Let's Encrypt" --argjson id "$id" '
+    [$ARGS.positional | to_entries[] | {
+      id: (($id + .key) | tostring), dns_names: [$d],
+      not_before: ((now - (.value | tonumber) * 3600 - 3600) | floor | todate),
+      not_after: ((now + 80 * 86400) | floor | todate),
+      issuer: {friendly_name: $le, name: ("C=US, O=" + $le + ", CN=R11")}}]' --args "$@"
+}
+# The minute N hours from now, as the warnings print it, give or take a few seconds
+# of drift between this script's clock read and the run's.
+minute_in() { # hours seconds-of-slack
+  jq -nr --argjson h "$1" --argjson d "$2" '(now + $h * 3600 + $d) | strftime("%Y-%m-%d %H:%M UTC")'
+}
+err_has_minute() { # hours: the run printed that minute, read just before or after it
+  err_has "$T_BEFORE" || err_has "$(minute_in "$1" 2)"
+}
+
+fresh; run b --compose "$COMPOSE" --dry-run
+check "budget: nothing in CT reads as a full bucket" err_has "about 5 of 5 certificates left (0 issued"
+check_not "…which is nothing to warn about" err_has "warn: Let's Encrypt"
+check "…and it asked Cert Spotter about DOMAIN alone" \
+  grep -qF "?domain=${DOMAIN}&include_subdomains=false&match_wildcards=false" "$S/ct.urls"
+
+fresh; ct_certs 100 100 50 10 >"$S/ct.json"; run b --compose "$COMPOSE" --dry-run
+check "budget: three over four days leave about 4" err_has "about 4 of 5 certificates left (3 issued"
+check_not "…which is nothing to warn about" err_has "warn: Let's Encrypt"
+
+# 5 - 4 + 4/34 left: the next after this deploy comes back in 34 h x (1 - 4/34) = 30 h.
+fresh; ct_certs 100 4 3 2 1 >"$S/ct.json"; T_BEFORE="$(minute_in 30 -2)"
+run b --compose "$COMPOSE" --dry-run
+expect_rc "budget: four in four hours leave the last one, and the dry run passes" 0
+check "…with a warning that this deploy takes it" err_has "warn: Let's Encrypt budget for ${DOMAIN}: about 1 certificate left (4 issued"
+check "…and when the next one is back" err_has_minute 30
+
+# 5 - 5 + 5/34 left: one comes back in 34 h x (1 - 5/34) = 29 h.
+fresh; ct_certs 100 5 4 3 2 1 >"$S/ct.json"; T_BEFORE="$(minute_in 29 -2)"
+run b --compose "$COMPOSE" --yes
+expect_rc "budget: none left warns, and still deploys" 0
+check "…the CVM is created" [ -f "$S/deploy.args" ]
+check "…after a warning that its certificate would be refused" err_has "warn: Let's Encrypt budget for ${DOMAIN}: none left (5 issued"
+check "…until when" err_has_minute 29
+
+# Only Let's Encrypt's certificates for exactly DOMAIN count: not another CA's, nor
+# one that also names another host. The name is compared without case, and the
+# issuer is known by its name when it has no friendly one.
+fresh
+ct_certs 100 6 5 4 3 2 | jq --arg d "$DOMAIN" '
+  .[0].issuer = {friendly_name: "Google Trust Services", name: "C=US, O=Google Trust Services, CN=WR3"}
+  | .[1].dns_names += ["www.0g.ai"]
+  | .[2].dns_names = [$d | ascii_upcase]
+  | .[3].issuer |= del(.friendly_name)' >"$S/ct.json"
+run b --compose "$COMPOSE" --dry-run
+check "budget: counts only Let's Encrypt certificates for DOMAIN alone" err_has "about 2 of 5 certificates left (3 issued"
+
+# The newest certificates are on the second page; a list cut short would miss them.
+fresh; ct_certs 100 5 4 >"$S/ct.json"; ct_certs 102 3 2 1 >"$S/ct.after.101"
+run b --compose "$COMPOSE" --dry-run
+check "budget: reads every page" err_has "none left (5 issued"
+check "…asking for each after the last id of the one before" grep -qF "&after=104" "$S/ct.urls"
+
+fresh; touch "$S/ct_fails"; run b --compose "$COMPOSE" --dry-run
+expect_rc "budget: a failed CT lookup does not stop the run" 0
+check "…but says the budget was not checked" err_has "warn: Let's Encrypt budget for ${DOMAIN} not checked"
+
+fresh; echo '{"message": "rate limit exceeded"}' >"$S/ct.json"; run b --compose "$COMPOSE" --dry-run
+check "budget: an answer that is not a list is not read as an empty one" err_has "budget for ${DOMAIN} not checked"
+
+fresh; ct_certs 100 5 4 3 2 1 >"$S/ct.json"; EXTRA_ENV=(CVM_ENV_ACME_STAGING=true)
+run b --compose "$COMPOSE" --dry-run
+check "budget: not checked for a side on the staging CA" err_has "not checked, the side uses the staging CA"
+check_not "…so production's spent budget is no warning" err_has "warn: Let's Encrypt"
 
 # ---------------------------------------------------------------------------
 # The checked-in config (env/*.env)

@@ -375,7 +375,9 @@ keep the key listed in `allowed_envs` and change the **value**, not the key:
 out until a deploy needs it is fine (its default is `false`). Every *successful* issuance for the same
 hostname counts against the 5-duplicate-certificates-per-week limit, and each
 fresh CVM issues again from an empty `cert-data` volume, so iterating on
-production directly can leave the hostname uncertifiable for days. Staging's
+production directly can leave the hostname uncertifiable for days
+(`deploy-side.sh` warns before creating a side when it looks spent;
+[blue-green.md](./blue-green.md#certificates-the-issuance-switch-and-rate-limits)). Staging's
 limits are far higher, and its certs are untrusted, so use them for smoke tests
 only. A staging run and the production run share `app_id`, and the served cert's
 issuer (LE staging vs real) is what tells them apart.
