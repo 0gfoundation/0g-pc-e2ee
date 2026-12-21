@@ -466,6 +466,12 @@ jobs:
             echo "cross_cluster=true" >> "$GITHUB_OUTPUT"
             echo "::warning title=Cross-cluster switch::side ${SIDE} runs in another cluster than the live side: switching to it moves the serving alias, and clients holding the old one can fail for up to its TTL (60 s). blue-green.md, Cross-cluster fallback."
           fi
+          # Likewise when Let's Encrypt's budget for the hostname looks spent, or this
+          # deploy takes the last of it, or it could not be checked. An estimate from
+          # Certificate Transparency, so deploy-side.sh only warns.
+          if budget="$(grep -m1 "^warn: Let's Encrypt budget" deploy.log)"; then
+            echo "::warning title=Let's Encrypt budget::${budget#warn: }"
+          fi
           {
             echo '```'
             cat deploy.log

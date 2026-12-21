@@ -46,6 +46,10 @@
 #     yet (wait), a revoked, compromised or retired one (never approved again:
 #     deploy another compose), and a chain that could not be read (retry).
 #     Checked before --replace deletes anything.
+# It also warns, without refusing, when Let's Encrypt looks unlikely to issue the
+# new side's certificate: DOMAIN's budget, estimated from Certificate
+# Transparency, is empty or this deploy would take the last of it ("Let's
+# Encrypt budget" below).
 #
 # After creating it waits, all against the side directly and never the served name:
 #   1. the side's ingress publishes _dstack-app-address.<DOMAIN>.<side>.<DZ> with
@@ -393,6 +397,88 @@ cvm_status() { # app_id -> status, or empty
 }
 
 # ---------------------------------------------------------------------------
+# Let's Encrypt budget
+# ---------------------------------------------------------------------------
+# Let's Encrypt issues at most 5 certificates for one exact set of names, whatever
+# the account: a bucket of 5 that refills one every 34 hours (the Duplicate
+# Certificate limit, letsencrypt.org/docs/rate-limits). There is no way to ask
+# what is left; it says so only by refusing an order. Every side serves DOMAIN, so
+# a new side's certificate, a retried deploy and each side's renewals all draw on
+# the same bucket, and a side created with it empty gets no certificate: this run
+# then times out at check 3. So before creating anything, the certificates
+# Certificate Transparency shows for DOMAIN are replayed through that bucket. It
+# is an estimate, so it warns and never refuses:
+#   - Cert Spotter lists unexpired certificates only, so the replay starts with a
+#     full bucket at the oldest one listed. With 90-day certificates that is long
+#     enough ago not to matter; with short-lived ones it would be;
+#   - a certificate takes minutes to reach the logs, so one issued just now can be
+#     missing;
+#   - an ARI renewal (an order that names the certificate it replaces) is exempt,
+#     and is counted anyway: that errs towards warning.
+# A certificate's time of issuance is its notBefore plus an hour: Let's Encrypt
+# backdates it.
+LE_BUCKET=5
+LE_REFILL=122400  # seconds for one certificate to come back (34 h)
+CT_ISSUANCES="https://api.certspotter.com/v1/issuances"
+
+# Every unexpired issuance Cert Spotter lists for DOMAIN alone, as one JSON array.
+# Pages come in id order and `after` asks for the next. Fails on any error, and
+# after 20 pages rather than estimate from a list missing its newest certificates.
+ct_issuances() {
+  local url="${CT_ISSUANCES}?domain=${DOMAIN}&include_subdomains=false&match_wildcards=false&expand=dns_names&expand=issuer"
+  local all='[]' page after="" i
+  for ((i = 0; i < 20; i++)); do
+    page="$(curl -fsS --max-time 20 "${url}${after:+&after=${after}}" 2>/dev/null)" || return 1
+    jq -e 'type == "array"' >/dev/null 2>&1 <<<"$page" || return 1
+    if [ "$(jq length <<<"$page")" = 0 ]; then printf '%s\n' "$all"; return 0; fi
+    all="$(printf '%s\n%s\n' "$all" "$page" | jq -cs add)"
+    after="$(jq -r '.[-1].id' <<<"$page")"
+    [[ "$after" =~ ^[0-9]+$ ]] || return 1
+  done
+  return 1
+}
+
+# Prints "<level> <left> <issued in the last 7 days> <when one is back>": level is
+# ok (2 or more left), last (this deploy takes the last one; the time is when the
+# next comes back after it) or none (the time is when one comes back).
+le_estimate() { # issuances-json
+  jq -r --arg le "Let's Encrypt" --arg d "$DOMAIN" --argjson cap "$LE_BUCKET" --argjson T "$LE_REFILL" '
+    [ .[] | select(.issuer.friendly_name == $le or ((.issuer.name // "") | contains("O=" + $le)))
+      | select((.dns_names // []) | map(ascii_downcase) | unique == [$d | ascii_downcase])
+      | (.not_before | fromdateiso8601) + 3600 ] | sort as $t
+    | def refill($tok; $from; $to): [$cap, $tok + (if $from == null then 0 else ($to - $from) / $T end)] | min;
+      (reduce $t[] as $x ({tok: $cap, at: null}; {tok: ([refill(.tok; .at; $x) - 1, 0] | max), at: $x})) as $s
+    | now as $now
+    | refill($s.tok; $s.at; $now) as $left
+    | (if $left >= 2 then "ok" elif $left >= 1 then "last" else "none" end) as $level
+    | (if $level == "none" then 1 - $left else 2 - $left end) as $wait
+    | [ $level, ($left | floor), ([$t[] | select(. > $now - 7 * 86400)] | length),
+        (($now + $wait * $T) | ceil | strftime("%Y-%m-%d %H:%M UTC")) ] | map(tostring) | join(" ")' <<<"$1"
+}
+
+# Warns when the new side's certificate would take the last of DOMAIN's budget or
+# find none; never refuses (above).
+le_budget() {
+  local all est level left n7 at
+  # The staging CA has its own, far higher limits and logs nowhere Cert Spotter reads.
+  if [ "${CVM_ENV_ACME_STAGING:-}" = true ]; then
+    info "Let's Encrypt budget: not checked, the side uses the staging CA (ACME_STAGING=true)"
+    return 0
+  fi
+  if ! all="$(ct_issuances)" || ! est="$(le_estimate "$all" 2>/dev/null)" || [ -z "$est" ]; then
+    warn "Let's Encrypt budget for ${DOMAIN} not checked: the Certificate Transparency lookup (api.certspotter.com) failed. If none is left, the new side gets no certificate."
+    return 0
+  fi
+  read -r level left n7 at <<<"$est"
+  local seen="${n7} issued for ${DOMAIN} in the last 7 days, per Certificate Transparency"
+  case "$level" in
+    ok)   info "Let's Encrypt budget: about ${left} of ${LE_BUCKET} certificates left (${seen}); this deploy uses one" ;;
+    last) warn "Let's Encrypt budget for ${DOMAIN}: about 1 certificate left (${seen}) and this deploy takes it. Until about ${at}, the next one — retrying this deploy, deploying another side, any side's renewal — would be refused." ;;
+    none) warn "Let's Encrypt budget for ${DOMAIN}: none left (${seen}) until about ${at}. Let's Encrypt would refuse the new side's certificate, so the side would not become ready (check 3)." ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # The CVM's environment
 # ---------------------------------------------------------------------------
 ENV_KEYS=()
@@ -677,6 +763,7 @@ if [ "$acme" != "$SIDE" ]; then
   [ "$DRY_RUN" = 1 ] || die "the issuance switch points at ${acme:-nothing}, not side ${SIDE}: run switch.sh acme ${SIDE} first, or the new side's certificate request fails (and spends the hourly failed-validation budget the live side shares)"
   warn "the issuance switch points at ${acme:-nothing}; a real run requires switch.sh acme ${SIDE} first"
 fi
+le_budget
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
