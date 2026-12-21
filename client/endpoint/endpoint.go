@@ -73,9 +73,9 @@ type Endpoint struct {
 	// Path is where this gateway serves the surface. UpstreamPath is where the
 	// sealed envelope is POSTed on the router.
 	//
-	// They agree for every surface today, and keeping them separate is the point:
-	// nothing makes them agree, and assuming they did is what sent every sealed
-	// image request to /v1/chat/completions, where the router handed it to the
+	// They differ on the tool rows, which have a path each here and share one
+	// upstream. Keeping them separate is the point: assuming they agree is what
+	// sent every sealed image request to /v1/chat/completions, where the router handed it to the
 	// chatbot handler and the pinned image provider was not in the pool. That bug
 	// was possible because the upstream path was fixed on the Router at
 	// construction while the profile was fixed on the Client — two halves of one
@@ -97,6 +97,20 @@ type Endpoint struct {
 	// nothing to do. It must not mutate the request it is given: the same body is
 	// re-sealed to each fallback candidate.
 	PreSeal func(wire.Request) (wire.Request, error)
+	// PostOpen turns an opened response into the one the caller gets, for a
+	// surface whose two shapes differ. It runs once the response has opened and
+	// its signature (when verification is on) has verified, and an error refuses
+	// the response. nil means the opened response is returned as it is. Only for
+	// a surface that neither streams nor is async: nothing else calls it.
+	PostOpen func(wire.Response) (wire.Response, error)
+	// Tool is the name of the server-side tool this surface runs, "" for an
+	// inference surface.
+	//
+	// A tool surface is NEVER served in the clear. Everywhere else plaintext is a
+	// mode: an unlisted model, an empty -seal-models, the caller's own
+	// X-0G-Encrypted-Transit. Here the router accepts sealed requests only, so
+	// each of those is a refusal or is ignored, never a forward.
+	Tool string
 	// DecodeMultipart converts a multipart/form-data body into the JSON-ified
 	// request this surface seals (SPEC §5.3). nil — every surface but speech —
 	// means the surface speaks JSON on the wire the caller sees, and a multipart
@@ -223,7 +237,7 @@ var Decisions = Endpoint{
 // silently confused with another. A ByServiceType("chatbot") would have returned
 // whichever chat row came first in this slice and shadowed the other with no
 // error anywhere.
-var All = []Endpoint{Chat, Anthropic, Image, Speech, Embedding, Decisions, AsyncImage}
+var All = []Endpoint{Chat, Anthropic, Image, Speech, Embedding, Decisions, AsyncImage, WebSearch}
 
 // fieldResponseFormat is the image profile's pinned cleartext field (SPEC §7.1).
 const fieldResponseFormat = "response_format"

@@ -24,6 +24,7 @@ type recordingRouter struct {
 	paths []string
 	auths []string
 	seen  []string // request bodies, in the order they arrived
+	reply string   // the answer to every request; empty is an empty provider list
 }
 
 func (rr *recordingRouter) server(extra func(http.ResponseWriter)) *httptest.Server {
@@ -38,7 +39,11 @@ func (rr *recordingRouter) server(extra func(http.ResponseWriter)) *httptest.Ser
 			extra(w)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"providers":[]}`))
+		reply := rr.reply
+		if reply == "" {
+			reply = `{"providers":[]}`
+		}
+		_, _ = w.Write([]byte(reply))
 	}))
 }
 
@@ -58,6 +63,18 @@ func allSealedClients() map[string]*core.Client {
 	return clients
 }
 
+// inferenceRows is endpoint.All without the tool surfaces, whose namespace is
+// never forwarded (tools_test.go).
+func inferenceRows() []endpoint.Endpoint {
+	var out []endpoint.Endpoint
+	for _, ep := range endpoint.All {
+		if ep.Tool == "" {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
 // A sealed surface's sub-resources are FORWARDED to the router, marked as
 // unencrypted. This gateway IS the router's hostname, so refusing them would not
 // point a caller at another door but close the only one.
@@ -75,7 +92,7 @@ func TestSealedSurfaceSubtreeForwardsAndMarks(t *testing.T) {
 		noInFlightCap, nil, nil, nil, discardLogger()))
 	defer gw.Close()
 
-	for _, ep := range endpoint.All {
+	for _, ep := range inferenceRows() {
 		for _, suffix := range []string{"count_tokens", "batches", "some/deeper/path"} {
 			path := ep.Path + "/" + suffix
 			t.Run(path, func(t *testing.T) {
@@ -102,7 +119,7 @@ func TestSealedSurfaceSubtreeForwardsAndMarks(t *testing.T) {
 	}
 
 	paths, _, _ := rr.snapshot()
-	if len(paths) != len(endpoint.All)*3 {
+	if len(paths) != len(inferenceRows())*3 {
 		t.Errorf("the router saw %d requests (%v), want one per sub-resource", len(paths), paths)
 	}
 }

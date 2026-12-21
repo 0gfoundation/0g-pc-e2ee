@@ -167,10 +167,13 @@ func TestAllRowsAreWellFormed(t *testing.T) {
 		// Async is the third half of that key. AsyncImage previews the SAME pool as
 		// Image on purpose (one fleet answers both), and the rows are told apart by
 		// what the surface does with the provider it gets: complete, or submit.
-		surface := fmt.Sprintf("%s\x00%s\x00%t", ep.ServiceType, ep.APIFormat, ep.Async)
+		//
+		// Tool is the fourth: tools share one service type, and the preview names the
+		// tool as its model.
+		surface := fmt.Sprintf("%s\x00%s\x00%t\x00%s", ep.ServiceType, ep.APIFormat, ep.Async, ep.Tool)
 		if j, dup := bySurface[surface]; dup {
-			t.Errorf("rows %d and %d share (ServiceType %q, APIFormat %q); they would preview the same pool",
-				j, i, ep.ServiceType, ep.APIFormat)
+			t.Errorf("rows %d and %d share (ServiceType %q, APIFormat %q, Async %t, Tool %q); they would preview the same pool",
+				j, i, ep.ServiceType, ep.APIFormat, ep.Async, ep.Tool)
 		}
 		bySurface[surface] = i
 	}

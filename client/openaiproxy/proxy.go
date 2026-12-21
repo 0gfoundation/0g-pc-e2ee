@@ -40,6 +40,11 @@ const MaxRequestBytes = 10 << 20 // 10 MiB
 // material, so re-exposing it is safe on both server forms.
 const headerResKey = "ZG-Res-Key"
 
+// headerShouldRetry: "false" tells an OpenAI-style SDK, which retries a 5xx by
+// default, not to send the request again. Set on a tool call's failure that may
+// have been charged for, so a client's own retry does not run it twice.
+const headerShouldRetry = "X-Should-Retry"
+
 // setResKey re-emits the ZG-Res-Key handle the core captured for this response,
 // when the provider sent one. It must be called before the response header is
 // written (before WriteHeader or the first body byte), or it is a no-op that Go
@@ -340,6 +345,20 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if ep.Tool != "" {
+		// Never in the clear, whatever the caller of Register or the request's own
+		// X-0G-Encrypted-Transit permits (endpoint.Endpoint.Tool). A tool's
+		// arguments are not messages, so there is no file part to look for either.
+		o.cleartext, o.refuseFileParts = nil, false
+		// Nor without response verification: PostOpen's check of which tool
+		// answered, and the answer itself, would rest on nothing.
+		if !c.VerifiesResponses() {
+			mux.HandleFunc("POST "+ep.Path, func(w http.ResponseWriter, r *http.Request) {
+				refuseToolsUnverified(w, r)
+			})
+			return
+		}
+	}
 	if ep.Async {
 		registerAsync(mux, ep, c, o)
 		return
@@ -375,10 +394,16 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 				return
 			}
 		} else if err := json.Unmarshal(body, &req); err != nil {
-			writeGatewayError(w, http.StatusBadRequest, "request body is not a JSON object")
+			writeBadRequest(w, ep, "request body is not a JSON object")
 			return
 		}
-		noteModel(r.Context(), req["model"])
+		if ep.Tool != "" {
+			// The row names it. A `model` in the body is refused by PreSeal, and is
+			// the caller's text rather than a model, so it is not logged.
+			noteModelName(r.Context(), ep.Tool)
+		} else {
+			noteModel(r.Context(), req["model"])
+		}
 		// A sync image request asking for a URL cannot be sealed (imagePreSeal,
 		// SPEC §7.1). The caller's own preferred permits plaintext for it, so it is
 		// handled as the async submit's is (serveUnsealable): in the clear, marked,
@@ -398,11 +423,11 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		// `response_format: "url"` is refused rather than rewritten.
 		stream, err := streamRequested(req)
 		if err != nil {
-			writeGatewayError(w, http.StatusBadRequest, err.Error())
+			writeBadRequest(w, ep, err.Error())
 			return
 		}
 		if stream && !ep.Streams {
-			writeGatewayError(w, http.StatusBadRequest, fmt.Sprintf(
+			writeBadRequest(w, ep, fmt.Sprintf(
 				"field \"stream\" is not supported for POST %s: the response is a single JSON object", ep.Path))
 			return
 		}
@@ -423,7 +448,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 					msg += `, or send the header "` + HeaderEncryptedTransit + `: ` + core.TransitPreferred +
 						`" to let this request go to the router unencrypted`
 				}
-				writeGatewayError(w, http.StatusBadRequest, msg)
+				writeBadRequest(w, ep, msg)
 				return
 			}
 		}
@@ -433,7 +458,13 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		// consumes. Nothing else is forwarded — arbitrary client headers must not
 		// leak to the (untrusted) router.
 		ctx := core.WithCredential(r.Context(), credential(r))
-		ctx = core.WithForwardedHeaders(ctx, routingHeaders(r.Header))
+		fwd := routingHeaders(r.Header)
+		if ep.Tool != "" {
+			// Ignored here (a tool is sealed whatever it says), so not passed on as if
+			// it had been honoured.
+			fwd.Del(HeaderEncryptedTransit)
+		}
+		ctx = core.WithForwardedHeaders(ctx, fwd)
 		// Collect the response's ZG-Res-Key handle so we can re-expose it to our own
 		// user, who can fetch and audit the §8 signature from the broker.
 		meta := &core.ResponseMeta{}
@@ -457,8 +488,49 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			// encrypted_transit_decisions_total instead).
 			return
 		}
+		if err == nil && ep.PostOpen != nil {
+			if resp, err = ep.PostOpen(resp); err != nil {
+				reason := metrics.ToolRefusalInvalidOutput
+				if errors.Is(err, endpoint.ErrWrongTool) {
+					reason = metrics.ToolRefusalWrongTool
+				}
+				metrics.ToolResponseRefusal(reason)
+				recordCompletion(ctx, &core.Error{Stage: core.StageUpstream, Err: err})
+				setPassthrough(w, meta.Header)
+				setResKey(w, meta)
+				w.Header().Set(headerShouldRetry, "false")
+				writeCodedError(w, http.StatusBadGateway, "upstream", "api_error", codeInvalidSealedResponse, err.Error())
+				return
+			}
+		}
 		recordCompletion(ctx, err)
 		if err != nil {
+			var e *core.Error
+			if ep.Tool != "" && errors.Is(err, core.ErrNoToolProvider) {
+				noteUpstreamError(ctx, err)
+				writeCodedError(w, http.StatusServiceUnavailable, "gateway", "gateway_error", codeNoToolProvider,
+					"no provider of this tool is available")
+				return
+			}
+			if ep.Tool != "" && errors.As(err, &e) && e.Unusable {
+				if r.Context().Err() == nil { // not a caller that went away
+					metrics.ToolResponseRefusal(metrics.ToolRefusalUnusable)
+				}
+				noteUpstreamError(ctx, err)
+				setPassthrough(w, e.Header)
+				if k := e.Header.Get(headerResKey); k != "" {
+					w.Header().Set(headerResKey, k)
+				}
+				w.Header().Set(headerShouldRetry, "false")
+				writeCodedError(w, http.StatusBadGateway, "upstream", "api_error", codeInvalidSealedResponse,
+					"the tool response could not be read, opened or verified")
+				return
+			}
+			if ep.Tool != "" && errors.As(err, &e) && e.Answer && e.Status >= 500 && !core.RouterAnswered(e.Status, []byte(e.Body)) {
+				// A 5xx the router did not write, which the gateway does not run again
+				// (core.RouterAnswered): the tool may have run and been charged.
+				w.Header().Set(headerShouldRetry, "false")
+			}
 			o.writeError(w, r, err)
 			return
 		}
@@ -841,6 +913,37 @@ func WriteError(w http.ResponseWriter, status int, source, msg string) {
 // source "gateway".
 func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 	WriteError(w, code, "gateway", msg)
+}
+
+// Error codes of the tool surfaces, shared with the router and the tool server.
+const (
+	// codeInvalidToolInput: the request is not one the tool can be called with.
+	codeInvalidToolInput = "invalid_tool_input"
+	// codeInvalidSealedResponse: the tool's response does not open or verify
+	// (core.Error.Unusable), or is not a valid answer to the request
+	// (endpoint.Endpoint.PostOpen).
+	codeInvalidSealedResponse = "invalid_sealed_response"
+	// codeNoToolProvider: the route preview offered providers of other tools only
+	// (core.ErrNoToolProvider), so nothing was sent.
+	codeNoToolProvider = "no_tool_provider"
+)
+
+// writeBadRequest refuses a request body with 400: on a tool surface with the
+// code its callers get for any invalid input, elsewhere as writeGatewayError.
+func writeBadRequest(w http.ResponseWriter, ep endpoint.Endpoint, msg string) {
+	if ep.Tool == "" {
+		writeGatewayError(w, http.StatusBadRequest, msg)
+		return
+	}
+	writeCodedError(w, http.StatusBadRequest, "gateway", "invalid_request_error", codeInvalidToolInput, msg)
+}
+
+// writeCodedError is WriteError with an error type and code of its own.
+func writeCodedError(w http.ResponseWriter, status int, source, typ, code, msg string) {
+	writeErrorObject(w, status, map[string]any{
+		"error": map[string]any{"message": msg, "type": typ, "code": code},
+		"_0g":   map[string]any{"source": source},
+	})
 }
 
 // writeError emits a core.Error (or any error) as the attributed envelope, with

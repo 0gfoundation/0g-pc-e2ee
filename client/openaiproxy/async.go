@@ -222,13 +222,22 @@ func HasJobKey(r *http.Request) bool {
 
 // RedactJobPath returns path with the key segment of a polled job id removed,
 // for anything that prints a path: a full user job id is a credential (SPEC
-// §7.5.3). Any path that is not a poll is returned unchanged.
+// §7.5.3). A path under endpoint.ToolsPath is logged as the tool it names, or
+// cut to the namespace when it names none: what the caller put in it may be a
+// tool's input (`/v1/tools/web-search/<query>`, `/v1/tools/web-search/<query>/..`).
+// Any other path is returned unchanged.
 //
-// It matches the prefix case-insensitively and cuts at the FIRST "." after it:
+// For a poll it matches the prefix case-insensitively and cuts at the FIRST "." after it:
 // the access log sees the path as sent, before any spelling is folded, and a
 // broker job id has no "." of its own, so everything from the first one on may
 // be key material (a trailing slash or a sub-path after the key included).
 func RedactJobPath(path string) string {
+	if tool, in := endpoint.ToolPath(path); in {
+		if tool == "" {
+			return endpoint.ToolsPath + "/<redacted>"
+		}
+		return tool // any other spelling of it, `/v1/tools/web-search/<text>/..` too
+	}
 	if len(path) <= len(AsyncJobsPrefix) || !strings.EqualFold(path[:len(AsyncJobsPrefix)], AsyncJobsPrefix) {
 		return path
 	}

@@ -44,7 +44,8 @@ import (
 // `*` (the built-in default) seals every model, so a gateway that says nothing
 // keeps sealing rather than silently stopping. An EMPTY value seals nothing: every
 // sealed surface — its path, its subtree and its POST — is proxied to the router in
-// the clear, marked X-0G-E2EE: none, and this gateway behaves as the plain router.
+// the clear, marked X-0G-E2EE: none, and this gateway behaves as the plain router
+// (except for the tool surfaces, which it then refuses: see "Tools" below).
 //
 // Sealing nothing exists for the global-entry cutover. Pointing router-api.0g.ai at
 // a gateway that seals unconditionally would, in one DNS change, also turn on default
@@ -112,6 +113,13 @@ import (
 // is still an ordinary entry. A `:*` entry naming no row's service type is
 // refused at startup rather than ignored: a typo there would leave the whole
 // surface in the clear.
+//
+// # Tools
+//
+// A tool surface (endpoint.Endpoint.Tool) is served only when `*` or `tool:*`
+// seals it, and refused otherwise (sealsTools): it has no cleartext form to fall
+// back to. A tool's name in the list does nothing, since the caller's body names
+// no model.
 //
 // The zero value seals every model, which is what `*` parses to.
 type sealModels struct {
@@ -204,6 +212,12 @@ func parseSealModels(csv string) (sealModels, error) {
 // nothing about off, which is decided before dispatch is ever mounted.
 func (s sealModels) all() bool {
 	return len(s.allow) == 0 && len(s.surfaces) == 0
+}
+
+// sealsTools reports whether every request to a tool's surface is sealed, which
+// is the only way it may be served.
+func (s sealModels) sealsTools(ep endpoint.Endpoint) bool {
+	return !s.off && (s.all() || s.surfaces[ep.Path] != "")
 }
 
 // seals reports whether this model is one the deployment seals.

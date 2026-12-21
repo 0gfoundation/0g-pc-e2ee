@@ -211,6 +211,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/audio/transcriptions", s.handleSpeech)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /v1/decisions", s.handleDecisions)
+	mux.HandleFunc("POST /v1/tools/run", s.handleTools)
 	mux.HandleFunc("GET /v1/providers", s.handleProviders)
 	// Provider-broker surface (reached at the endpoint the preview advertises).
 	mux.HandleFunc("GET /v1/e2ee/pubkey", s.handlePubkey)
@@ -227,6 +228,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/proxy/audio/transcriptions", s.handleSpeech)
 	mux.HandleFunc("POST /v1/proxy/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /v1/proxy/decisions", s.handleDecisions)
+	mux.HandleFunc("POST /v1/proxy/tools/run", s.handleTools)
 	// There is deliberately no GET /v1/quote: the fixture cannot produce a genuine
 	// TDX quote, so a gateway pointed at it must run with -attest=false. Leaving
 	// the route absent makes that a loud 404 at startup rather than a confusing
@@ -247,8 +249,15 @@ func (s *server) handler() http.Handler {
 // reader later takes for a fact about the system. Any service type gets
 // candidates: the fixture has one fleet, and narrowing it would only mean
 // inventing a second one to serve the same process.
+//
+// A tool is advertised under the name the request asks for: `model` there says
+// which tool to run, so answering with the fixture's one model would redirect it.
 func (s *server) handlePreview(w http.ResponseWriter, r *http.Request) {
-	serviceType := previewServiceType(r.Body)
+	serviceType, requested := previewServiceType(r.Body)
+	model := s.cfg.Model
+	if serviceType == serviceTypeTool {
+		model = requested
+	}
 	if !sleep(r.Context(), s.cfg.PreviewDelay) {
 		return
 	}
@@ -257,8 +266,8 @@ func (s *server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	for i, addr := range s.providerAddrs {
 		providers[i] = map[string]string{
 			"address":      addr,
-			"canonical_id": s.cfg.Model,
-			"model_id":     s.cfg.Model,
+			"canonical_id": model,
+			"model_id":     model,
 			"endpoint":     endpoint,
 		}
 	}
@@ -269,22 +278,23 @@ func (s *server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// previewServiceType reads service_type off a preview request, defaulting to
-// chat when the body does not say. It drains the body either way: the caller's
+// previewServiceType reads service_type and model off a preview request,
+// defaulting to chat when the body does not say. It drains the body either way: the caller's
 // connection is reused, so an unread body is a leak whatever the parse did.
-func previewServiceType(body io.ReadCloser) string {
+func previewServiceType(body io.ReadCloser) (serviceType, model string) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxRequestBytes))
 	drain(body)
 	if err != nil {
-		return "chatbot"
+		return "chatbot", ""
 	}
 	var req struct {
 		ServiceType string `json:"service_type"`
+		Model       string `json:"model"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil || req.ServiceType == "" {
-		return "chatbot"
+		return "chatbot", req.Model
 	}
-	return req.ServiceType
+	return req.ServiceType, req.Model
 }
 
 func (s *server) handleProviders(w http.ResponseWriter, r *http.Request) {

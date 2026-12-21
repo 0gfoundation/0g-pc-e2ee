@@ -326,6 +326,10 @@ highest-signal ones:
   enclave's quote contradicts. `outcome="resealed"` is the healthy case: a broker
   rotated its key, our cached quote still held the old one, and the request was
   re-sealed to the new key and sent again; expect a burst per broker rollout.
+- `increase(zg_gateway_tool_response_refusals_total{reason="wrong_tool"}[15m]) > 0` — an
+  enclave ran another tool than the caller asked for (cloud-gateway.md §5.5). The
+  request's tool name is not authenticated, so only a router redirecting the sealed
+  input explains it, and the router may have charged for the answer refused.
 - `sum(rate(zg_gateway_upstream_attempts_total{outcome=~"undecodable|unverified"}[5m])) > 0`
   — a provider answered 2xx with a body that would not open, or one whose §8
   signature was retrieved and did not verify. Both are integrity signals, not

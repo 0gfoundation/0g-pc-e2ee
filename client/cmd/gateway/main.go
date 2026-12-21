@@ -189,7 +189,8 @@ func main() {
 			"clear, marked "+openaiproxy.HeaderE2EE+": "+openaiproxy.E2EEValueNone+"; EMPTY seals nothing, "+
 			"which makes this gateway behave as the plain router. An entry '<service type>:*' (e.g. "+
 			"'embedding:*') seals every model on that service type's surfaces; \""+sealModelsAll+"\" "+
-			"mixed with other entries is refused. GET /v1/models marks a listed id e2ee \"required\"; a "+
+			"mixed with other entries is refused. Tools (/v1/tools/) are never proxied in the clear: they are "+
+			"served only with 'tool:*' or \""+sealModelsAll+"\". GET /v1/models marks a listed id e2ee \"required\"; a "+
 			"'<service type>:*' entry marks no model, so name a model to have the catalog say it is sealed "+
 			"(env ZG_GATEWAY_SEAL_MODELS)")
 	// The model that classifies a "0g/auto" conversation (autoroute.go).
@@ -1160,8 +1161,19 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 		// would refuse them anyway (allowlist, GET-only), and that is exactly why it
 		// should not be in the way — the safety of this path must not rest on a list
 		// somewhere else being right.
-		mux.Handle(surface+"/", passthrough)
-		mux.Handle(surface, passthrough)
+		//
+		// A tool surface has neither: nothing under endpoint.ToolsPath may reach the
+		// router in the clear (toolsGuard), a GET's query string included.
+		if ep.Tool != "" {
+			mux.Handle(surface, http.HandlerFunc(refuseToolMethod))
+			if !policy.sealModels.sealsTools(ep) {
+				mux.Handle("POST "+surface, http.HandlerFunc(openaiproxy.RefuseToolsNotEnabled))
+				continue
+			}
+		} else {
+			mux.Handle(surface+"/", passthrough)
+			mux.Handle(surface, passthrough)
+		}
 		// Sealing off (-seal-models=""): this gateway is a transparent proxy for the
 		// whole surface, POST included — it lands on the two patterns above because no
 		// more specific `POST <path>` is registered. Nothing here is a leak the way an
@@ -1181,6 +1193,9 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 				// Only then may a refusal suggest "0g/auto": with every model
 				// sealed, the name reaches the sealed path like any other.
 				opts = append(opts, openaiproxy.WithAutoRouting())
+			}
+			if ep.Tool != "" && !c.VerifiesResponses() {
+				logger.Warn("tools are sealed but not served: they need response verification (-verify-responses)", "path", ep.Path)
 			}
 			openaiproxy.Register(sealed, ep, c, opts...)
 			mux.Handle("POST "+ep.Path, sealedGate)
@@ -1215,6 +1230,10 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 		// the prompt of a surface this build cannot seal.
 		path := ep.Path
 		unserved := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ep.Tool != "" {
+				openaiproxy.RefuseToolsNotEnabled(w, r)
+				return
+			}
 			openaiproxy.RefuseUnread(w, r, http.StatusNotImplemented,
 				fmt.Sprintf("sealed POST %s is not served by this gateway build", path))
 		})
@@ -1352,7 +1371,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 			evidenceRoute(evidenceDir,
 				freshEvidenceRoute(cfg.quoterURL,
 					openaiproxy.CORS(allowedOrigins, policy.credentialsAllowed(),
-						sealedNamespaceGuard(surfaces, mux))))))
+						toolsGuard(sealedNamespaceGuard(surfaces, mux)))))))
 }
 
 // withClientIP records each request's client address for clientip.Stamp, when the

@@ -46,6 +46,8 @@ import (
 //     (see the endpoint.All loop in main.go). That content IS read by the router;
 //     the marker is what keeps it disclosed rather than silent.
 //
+// The tools namespace (/v1/tools) is neither, and never reaches here (toolsGuard).
+//
 // Everything else must not. If a content-bearing endpoint that must stay
 // end-to-end encrypted is later added to the router (e.g. /v1/completions, which
 // carries the prompt), it MUST get its own row in endpoint.All and its own seal

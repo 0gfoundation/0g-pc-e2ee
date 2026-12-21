@@ -113,6 +113,10 @@ type Error struct {
 	// curated, non-sensitive subset (e.g. Retry-After and the rate-limit counters
 	// on a 429), never the whole block.
 	Header http.Header
+	// Unusable says Complete got a 200 it could not use: the body was cut off,
+	// does not decode or open, or its signature did not verify or could not be
+	// had. Header is the 200's own on a tool row (unusableErr).
+	Unusable bool
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
@@ -130,7 +134,22 @@ func (e *Error) Source() string {
 	return "gateway"
 }
 
+// ErrNoToolProvider: on a tool row, the route preview offered no candidate of
+// that tool, only of others. Nothing was sent.
+var ErrNoToolProvider = errors.New("the route preview offered no provider of this tool")
+
 func stageErr(stage string, err error) error { return &Error{Stage: stage, Err: err} }
+
+// unusableErr is a StageUpstream failure of a 200, with Error.Unusable set. On
+// a tool row it keeps the 200's header, so a caller the router may have charged
+// can still name the request; other rows carry none, as before.
+func (c *Client) unusableErr(h http.Header, err error) error {
+	e := &Error{Stage: StageUpstream, Err: err, Unusable: true}
+	if c.ep.Tool != "" {
+		e.Header = h.Clone()
+	}
+	return e
+}
 
 // Tiers of walk failure, ordered by how much they tell the caller. A flat
 // "anything already held wins" rule — which is what this started as — cannot tell a
@@ -748,6 +767,7 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 	var fail walkErr
 	walk := candidateWalk{budget: c.resolveBudgetTO}
 	attempted := false // a sealed request was sent (or a seal tried); see downgradeUnsent
+	otherTools := 0    // tool row: candidates skipped as another tool's
 	for i := 0; i < cands.Len(); i++ {
 		provider, err := walk.provider(ctx, cands, i)
 		if err != nil {
@@ -771,6 +791,16 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 			}
 			fail.record(tierMaterialize, resolveErr(err))
 			c.metricFallback(FallbackMaterialize, i, cands.Len())
+			continue
+		}
+
+		// A tool row skips, unsent, a candidate the preview names under another
+		// tool: the request's model is the candidate's, so the enclave would run
+		// that tool, charged, only for PostOpen to refuse its answer. Not recorded:
+		// it is the answer only when every candidate was skipped (below), and any
+		// other candidate's failure says more.
+		if c.ep.Tool != "" && provider.Model != "" && provider.Model != c.ep.Tool {
+			otherTools++
 			continue
 		}
 
@@ -808,6 +838,9 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 
 	// The chain was exhausted without a success. A chain that never got as far as
 	// sending may go out in the clear instead, when the caller permitted it.
+	if otherTools > 0 && otherTools == cands.Len() {
+		return nil, &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoToolProvider}
+	}
 	return nil, walkEnd(ctx, cands, &walk, attempted, fail)
 }
 
@@ -820,7 +853,8 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 //     every candidate, so it recurs).
 //   - true (fall back): a transient status (429 / 5xx), a response whose body
 //     dropped mid-read, or a 2xx whose sealed body will not decode/open — all
-//     provider-side failures with nothing yet returned to the caller.
+//     provider-side failures with nothing yet returned to the caller. Except on
+//     a tool row, where anything after a 200 is terminal (see retry below).
 func (c *Client) completeOnce(parent context.Context, provider Provider, req wire.Request, ephPub []byte, ephPriv crypto.PrivateKey) (wire.Response, bool, error) {
 	ctx, cancel := context.WithTimeout(parent, bufferedTimeout)
 	defer cancel()
@@ -862,24 +896,30 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamErrorBytes))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
 		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Answer: true, Header: resp.Header.Clone()}
-		return nil, retryableStatus(resp.StatusCode), e
+		return nil, retryableStatus(resp.StatusCode) && (c.ep.Tool == "" || RouterAnswered(resp.StatusCode, body)), e
 	}
 
+	// From here on there is a 200, and a tool call that got one is not tried on
+	// another candidate: the router charges for a tool run before it answers, so a
+	// second run could be a second charge. Its error statuses above are not
+	// charged for, and still fall back.
+	retry := c.ep.Tool == ""
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		// A response began but the body dropped mid-read: a provider-side failure
-		// with nothing delivered to the caller — fall back to the next candidate.
+		// with nothing delivered to the caller — fall back to the next candidate
+		// (not on a tool row: retry).
 		outcome = upstreamFailureOutcome(parent, ctx, err, UpstreamBody)
-		return nil, true, stageErr(StageUpstream, fmt.Errorf("read provider response: %w", err))
+		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("read provider response: %w", err))
 	}
 
 	var sealedResp wire.Response
 	if err := json.Unmarshal(respBody, &sealedResp); err != nil {
 		// A 2xx whose body will not decode/open is a provider fault with nothing
 		// yet returned to the caller — fall back (as the streaming path does before
-		// its first frame).
+		// its first frame; not on a tool row: retry).
 		outcome = UpstreamUndecodable
-		return nil, true, stageErr(StageUpstream, fmt.Errorf("decode sealed response: %w", err))
+		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("decode sealed response: %w", err))
 	}
 	var out wire.Response
 	if c.bindsResponse(provider) {
@@ -890,7 +930,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	if err != nil {
 		c.logOpenFailure(0, sealedResp, err)
 		outcome = UpstreamUndecodable
-		return nil, true, stageErr(StageUpstream, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
+		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
 	}
 	// Response-signature verification (hop 11), fail-closed. A response that
 	// opened but fails the §8 signature is an integrity/authenticity failure of
@@ -899,7 +939,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	if c.verifyEnabled() {
 		if vo, err := c.verifyNonStream(ctx, provider, resp.Header, sealed, sealedResp); err != nil {
 			outcome = verifyOutcome(parent, ctx, vo)
-			return nil, false, stageErr(StageUpstream, err)
+			return nil, false, c.unusableErr(resp.Header, err)
 		}
 	}
 	// Surface this response's ZG-Res-Key handle (and header block) to a caller that
@@ -909,6 +949,28 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	// stale metadata behind.
 	recordMeta(ctx, provider, resp.Header)
 	return out, false, nil
+}
+
+// RouterAnswered reports whether a tool row's error status may fall back. The
+// router answers its own errors as {"error":{…,"code":…}}, and charges for none
+// of them (00-contract §7). A 5xx without a code may come from something between
+// the gateway and the router, after the router charged and the tool ran; running
+// it again on another candidate could charge twice, so it is the answer. A 429
+// falls back whoever wrote it: a rate limit is refused before anything runs.
+//
+// billing_error is the router's own and still does not: the tool ran and the
+// router could not book the charge. It does not try another provider itself, and
+// one would run the tool again to meet the same ledger.
+func RouterAnswered(status int, body []byte) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error.Code != "" && e.Error.Code != "billing_error"
 }
 
 // retryableStatus reports whether a provider (data-plane) HTTP status is worth

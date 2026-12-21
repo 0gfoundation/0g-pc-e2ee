@@ -680,10 +680,18 @@ func TestGatewayRefusesEveryUnservedSealedSurface(t *testing.T) {
 				Error struct {
 					Message string `json:"message"`
 					Type    string `json:"type"`
+					Code    string `json:"code"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal(body, &env); err != nil {
 				t.Fatalf("refusal body is not the standard error envelope: %v (%s)", err, body)
+			}
+			// A tool says so with the code of its contract (tools_not_enabled).
+			if ep.Tool != "" {
+				if env.Error.Code != "tools_not_enabled" {
+					t.Errorf("code = %q, want tools_not_enabled", env.Error.Code)
+				}
+				return
 			}
 			if !strings.Contains(env.Error.Message, ep.Path) {
 				t.Errorf("refusal must name the surface, got %q", env.Error.Message)

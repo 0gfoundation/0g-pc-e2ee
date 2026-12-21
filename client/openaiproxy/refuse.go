@@ -29,8 +29,36 @@ import "net/http"
 // of routes it does not serve. Pinned by TestRefuseUnread_* and
 // TestLimitInFlight_ShedDoesNotWaitForTheBody.
 func RefuseUnread(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	closeUnread(w, r)
+	WriteError(w, status, "gateway", msg)
+}
+
+// RefuseUnknownTool is RefuseUnread for a path under endpoint.ToolsPath that is
+// no tool's: 404 with the code the tool server uses for a name it does not know.
+// The message does not echo the path.
+func RefuseUnknownTool(w http.ResponseWriter, r *http.Request) {
+	closeUnread(w, r)
+	writeCodedError(w, http.StatusNotFound, "gateway", "invalid_request_error", "unknown_tool", "Unknown tool.")
+}
+
+// RefuseToolsNotEnabled is RefuseUnread for a tool call on a deployment that
+// does not seal tools. There is no cleartext path for one, so it is not served.
+func RefuseToolsNotEnabled(w http.ResponseWriter, r *http.Request) {
+	closeUnread(w, r)
+	writeCodedError(w, http.StatusNotImplemented, "gateway", "gateway_error", "tools_not_enabled",
+		"tools are not enabled on this gateway: a tool request is only ever sent encrypted, and nothing was sent")
+}
+
+// refuseToolsUnverified is RefuseToolsNotEnabled for a gateway that does not
+// verify responses (core.Client.VerifiesResponses).
+func refuseToolsUnverified(w http.ResponseWriter, r *http.Request) {
+	closeUnread(w, r)
+	writeCodedError(w, http.StatusNotImplemented, "gateway", "gateway_error", "tools_not_enabled",
+		"tools are not enabled on this gateway: a tool response must be verified, and this gateway does not verify responses; nothing was sent")
+}
+
+func closeUnread(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 {
 		w.Header().Set("Connection", "close")
 	}
-	WriteError(w, status, "gateway", msg)
 }

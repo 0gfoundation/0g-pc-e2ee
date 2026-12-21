@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -118,4 +119,79 @@ func TestE2E_RotatedKeyIsResealed(t *testing.T) {
 			t.Errorf("enclave hits = %d, want 2", got)
 		}
 	})
+}
+
+// rotatedToolEnclave is rotatedEnclave for a tool (SPEC §7.8), answering a stale
+// key the way the router relays the broker's 409 (00-contract §7): a fixed
+// message that starts with the token, in the {"error":{…}} shape.
+type rotatedToolEnclave struct {
+	encPriv crypto.PrivateKey
+	keyID   string
+	hits    int32
+}
+
+func (e *rotatedToolEnclave) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	atomic.AddInt32(&e.hits, 1)
+	body, _ := io.ReadAll(r.Body)
+	if !bytes.Contains(body, []byte(`"key_id":"`+e.keyID+`"`)) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":{"message":"e2ee_key_mismatch: the provider's encryption key has changed","type":"api_error","code":"e2ee_key_mismatch"}}`)
+		return
+	}
+	var env wire.Request
+	_ = json.Unmarshal(body, &env)
+	ephPub, err := clientEphPub(env)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	opened, err := wire.OpenRequestFor(wire.ProfileTool, e.encPriv, env)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	frame := wire.Response{"model": opened["model"], "usage": json.RawMessage(`{"units":1}`), "output": opened["input"]}
+	sealed, err := wire.SealResponseFor(wire.ProfileTool, ephPub, frame, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(sealed)
+}
+
+// A tool call rejected for a stale key is re-sealed to the rotated one and
+// answered. The 409 is not charged for, so this is not the retry after a 200
+// that a tool row forbids.
+func TestE2E_RotatedKeyIsResealedForATool(t *testing.T) {
+	encPriv, encPub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(encPub)
+	e := &rotatedToolEnclave{encPriv: encPriv, keyID: base64.RawURLEncoding.EncodeToString(sum[:8])}
+	srv := httptest.NewServer(e)
+	t.Cleanup(srv.Close)
+	current := core.Provider{URL: srv.URL + endpoint.WebSearch.UpstreamPath, EncPubKey: encPub,
+		SignerAddr: "0x0000000000000000000000000000000000000001"}
+	_, oldPub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := current
+	stale.EncPubKey = oldPub
+	c := core.NewWithResolver(rekeyResolver{rekeyCandidates{stale: stale, current: current}}, core.WithEndpoint(endpoint.WebSearch))
+	out, err := c.Complete(context.Background(), wire.Request{
+		"model": json.RawMessage(`"web-search"`), "input": json.RawMessage(`{"query":"ping"}`),
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if !strings.Contains(string(out["output"]), "ping") {
+		t.Errorf("output = %s", out["output"])
+	}
+	if got := atomic.LoadInt32(&e.hits); got != 2 {
+		t.Errorf("enclave hits = %d, want 2", got)
+	}
 }

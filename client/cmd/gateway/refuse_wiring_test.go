@@ -34,6 +34,7 @@ func TestGatewayRefusalsDoNotWaitForTheBody(t *testing.T) {
 		status     int
 	}{
 		{"unserved sealed surface", endpoint.All[0].Path, http.StatusNotImplemented},
+		{"unknown tool", endpoint.ToolsPath + "/web-fetch", http.StatusNotFound},
 		{"keyed job id off the poll route", openaiproxy.AsyncJobsPrefix + "job.key", http.StatusBadRequest},
 	}
 	for _, tc := range cases {
