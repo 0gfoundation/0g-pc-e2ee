@@ -11,12 +11,13 @@ This is the short version. The procedure is
 
 ## The short answer
 
-**The plaintext of your prompt only ever exists inside TEE memory.** Getting it there is
+**When your request is encrypted, its plaintext only ever exists inside TEE memory.**
+[Some requests are not](#when-a-request-is-not-encrypted). Getting it there is
 ordinary TLS, the same as any HTTPS site; what is *not* ordinary is where that TLS **ends**
 — inside the enclave, on a key generated in there, rather than at a load balancer the
 operator controls. From that point on, 0G's router — the layer that carries and bills every
-request — holds nothing but ciphertext, end to end. That part is unconditional: the request
-body is sealed to the provider enclave's key, and the router does not have that key.
+request — holds nothing but ciphertext, end to end. The request body is sealed to the
+provider enclave's key, and the router does not have that key.
 
 **TEE memory is not readable from outside the TEE.** Not by the cloud machine the
 enclave runs on, not by 0G's operators. The encryption keys are generated inside the
@@ -140,6 +141,38 @@ imply otherwise:
 
 The router cannot *alter* any of it: those fields are bound into the encryption and
 covered by the enclave's signature, so it reads and bills but cannot forge.
+
+---
+
+## When a request is not encrypted
+
+Not every model can be encrypted to. Your conversation reaches the router in plaintext when:
+
+- **you name a model the gateway does not encrypt to**, or use an endpoint it does not
+  encrypt;
+- **your own `X-0G-Encrypted-Transit` header allows it**: `off` always does, `preferred`
+  when no provider can be encrypted to or you ask for an image as a URL;
+- **you ask for an asynchronous image as a URL** (`response_format: "url"`), unless your
+  header, account or API key says `required`;
+- **you let 0G choose the model** (`0g/auto`, `0g/auto-eco`, `0g/auto-perf`) **and the
+  router picks one the gateway does not encrypt to**;
+- **a `0g/auto` request is retried.** If the first model refuses it, because it is too long
+  or uses a setting the model does not support, the gateway may send it once more to
+  another model. The first attempt may have been encrypted and the second not.
+
+With `0g/auto`, the header `X-0G-Encrypted-Transit: required` rules this out: the gateway
+uses only models it can encrypt to, and returns an error if there is none. It does not do
+that for a model you name yourself: if the gateway does not encrypt to it, the request
+still reaches the router, which may then refuse it.
+
+To choose a model, `0g/auto` may first have the opening of the conversation (the start of
+the system prompt and of the first user message) classified by another model. The opening
+is sent encrypted or not at all, unless your own header is `off` or `preferred`.
+
+The response tells you what happened. `X-0G-Encrypted-Transit-Status` is `plaintext` if any
+attempt was sent unencrypted, even when the answer itself came back encrypted. For the
+classification, look at `X-0G-Auto-Classifier-E2EE`: `none` means the router read the
+opening, or may have.
 
 ---
 
