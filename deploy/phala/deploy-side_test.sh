@@ -820,6 +820,11 @@ as_history() {
     | {tbs_sha256, dns_names, not_before, not_after, issuer: ("CN=R11,O=" + .issuer.friendly_name + ",C=US")}
     | (. + {cert_sha256: ("crt" + .tbs_sha256), precert: false}), (. + {cert_sha256: ("pre" + .tbs_sha256), precert: true})]}'
 }
+# The certificates in a file as both sources have them: Cert Spotter the unexpired
+# ones, the CT history all of them.
+in_ct() { # file
+  unexpired <"$1" >"$S/ct.json"; as_history <"$1" >"$S/history.json"
+}
 # The minute N hours from now, as the warnings print it, give or take a few seconds
 # of drift between this script's clock read and the run's.
 minute_in() { # hours seconds-of-slack
@@ -838,20 +843,21 @@ check "…and asked Cert Spotter about DOMAIN alone" \
   grep -qF "?domain=${DOMAIN}&include_subdomains=false&match_wildcards=false" "$S/ct.urls"
 
 # The replay starts empty at the oldest certificate: one six weeks back fills it.
-fresh; ct_certs 100 1000 100 50 10 >"$S/ct.json"; run b --compose "$COMPOSE" --dry-run
+fresh; ct_certs 100 1000 100 50 10 >"$WORK/certs.json"; in_ct "$WORK/certs.json"
+run b --compose "$COMPOSE" --dry-run
 check "budget: three over four days, after a quiet spell, leave about 4" err_has "about 4 of 5 certificates left (3 issued"
 check_not "…which is nothing to warn about" err_has "warn: Let's Encrypt"
 
 # Four in four hours: 1 + 4/34 left, and the next after this deploy comes back in
 # 34 h x (1 - 4/34) = 30 h.
-fresh; ct_certs 100 1000 4 3 2 1 >"$S/ct.json"; T_BEFORE="$(minute_in 30 -2)"
+fresh; ct_certs 100 1000 4 3 2 1 >"$WORK/certs.json"; in_ct "$WORK/certs.json"; T_BEFORE="$(minute_in 30 -2)"
 run b --compose "$COMPOSE" --dry-run
 expect_rc "budget: four in four hours leave the last one, and the dry run passes" 0
 check "…with a warning that this deploy takes it" err_has "warn: Let's Encrypt budget for ${DOMAIN}: about 1 certificate left (4 issued"
 check "…and when the next one is back" err_has_minute 30
 
 # Five in five hours: 5/34 left, and one comes back in 34 h x (1 - 5/34) = 29 h.
-fresh; ct_certs 100 1000 5 4 3 2 1 >"$S/ct.json"; T_BEFORE="$(minute_in 29 -2)"
+fresh; ct_certs 100 1000 5 4 3 2 1 >"$WORK/certs.json"; in_ct "$WORK/certs.json"; T_BEFORE="$(minute_in 29 -2)"
 run b --compose "$COMPOSE" --yes
 expect_rc "budget: none left warns, and still deploys" 0
 check "…the CVM is created" [ -f "$S/deploy.args" ]
@@ -871,7 +877,7 @@ run b --compose "$COMPOSE" --dry-run
 check "budget: counts only Let's Encrypt certificates for DOMAIN alone" err_has "about 2 of 5 certificates left (3 issued"
 
 # The newest certificates are on Cert Spotter's second page; a list cut short would
-# miss them.
+# miss them. (The history is left empty, so these come from Cert Spotter alone.)
 fresh; ct_certs 100 1000 5 4 >"$S/ct.json"; ct_certs 103 3 2 1 >"$S/ct.after.102"
 run b --compose "$COMPOSE" --dry-run
 check "budget: reads every page" err_has "none left (5 issued"
@@ -884,8 +890,7 @@ check "…asking for each after the last id of the one before" grep -qF "&after=
 # precertificate, and both lists hold the last four: each is counted once.
 fresh
 LIFE=160 ct_certs 100 1000 380 340 300 260 220 180 140 100 60 20 >"$WORK/certs.json"
-unexpired <"$WORK/certs.json" >"$S/ct.json"
-as_history <"$WORK/certs.json" >"$S/history.json"
+in_ct "$WORK/certs.json"
 check "(the fixture: Cert Spotter lists four of them)" [ "$(jq length "$S/ct.json")" = 4 ]
 run b --compose "$COMPOSE" --dry-run
 check "budget: with the CT history, short-lived certificates read as they are" err_has "about 4 of 5 certificates left (4 issued"
@@ -900,11 +905,26 @@ check "…and says the history was missing" err_has "warn: Let's Encrypt budget 
 # five alone, started from a full bucket, would say 4.4.
 fresh
 LIFE=160 ct_certs 100 2000 $(seq 900 -30 30) >"$WORK/certs.json"
-unexpired <"$WORK/certs.json" >"$S/ct.json"
-as_history <"$WORK/certs.json" >"$S/history.json"
+in_ct "$WORK/certs.json"
 run b --compose "$COMPOSE" --dry-run
 check "budget: renewals faster than the refill drain it, which only the CT history shows" \
   err_has "warn: Let's Encrypt budget for ${DOMAIN}: about 1 certificate left (5 issued"
+
+# A history that has stopped updating lacks what expired meanwhile, so the figure
+# can read high. Cert Spotter shows it: it lists a certificate, issued well past
+# the history's normal lag, that the history does not have.
+fresh; ct_certs 100 1000 30 10 >"$S/ct.json"; jq '.[:2]' "$S/ct.json" | as_history >"$S/history.json"
+run b --compose "$COMPOSE" --dry-run
+check "budget: a CT history that lacks a certificate issued 10 h ago reads as stopped" \
+  err_has "warn: Let's Encrypt budget for ${DOMAIN}: 0g-pc-records' CT history lacks a certificate Cert Spotter lists"
+check "…while the certificate still counts, from Cert Spotter" err_has "(2 issued"
+# Not for the minutes the history normally trails, nor for a certificate that
+# does not count (another CA's).
+fresh
+ct_certs 100 1000 30 1 | jq '. + [.[1] | .id = "200" | .tbs_sha256 = "tbs200" | .issuer = {friendly_name: "Google Trust Services", name: "C=US, O=Google Trust Services, CN=WR3"}]' >"$S/ct.json"
+jq '.[:2]' "$S/ct.json" | as_history >"$S/history.json"
+run b --compose "$COMPOSE" --dry-run
+check_not "budget: a CT history an hour behind, or missing another CA's certificate, is not stopped" err_has "has stopped updating"
 
 fresh; ct_certs 100 1000 4 3 2 1 | as_history >"$S/history.json"; touch "$S/ct_fails"
 run b --compose "$COMPOSE" --dry-run
