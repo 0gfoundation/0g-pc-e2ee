@@ -144,9 +144,9 @@ func TestUnknownToolPathsAreNotForwarded(t *testing.T) {
 		rr := &recordingRouter{}
 		gw := toolsGateway(t, rr, entryPolicy{sealModels: mustSealModels(t, csv)}, discardLogger())
 		for _, p := range []string{
-			"/v1/tools", "/v1/tools/", "/v1/tools/web-fetch", "/v1/tools/run", "/v1/tools/web-search/sub",
-			"/V1/Tools/web-fetch", "/v1/tools%2Fweb-fetch", "/v1%2Ftools%2Fweb-fetch", "/v1%2F/tools/web-fetch",
-			"/v1/x%2F..%2Ftools/web-fetch", "//v1/tools/web-fetch", "/v1/tools/web-fetch%2F",
+			"/v1/tools", "/v1/tools/", "/v1/tools/web-crawl", "/v1/tools/run", "/v1/tools/web-search/sub",
+			"/V1/Tools/web-crawl", "/v1/tools%2Fweb-crawl", "/v1%2Ftools%2Fweb-crawl", "/v1%2F/tools/web-crawl",
+			"/v1/x%2F..%2Ftools/web-crawl", "//v1/tools/web-crawl", "/v1/tools/web-crawl%2F",
 		} {
 			for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodPut} {
 				resp, e, raw := toolCall(t, method, gw.URL+p+"?query="+toolSecret, `{"query":"`+toolSecret+`"}`, "off")

@@ -32,8 +32,13 @@ func ToolPath(p string) (tool string, in bool) {
 	return "", true
 }
 
-// WebSearch is POST /v1/tools/web-search.
-var WebSearch = toolEndpoint("web-search")
+// The server-side tools, each POST ToolsPath/<name>. Their arguments and results
+// are the tool server's to define; nothing here depends on them.
+var (
+	WebSearch = toolEndpoint("web-search")
+	WebFetch  = toolEndpoint("web-fetch")
+	FileParse = toolEndpoint("file-parse")
+)
 
 // toolEndpoint is the row of one server-side tool (SPEC §7.8). Tools share a
 // service type, a profile and an upstream path; the tool is named by the sealed

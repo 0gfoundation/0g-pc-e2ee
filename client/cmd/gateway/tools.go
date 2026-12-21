@@ -14,7 +14,7 @@ import (
 //
 // It decides on the decoded path (endpoint.ToolPath), so it does not depend on
 // which spelling ServeMux would match (see sealedNamespaceGuard):
-// `/V1/tools%2Fweb-fetch`, `/v1%2F/tools/web-fetch` and `/v1/tools/web-search/`
+// `/V1/tools%2Fx`, `/v1%2F/tools/x` and `/v1/tools/web-search/`
 // are all in the namespace.
 func toolsGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
