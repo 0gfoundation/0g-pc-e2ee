@@ -49,7 +49,9 @@ func TestRouteLabel(t *testing.T) {
 		"/evidences/quote.json":          "/evidences/",
 		"/evidences/cert-example.io.pem": "/evidences/",
 		"/evidences/../etc/passwd":       "/evidences/",
-		"/v1/tools/web-fetch":            "/v1/tools/", // no such tool: refused by the gateway
+		"/v1/tools/web-fetch":            "/v1/tools/web-fetch",
+		"/v1/tools/file-parse":           "/v1/tools/file-parse",
+		"/v1/tools/web-crawl":            "/v1/tools/", // no such tool: refused by the gateway
 		"//v1/Tools/x":                   "/v1/tools/",
 		"/v1/tools":                      "/v1/tools/",
 		"/V1/Tools/Web-Search/":          "/v1/tools/web-search",

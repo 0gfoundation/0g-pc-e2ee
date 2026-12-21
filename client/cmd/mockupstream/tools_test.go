@@ -60,8 +60,10 @@ func (t *wiretap) saw(s string) bool {
 
 // toolClient is the gateway's client for the tool row, verifying responses as a
 // tool surface must.
-func toolClient(up *httptest.Server) *core.Client {
-	return core.NewWithResolver(route.New(up.URL), core.WithEndpoint(endpoint.WebSearch),
+func toolClient(up *httptest.Server) *core.Client { return toolClientFor(up, endpoint.WebSearch) }
+
+func toolClientFor(up *httptest.Server, ep endpoint.Endpoint) *core.Client {
+	return core.NewWithResolver(route.New(up.URL), core.WithEndpoint(ep),
 		core.WithResponseVerification(route.NewSignatureFetcher(up.Client()), sig.Recover))
 }
 
@@ -69,12 +71,17 @@ func toolClient(up *httptest.Server) *core.Client {
 // that fails the test if anything takes it.
 func toolGateway(t *testing.T, upstream http.Handler) (*httptest.Server, *wiretap) {
 	t.Helper()
+	return toolGatewayFor(t, endpoint.WebSearch, upstream)
+}
+
+func toolGatewayFor(t *testing.T, ep endpoint.Endpoint, upstream http.Handler) (*httptest.Server, *wiretap) {
+	t.Helper()
 	tap := &wiretap{inner: upstream}
 	up := httptest.NewServer(tap)
 	t.Cleanup(up.Close)
-	client := toolClient(up)
+	client := toolClientFor(up, ep)
 	mux := http.NewServeMux()
-	openaiproxy.Register(mux, endpoint.WebSearch, client,
+	openaiproxy.Register(mux, ep, client,
 		openaiproxy.WithSealedFilePartRefusal(),
 		openaiproxy.WithCleartext(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Error("a tool request took the cleartext path")
@@ -95,7 +102,12 @@ func fixture(t *testing.T) http.Handler {
 
 func postTool(t *testing.T, gw *httptest.Server, body, transit string) (int, map[string]any, string) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, gw.URL+endpoint.WebSearch.Path, strings.NewReader(body))
+	return postToolTo(t, gw, endpoint.WebSearch, body, transit)
+}
+
+func postToolTo(t *testing.T, gw *httptest.Server, ep endpoint.Endpoint, body, transit string) (int, map[string]any, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+ep.Path, strings.NewReader(body))
 	if transit != "" {
 		req.Header.Set(openaiproxy.HeaderEncryptedTransit, transit)
 	}
@@ -182,12 +194,14 @@ func TestToolPreview(t *testing.T) {
 }
 
 // redirected is a router that has inner run another tool on the sealed input.
-func redirected(inner http.Handler) http.Handler {
+func redirected(inner http.Handler) http.Handler { return redirectedTo("web-fetch", inner) }
+
+func redirectedTo(tool string, inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == endpoint.WebSearch.UpstreamPath {
 			var env map[string]json.RawMessage
 			_ = json.NewDecoder(r.Body).Decode(&env)
-			env["model"] = json.RawMessage(`"web-fetch"`)
+			env["model"] = json.RawMessage(`"` + tool + `"`)
 			b, _ := json.Marshal(env)
 			r.Body = io.NopCloser(bytes.NewReader(b))
 		}

@@ -237,7 +237,7 @@ var Decisions = Endpoint{
 // silently confused with another. A ByServiceType("chatbot") would have returned
 // whichever chat row came first in this slice and shadowed the other with no
 // error anywhere.
-var All = []Endpoint{Chat, Anthropic, Image, Speech, Embedding, Decisions, AsyncImage, WebSearch}
+var All = []Endpoint{Chat, Anthropic, Image, Speech, Embedding, Decisions, AsyncImage, WebSearch, WebFetch, FileParse}
 
 // fieldResponseFormat is the image profile's pinned cleartext field (SPEC §7.1).
 const fieldResponseFormat = "response_format"

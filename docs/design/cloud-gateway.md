@@ -140,9 +140,10 @@ browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path onl
 
 ### 5.5 Server-side tools
 
-`POST /v1/tools/web-search` runs a tool in a provider enclave. The caller speaks
-plain JSON and names no model; the gateway converts both ways around the sealed
-hop (`client/endpoint/tool.go`), which uses the `tool` profile (SPEC §7.8):
+`POST /v1/tools/web-search`, `/v1/tools/web-fetch` and `/v1/tools/file-parse` each run
+a tool in a provider enclave. The caller speaks plain JSON and names no model; the
+gateway converts both ways around the sealed hop (`client/endpoint/tool.go`), which uses
+the `tool` profile (SPEC §7.8):
 
 ```
 caller   {"query": "…"}
@@ -150,6 +151,16 @@ router   {"model": "web-search", "input": <sealed>}          POST /v1/tools/run
 router   {"model": "web-search", "output": <sealed>, "usage": {"units": 1}, "x_0g_trace": {…}}
 caller   {"sent_query": "…", "redactions": [], "results": […], "usage": {"units": 1}, "x_0g_trace": {…}}
 ```
+
+| tool | arguments | result |
+|---|---|---|
+| `web-search` | `query` | `sent_query`, `redactions`, `results` |
+| `web-fetch` | `url`, optional `max_chars` | `url`, `title`, `text`, `truncated`, `error` |
+| `file-parse` | `filename`, `file_data` (base64) | `text`, `pages`, `truncated` |
+
+The gateway does not read any of these: they are the tool server's to check. A page
+`web-fetch` cannot open is a 200 with `error: "page_unavailable"` and zero units, which
+passes through like any other result.
 
 Each tool is one row of `endpoint.All` with its own `Path`. They share the service
 type `tool` and the upstream path, so neither identifies a tool; `Endpoint.Tool` does.
@@ -182,9 +193,19 @@ type `tool` and the upstream path, so neither identifies a tool; `Endpoint.Tool`
   is covered by the in-process tests in `cmd/mockupstream/tools_test.go`.
 - **A tool request is never sent in the clear.** The surface is served only when
   `-seal-models` is `*` or contains `tool:*`; on any other setting, empty included, it
-  answers `501 tools_not_enabled`. Naming `web-search` in the list does not enable it. The caller's
-  `X-0G-Encrypted-Transit: off` or `preferred` does not permit plaintext here: the
-  request is sealed or fails, and the header is not forwarded to the router.
+  answers `501 tools_not_enabled`. One `tool:*` enables all of them; naming
+  `web-search` in the list does not enable it. The caller's `X-0G-Encrypted-Transit: off`
+  or `preferred` does not permit plaintext here: the request is sealed or fails, and the
+  header is not forwarded to the router.
+- **A tool request is at most 10 MiB** (`MaxRequestBytes`, as on every sealed surface),
+  which fits a 7 MB file in base64. A larger one gets 413 and nothing is sent. Sealing
+  adds a third, so the router and the broker have to accept 16 MiB. A 7 MB file took
+  about 0.25 s through the gateway and `mockupstream` on a laptop (12.4 MB sealed). The
+  gateway waits for a tool as long as for any buffered request (`bufferedTimeout`), far
+  above the tools' own limits.
+- **The router sees the size and the units.** The units say whether a page could be
+  opened, and how many pages of a file had their text returned; the sealed size says
+  roughly how large the file is.
 - **The gateway owns `/v1/tools`.** A path there that is no tool's gets
   `404 unknown_tool` from the gateway, in every spelling and on every method, instead of
   falling through to the router proxy with the tool's input in it. A tool's own path
