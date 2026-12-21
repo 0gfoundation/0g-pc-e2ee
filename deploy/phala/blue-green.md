@@ -505,8 +505,11 @@ since 2026-12-16, expired ones too), plus Cert Spotter for the minutes since its
 last update. Cert Spotter alone would not do: it lists unexpired certificates
 only, and with 6-day certificates that is less than the week the bucket takes to
 refill. The replay starts from an empty bucket, so it can read too low but not
-too high, and once a quiet spell has filled the bucket it is exact. When the
-history cannot be read it falls back to Cert Spotter and says the figure may read
+too high, and once a quiet spell has filled the bucket it is exact. That holds
+while the history keeps up: if its monitor stops, what expires meanwhile is in
+neither list, so when Cert Spotter lists a certificate issued over 6 hours ago
+that the history lacks, the run says the figure may read high. When the history
+cannot be read at all it falls back to Cert Spotter and says the figure may read
 low. It is still an estimate: a certificate issued in the last few minutes may
 not be in the logs yet, and an ARI renewal, which Let's Encrypt exempts, is
 counted anyway. Mainnet came closest on 2026-11-22: four certificates in about

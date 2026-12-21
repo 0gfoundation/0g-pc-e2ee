@@ -418,10 +418,11 @@ cvm_status() { # app_id -> status, or empty
 # The replay starts EMPTY at the oldest certificate and, before each one after it,
 # lifts the bucket to 1 if it was lower: Let's Encrypt did issue that certificate,
 # so the bucket held at least one. As long as no certificate after the oldest is
-# missing, that never reads more than is left (a history left un-updated for
-# longer than Cert Spotter reaches back would break that; its monitor goes red
-# first). It reads less only until a quiet spell fills the bucket, and from then
-# on it is exact. Without the CT history it has only the last days to work from
+# missing, that never reads more than is left. A history that has stopped updating
+# breaks that: what expired meanwhile is in neither list. Then Cert Spotter lists
+# a certificate issued hours ago that the history lacks, and the run says the
+# figure may read high. It reads less only until a quiet spell fills the bucket,
+# and from then on it is exact. Without the CT history it has only the last days to work from
 # and can read too little; it then says so.
 # Still an estimate, so it warns and never refuses: a certificate takes minutes
 # to reach the logs, and an ARI renewal (an order that names the certificate it
@@ -432,6 +433,18 @@ LE_BUCKET=5
 LE_REFILL=122400  # seconds for one certificate to come back (34 h)
 CT_ISSUANCES="https://api.certspotter.com/v1/issuances"
 CT_HISTORY="https://raw.githubusercontent.com/0gfoundation/0g-pc-records/evidence/ct-history"
+# How far behind Cert Spotter the history may fall before it reads as stopped: its
+# monitor runs every 15 minutes, a scheduled run can start late, and CT takes a
+# while to show a certificate.
+HISTORY_LAG=21600  # 6 h
+
+# The certificates that count, Let's Encrypt's for DOMAIN alone, and when each was
+# issued: jq definitions, for a program given $le and $d.
+# shellcheck disable=SC2016  # jq reads these $names, not the shell
+JQ_COUNTS='def counts:
+    select(.issuer.friendly_name == $le or ((.issuer.name // "") | contains("O=" + $le)))
+    | select((.dns_names // []) | map(ascii_downcase) | unique == [$d | ascii_downcase]);
+  def issued: (.not_before | fromdateiso8601) + 3600;'
 
 # Every unexpired issuance Cert Spotter lists for DOMAIN alone, as one JSON array.
 # Pages come in id order and `after` asks for the next. Fails on any error, and
@@ -463,11 +476,8 @@ ct_history() {
 # ok (2 or more left), last (this deploy takes the last one; the time is when the
 # next comes back after it) or none (the time is when one comes back).
 le_estimate() { # issuances (a JSON array) on stdin
-  jq -r --arg le "Let's Encrypt" --arg d "$DOMAIN" --argjson cap "$LE_BUCKET" --argjson T "$LE_REFILL" '
-    [ unique_by(.tbs_sha256 // .cert_sha256 // tostring)[]
-      | select(.issuer.friendly_name == $le or ((.issuer.name // "") | contains("O=" + $le)))
-      | select((.dns_names // []) | map(ascii_downcase) | unique == [$d | ascii_downcase])
-      | (.not_before | fromdateiso8601) + 3600 ] | sort as $t
+  jq -r --arg le "Let's Encrypt" --arg d "$DOMAIN" --argjson cap "$LE_BUCKET" --argjson T "$LE_REFILL" "$JQ_COUNTS"'
+    [ unique_by(.tbs_sha256 // .cert_sha256 // tostring)[] | counts | issued ] | sort as $t
     | def refill($tok; $from; $to): [$cap, $tok + ($to - $from) / $T] | min;
       (reduce $t[] as $x ({tok: 0, at: null};
         {tok: (([if .at == null then .tok else refill(.tok; .at; $x) end, 1] | max) - 1), at: $x})) as $s
@@ -477,6 +487,14 @@ le_estimate() { # issuances (a JSON array) on stdin
     | (if $level == "none" then 1 - $left else 2 - $left end) as $wait
     | [ $level, ($left | floor), ([$t[] | select(. > $now - 7 * 86400)] | length),
         (($now + $wait * $T) | ceil | strftime("%Y-%m-%d %H:%M UTC")) ] | map(tostring) | join(" ")'
+}
+
+# Succeeds when Cert Spotter lists a certificate that counts, issued more than
+# HISTORY_LAG ago, that the CT history lacks: the history has stopped updating.
+history_lags() { # the CT history and Cert Spotter's list, two JSON arrays, on stdin
+  jq -se --arg le "Let's Encrypt" --arg d "$DOMAIN" --argjson lag "$HISTORY_LAG" "$JQ_COUNTS"'
+    (.[0] | map(.tbs_sha256)) as $have
+    | any(.[1][] | counts | select(issued < now - $lag); .tbs_sha256 | IN($have[]) | not)' >/dev/null
 }
 
 # Warns when the new side's certificate would take the last of DOMAIN's budget or
@@ -504,7 +522,11 @@ le_budget() {
     none) warn "Let's Encrypt budget for ${DOMAIN}: none left (${seen}) until about ${at}. Let's Encrypt would refuse the new side's certificate, so the side would not become ready (check 3)." ;;
   esac
   [ -n "$history" ] || warn "Let's Encrypt budget for ${DOMAIN}: 0g-pc-records' CT history could not be read, so only the certificates Cert Spotter still lists were counted; with short-lived certificates that can read too low."
-  [ -n "$issued" ] || warn "Let's Encrypt budget for ${DOMAIN}: Cert Spotter could not be read, so a certificate from the last minutes, since the CT history last updated, may be missing."
+  [ -n "$issued" ] || warn "Let's Encrypt budget for ${DOMAIN}: Cert Spotter could not be read, so certificates issued since the CT history last updated may be missing, and the figure may read high."
+  if [ -n "$history" ] && [ -n "$issued" ] \
+    && printf '%s\n%s\n' "$history" "$issued" | history_lags 2>/dev/null; then
+    warn "Let's Encrypt budget for ${DOMAIN}: 0g-pc-records' CT history lacks a certificate Cert Spotter lists, issued over $((HISTORY_LAG / 3600)) hours ago: the history has stopped updating, certificates that expired since are in neither list, and the figure may read high."
+  fi
 }
 
 # ---------------------------------------------------------------------------
