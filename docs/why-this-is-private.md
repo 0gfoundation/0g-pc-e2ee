@@ -137,9 +137,12 @@ imply otherwise:
   gateway user at once. The router may record both, as any API service does. The
   platform's relay that carries your connection to the gateway sees your IP address
   too;
-- **the client program you use** — a family name such as `claude-code` or `codex`,
-  worked out inside the gateway from your User-Agent. The User-Agent itself is not
-  forwarded;
+- **the client program you use** — on a sealed request, a family name such as
+  `claude-code` or `codex`, worked out inside the gateway from your User-Agent, and not
+  the User-Agent itself; plus the routing and attribution headers you send (`X-0G-*`,
+  `X-Title`, `HTTP-Referer`, a conversation id). A request the gateway relays as you
+  sent it (the model list, discovery, a model it does not seal) reaches the router with
+  all your headers unchanged, User-Agent included;
 - **the model you asked for** — the router routes on it, so it is cleartext;
 - **your exact token usage** — cleartext, because the router bills on it. Exact, not
   approximate;
