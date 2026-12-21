@@ -131,6 +131,9 @@ services:
       - "ZG_GATEWAY_METRICS_LISTEN=0.0.0.0:9464"
       - "ZG_GATEWAY_ROUTER_URL=${ZG_GATEWAY_ROUTER_URL:?set ZG_GATEWAY_ROUTER_URL in .env}"
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
+      # "true" turns on the "0g/auto" retry: what it does is in deploy/phala's
+      # compose. Set it in .env, which is measured here, unlike there.
+      - "ZG_GATEWAY_AUTO_RETRY=${ZG_GATEWAY_AUTO_RETRY:-false}"
       - "ZG_GATEWAY_ATTEST=true"
       - "ZG_GATEWAY_ATTEST_ENFORCE=true"
       - "ZG_GATEWAY_ONCHAIN=true"

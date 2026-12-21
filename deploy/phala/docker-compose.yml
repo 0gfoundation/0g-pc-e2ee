@@ -438,6 +438,15 @@ services:
       # 0gm-1.0-35b-a3b-sia is deliberately NOT included; add it by name if it
       # gains E2EE support.
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
+      # "true" sends an "0g/auto" request its model refused (too long, or a
+      # parameter it does not take) once more, to another model: also one that is
+      # not in ZG_GATEWAY_SEAL_MODELS, so in the clear, unless
+      # encrypted_transit=required applies to the request. Overridable
+      # like the list above, which already decides the same thing for the first
+      # model; keep the key declared and change only its VALUE (same reason). The
+      # default is spelled out: an empty value stops the gateway at startup.
+      # Memory: README "CVM shape".
+      - "ZG_GATEWAY_AUTO_RETRY=${ZG_GATEWAY_AUTO_RETRY:-false}"
       # A sealed surface's sub-resources and non-sealed methods — POST
       # /v1/messages/count_tokens, GET /v1/chat/completions and the like — are
       # forwarded to the router, marked X-0G-E2EE: none. There is no variable for it:
