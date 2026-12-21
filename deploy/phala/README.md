@@ -859,8 +859,15 @@ The address is also only as honest as the dstack gateway, which is outside the T
 Use it for abuse controls and operations, not for anything the attestation is meant
 to guarantee.
 
-**The address is not logged.** This CVM runs with `public_logs`, which makes the
-guest agent serve every container's docker logs. Treat them as public, so:
+**The address stays out of this CVM's logs, because they can become public.** This is
+not a promise that 0G never learns or logs the address, and it must not be described as
+one: the router is told every gateway caller's address and may record it ("Telling the
+router" below), and the dstack gateway sees it as a relay. Users are told so in
+[`docs/why-this-is-private.md`](../../docs/why-this-is-private.md), "What we can still
+see", and [`docs/verifying-the-gateway.md`](../../docs/verifying-the-gateway.md),
+"Current limits". What the rule prevents is publishing the address. This CVM runs with
+`public_logs`, which makes the guest agent serve every container's docker logs. Treat
+them as public, so:
 
 - the gateway never writes a client address to them; a refused connection is logged
   with the *peer's* address, which is the ingress's. A handler panic is recovered
@@ -886,9 +893,9 @@ TLS handshake (`SSL_ERROR_SYSCALL`), the same change that made the attestations 
 answer 401 (see the verification steps above, and `/v1/gateway/app-compose`). Do
 not rely on that route coming back.
 
-It is still no reason to log a client address. Everyone with console access to the
-team reads these logs, and Phala could reopen the anonymous route. The `public_logs`
-flag is also what gives the console a log route at all.
+That does not relax the rule above. Phala closed the route and can reopen it without
+telling us, and everyone with console access to the team reads these logs. The
+`public_logs` flag is also what gives the console a log route at all.
 
 Each request is one access-log line: request id (`X-Request-Id`), method, path,
 status, latency, bytes, whether a provider was pinned, whether it streamed
@@ -967,7 +974,11 @@ X-0G-Client-IP-Sig: hex(HMAC-SHA256(key, "0g-client-ip/v1\n" + ip + "\n" + ts))
   receives a client's address.
 - This is a change to what the router is told: an operator of the router learns the
   addresses of E2EE callers, as it already does for callers that reach it directly.
-  The prompt is still sealed.
+  The prompt is still sealed. Users are told this, along with the `X-0G-Client` name
+  below, in [`docs/why-this-is-private.md`](../../docs/why-this-is-private.md) ("What
+  we can still see") and
+  [`docs/verifying-the-gateway.md`](../../docs/verifying-the-gateway.md) ("Current
+  limits"); change those lists with this one.
 - **Key.** 32 random bytes, hex (`openssl rand -hex 32`). Gateway: a
   `ZG_GATEWAY_CLIENT_IP_KEY` secret of the deploy target's Environment (locally,
   `CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY` in `secrets.env`). Router:

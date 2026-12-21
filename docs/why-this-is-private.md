@@ -131,6 +131,15 @@ What a pass means, what a partial run means, and what each failure indicates are
 Encrypting the body does not hide everything around it, and it would be dishonest to
 imply otherwise:
 
+- **who is calling** — the account you authenticate as (an API key or a wallet
+  session), which the router bills, and your **IP address**, which the gateway passes
+  on so that per-IP rate limits and abuse controls apply to you rather than to every
+  gateway user at once. The router may record both, as any API service does. The
+  platform's relay that carries your connection to the gateway sees your IP address
+  too;
+- **the client program you use** — a family name such as `claude-code` or `codex`,
+  worked out inside the gateway from your User-Agent. The User-Agent itself is not
+  forwarded;
 - **the model you asked for** — the router routes on it, so it is cleartext;
 - **your exact token usage** — cleartext, because the router bills on it. Exact, not
   approximate;
@@ -138,8 +147,9 @@ imply otherwise:
   are not obscured;
 - **timing** — including per-chunk timing on a streamed response.
 
-The router cannot *alter* any of it: those fields are bound into the encryption and
-covered by the enclave's signature, so it reads and bills but cannot forge.
+The router cannot *alter* the model or the token usage: those fields are bound into
+the encryption and covered by the enclave's signature, so it reads and bills but cannot
+forge.
 
 ---
 
