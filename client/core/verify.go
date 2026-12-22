@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -15,6 +16,19 @@ import (
 // step: the signature is produced at end-of-response, so it is fetched after the
 // body (or, for streaming, after the final frame).
 const headerResKey = "ZG-Res-Key"
+
+// ErrInvalidRoutingProof identifies a received proof that failed integrity
+// checks. Network failures and missing proofs remain unverifiable.
+var ErrInvalidRoutingProof = errors.New("invalid routing proof")
+
+func (c *Client) verificationFailure(err error) (string, error) {
+	if errors.Is(err, ErrInvalidRoutingProof) {
+		c.metricVerifyFail("signature")
+		return UpstreamUnverified, err
+	}
+	c.metricVerifyFail("fetch")
+	return UpstreamUnverifiable, err
+}
 
 // SignatureFetcher retrieves the §8 ChatSignature the broker cached for a
 // response, keyed by the chatKey from the ZG-Res-Key header. The transport
@@ -66,8 +80,7 @@ func (c *Client) verifyEnabled() bool {
 func (c *Client) verifyNonStream(ctx context.Context, provider Provider, header http.Header, reqEnv wire.Request, respFrame wire.Response) (string, error) {
 	sig, err := c.fetchSig(ctx, provider, header)
 	if err != nil {
-		c.metricVerifyFail("fetch")
-		return UpstreamUnverifiable, err
+		return c.verificationFailure(err)
 	}
 	if err := sig.VerifyE2EE(reqEnv, respFrame, provider.SignerAddr, c.recover); err != nil {
 		c.metricVerifyFail("signature")
@@ -85,8 +98,7 @@ func (c *Client) verifyStream(ctx context.Context, provider Provider, header htt
 	}
 	sig, err := c.fetchSig(ctx, provider, header)
 	if err != nil {
-		c.metricVerifyFail("fetch")
-		return UpstreamUnverifiable, err
+		return c.verificationFailure(err)
 	}
 	if err := sig.VerifyBoundText(want, proof.SchemeE2EECiphertextStream, provider.SignerAddr, c.recover); err != nil {
 		c.metricVerifyFail("signature")
@@ -113,6 +125,9 @@ func (c *Client) fetchSig(ctx context.Context, provider Provider, header http.He
 		return proof.ChatSignature{}, fmt.Errorf("response verification enabled but no %s header", headerResKey)
 	}
 	sig, err := c.sigFetcher.FetchSignature(ctx, provider, chatKey)
+	if errors.Is(err, ErrInvalidRoutingProof) {
+		return proof.ChatSignature{}, err
+	}
 	if err != nil {
 		return proof.ChatSignature{}, fmt.Errorf("fetch signature: %w", err)
 	}

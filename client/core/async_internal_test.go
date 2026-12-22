@@ -147,8 +147,9 @@ func TestAsyncTeeRouteSealed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(clear["_teetls_route"]), p.AsyncRoute.Pins[0]) {
-		t.Fatal("missing sealed pin")
+	var policy AsyncRoutePolicy
+	if json.Unmarshal(clear["_teetls_route"], &policy) != nil || policy.Vendor != p.AsyncRoute.Vendor || len(policy.Pins) != 1 || policy.Pins[0] != p.AsyncRoute.Pins[0] {
+		t.Fatal("incorrect sealed route")
 	}
 	req["_teetls_route"] = json.RawMessage(`{}`)
 	if _, err := c.seal(p, req, eph, epub); err == nil {

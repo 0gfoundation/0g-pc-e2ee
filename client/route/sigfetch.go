@@ -124,12 +124,14 @@ func (f *SignatureFetcher) FetchSignature(ctx context.Context, provider core.Pro
 			}
 		}
 		sig, retryable, err := f.fetchOnce(ctx, u, line, provider)
-		if err == nil {
+		// A TeeTLS routing mismatch is discovered after retrieval. Report
+		// transport success and let core count the verification failure.
+		if err == nil || errors.Is(err, core.ErrInvalidRoutingProof) {
 			outcome = "ok"
 			if attempt > 0 {
 				outcome = "ok_retried"
 			}
-			return sig, nil
+			return sig, err
 		}
 		lastErr = err
 		// Only a RETRYABLE failure may be re-attributed. fetchOnce's other conclusions
@@ -190,7 +192,10 @@ func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string, line *teeL
 			return proof.ChatSignature{}, false, errors.New("cannot read TeeTLS proof")
 		}
 		main, e := line.decodeProof(b, p)
-		return main, false, e
+		if e != nil {
+			return proof.ChatSignature{}, false, fmt.Errorf("%w: %w", core.ErrInvalidRoutingProof, e)
+		}
+		return main, false, nil
 	}
 	var sig proof.ChatSignature
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSignatureBytes)).Decode(&sig); err != nil {

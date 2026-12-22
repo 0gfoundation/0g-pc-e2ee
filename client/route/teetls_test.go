@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,8 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
+	lineproof "github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
@@ -128,9 +131,31 @@ func TestTeeLineSignatures(t *testing.T) {
 	l := testLine(t)
 	id := "alpha"
 	leaf := l.Vendors[id][0]
-	text := "request:response:centralized:alpha:" + leaf
+	_, pub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, eph, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := wire.SealRequest(pub, wire.Request{"messages": json.RawMessage(`[{"role":"user","content":"hi"}]`)}, []string{"messages"}, l.Address, eph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := wire.SealResponse(eph, wire.Response{"choices": json.RawMessage(`[{"message":{"content":"ok"}}]`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := lineproof.SignedTextE2EE(req, resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, primary := teeSign(t, 1, signed)
+	_, hashes, _ := strings.Cut(signed, ":")
+	text := hashes + ":centralized:alpha:" + leaf
 	signer, rs := teeSign(t, 1, text)
-	proof := fmt.Sprintf(`{"text":"scheme:request:response","routing_proof":{"text":%q,"signature":%q,"provider_identity":"alpha","provider_type":"centralized","tls_cert_fingerprint":%q}}`, text, rs, leaf)
+	proof := fmt.Sprintf(`{"text":%q,"signature":%q,"signing_address":%q,"signing_algo":"ecdsa","routing_proof":{"text":%q,"signature":%q,"provider_identity":"alpha","provider_type":"centralized","tls_cert_fingerprint":%q}}`, signed, primary, signer, text, rs, leaf)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/signature/abc" || r.Header.Get("Authorization") != "Bearer "+os.Getenv(l.ProofEnv) {
 			t.Error("incorrect destination or credential")
@@ -146,18 +171,25 @@ func TestTeeLineSignatures(t *testing.T) {
 	p := core.Provider{Address: l.Address, Endpoint: l.Endpoint, SignerAddr: signer, RouterProviderIdentity: &id}
 	lines[l.Address].verifier.http.Transport = srv.Client().Transport
 	f := lines.SignatureFetcher()
-	if s, e := f.FetchSignature(t.Context(), p, "abc"); e != nil || s.Text != "scheme:request:response" {
+	if s, e := f.FetchSignature(t.Context(), p, "abc"); e != nil || s.Text != signed {
 		t.Fatal(s, e)
+	} else if err := s.VerifyE2EE(req, resp, signer, sig.Recover); err != nil {
+		t.Fatal(err)
 	}
-	for _, bad := range []string{"{}", strings.Replace(proof, "scheme:request", "scheme:other", 1), strings.Replace(proof, "alpha", "beta", 1), strings.ReplaceAll(proof, leaf, strings.Repeat("b", 64)), strings.Replace(proof, rs, "0x00", 1)} {
+	for _, bad := range []string{"{}", strings.Replace(proof, signed, signed+"x", 1), strings.Replace(proof, "alpha", "beta", 1), strings.ReplaceAll(proof, leaf, strings.Repeat("b", 64)), strings.Replace(proof, rs, "0x00", 1)} {
 		if _, e := l.decodeProof([]byte(bad), p); e == nil {
 			t.Fatal("accepted changed proof")
 		}
 	}
 	other := p
 	other.SignerAddr = qvSignerStr
-	if _, err := f.FetchSignature(t.Context(), other, "abc"); err == nil {
+	const fetched = `zg_gateway_signature_fetch_calls_total{outcome="ok"}`
+	before := metricValue(t, fetched)
+	if _, err := f.FetchSignature(t.Context(), other, "abc"); !errors.Is(err, core.ErrInvalidRoutingProof) {
 		t.Fatal("accepted a route signed by a different enclave")
+	}
+	if metricValue(t, fetched) != before+1 {
+		t.Fatal("invalid routing signature was counted as a transport failure")
 	}
 	p.Endpoint = "https://wrong.example"
 	if _, e := f.FetchSignature(t.Context(), p, "abc"); e == nil {
@@ -178,10 +210,11 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 	rd := qvReportData(t)
 	copy(rd[32:52], mustHex(t, signer[2:]))
 	for _, tc := range []struct {
-		name                                                  string
-		wrongSigner, wrongHash, missingSignature, missingBind bool
+		name                                                             string
+		wrongSigner, wrongHash, missingSignature, missingBind, wrongBoot bool
 	}{
 		{name: "valid"},
+		{name: "different boot measurement", wrongBoot: true},
 		{name: "different attested key", wrongSigner: true},
 		{name: "different measured compose", wrongHash: true},
 		{name: "unsigned", missingSignature: true},
@@ -189,6 +222,9 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := raw
+			if tc.wrongBoot {
+				q = pidQuote(t, qvMeasurement(2), pidMRConfigID(t, 1, l.Compose))
+			}
 			if tc.wrongHash {
 				q = pidQuote(t, m, pidMRConfigID(t, 1, pidComposeHashHex))
 			}
@@ -252,7 +288,7 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			}
 			active := lines[line.Address]
 			active.verifier.http.Transport = srv.Client().Transport
-			active.verifier.verifier = attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{attest.BootChainOf(m)}}, attest.WithQuoteParser(func(raw []byte) (attest.Measurement, [64]byte, error) {
+			active.verifier.verifier = attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{attest.BootChainOf(m)}}, attest.WithMeasurementMode(attest.ModeEnforce), attest.WithQuoteParser(func(raw []byte) (attest.Measurement, [64]byte, error) {
 				body, err := attest.ParseTDXQuoteBody(raw)
 				if err != nil {
 					return attest.Measurement{}, [64]byte{}, err
@@ -265,17 +301,18 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			if state.Total != 1 || (state.Ready == 1) != (tc.name == "valid") || hits.Load() != 1 {
 				t.Fatalf("unexpected offline warm state %+v, hits %d", state, hits.Load())
 			}
-			p, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", nil)
+			vendor := "alpha"
+			p, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil)
 			if tc.name != "valid" {
 				if err == nil {
 					t.Fatal("accepted invalid quote response")
 				}
 				return
 			}
-			if err != nil || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
+			if err != nil || p.AsyncRoute == nil || p.AsyncRoute.Vendor != vendor || len(p.AsyncRoute.Pins) != 1 || p.AsyncRoute.Pins[0] != l.Vendors[vendor][0] || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
 				t.Fatalf("attested signer %q: %v", p.SignerAddr, err)
 			}
-			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", p.EncPubKey)
+			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", p.EncPubKey)
 			if err != nil || next.SignerAddr != second.signer || p.SignerAddr != first.signer || next.EncPubKey[0] != 2 || p.EncPubKey[0] != rd[0] {
 				t.Fatalf("key refresh did not preserve per-request identity: %v", err)
 			}
@@ -288,7 +325,7 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			if router.WarmState().Ready != 0 {
 				t.Fatal("failed refresh reported ready")
 			}
-			if _, err := active.materialize(t.Context(), previewProvider{Address: l.Address}, "https://router.example", nil); err == nil {
+			if _, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil); err == nil {
 				t.Fatal("served cached identity after failed refresh")
 			}
 		})
@@ -334,7 +371,7 @@ func TestTeeExtraProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ep := range []endpoint.Endpoint{endpoint.AsyncImage, endpoint.Speech, endpoint.Embedding, endpoint.Decisions} {
+	for _, ep := range []endpoint.Endpoint{endpoint.Chat, endpoint.Anthropic, endpoint.AsyncImage, endpoint.Speech, endpoint.Embedding, endpoint.Decisions} {
 		t.Run(ep.ServiceType, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: ep.ServiceType, Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "m", TEEEnabled: true, TEEAsyncImages: ep.Async}}})
