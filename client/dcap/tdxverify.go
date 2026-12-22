@@ -70,15 +70,13 @@ type Config struct {
 func NewQuoteParser(cfg Config) func([]byte) (attest.Measurement, [64]byte, error) {
 	// Build the collateral getter ONCE, outside the closure, so a caching getter's
 	// memo persists across every parse call — that is what dedups collateral across
-	// providers and warmer sweeps. nil means "use go-tdx-guest's default getter".
+	// providers and warmer sweeps.
 	getter := cfg.effectiveGetter()
 	return func(raw []byte) (attest.Measurement, [64]byte, error) {
 		opts := verify.DefaultOptions()
 		opts.GetCollateral = true
 		opts.CheckRevocations = !cfg.SkipRevocation
-		if getter != nil {
-			opts.Getter = getter
-		}
+		opts.Getter = getter
 		if !cfg.Now.IsZero() {
 			// go-tdx-guest split the single verification "now" into a per-collateral
 			// TimeSet; our Config.Now is one frozen instant for every validity check

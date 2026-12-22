@@ -15,10 +15,12 @@ import (
 // Why it exists. net/http's own recovery logs `http: panic serving <RemoteAddr>: …`
 // to the server's ErrorLog (stderr by default). With -proxy-protocol, RemoteAddr is
 // the CLIENT's address taken from the PROXY header, and this CVM's logs are public
-// (`public_logs`), so that line would publish a caller's IP — against the promise in
-// deploy/phala/README.md "Client address" that the gateway never logs one. It is the
-// only server log line that names the peer and can fire here (the other, the TLS
-// handshake error, needs TLS, which this listener does not do).
+// (`public_logs`), so that line would publish a caller's IP — against the rule in
+// deploy/phala/README.md "Client address" that no client address goes into this
+// CVM's logs (the rule is about publication, not secrecy: the router is told the
+// address). That panic line is the only server log line that names the peer and can
+// fire here (the other, the TLS handshake error, needs TLS, which this listener does
+// not do).
 //
 // Re-panicking with http.ErrAbortHandler keeps the observable behaviour: net/http
 // still closes the connection (or resets the HTTP/2 stream) without writing a

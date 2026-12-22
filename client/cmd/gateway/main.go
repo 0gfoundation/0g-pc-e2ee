@@ -74,6 +74,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/clientip"
@@ -188,10 +189,18 @@ func main() {
 			"clear, marked "+openaiproxy.HeaderE2EE+": "+openaiproxy.E2EEValueNone+"; EMPTY seals nothing, "+
 			"which makes this gateway behave as the plain router. An entry '<service type>:*' (e.g. "+
 			"'embedding:*') seals every model on that service type's surfaces; \""+sealModelsAll+"\" "+
-			"mixed with other entries is refused (env ZG_GATEWAY_SEAL_MODELS)")
+			"mixed with other entries is refused. GET /v1/models marks a listed id e2ee \"required\"; a "+
+			"'<service type>:*' entry marks no model, so name a model to have the catalog say it is sealed "+
+			"(env ZG_GATEWAY_SEAL_MODELS)")
 	// The model that classifies a "0g/auto" conversation (autoroute.go).
 	autoClassifier := flag.String("auto-classifier-model", proxycli.EnvOr("ZG_GATEWAY_AUTO_CLASSIFIER_MODEL", defaultAutoClassifierModel),
 		"the decisions model that classifies a \"0g/auto\" conversation's opening (env ZG_GATEWAY_AUTO_CLASSIFIER_MODEL)")
+	// Whether a "0g/auto" request the chosen model refused is sent once more to
+	// another model (autoretry.go). Off by default.
+	autoRetry := flag.Bool("auto-retry", proxycli.EnvBool("ZG_GATEWAY_AUTO_RETRY", false),
+		"send a \"0g/auto\" request that the chosen model refused as too long, or for a parameter it does not take, "+
+			"once more to another model. A request that was sealed may then go out in the clear, if the router picks a model "+
+			"this gateway does not seal, unless encrypted_transit=required applies to it (env ZG_GATEWAY_AUTO_RETRY)")
 	// Directory holding the public attestation evidence bundle to serve at
 	// /evidences/ — in the TEE deployment, the `evidences` volume dstack-ingress
 	// writes, mounted read-only. Empty (the default) mounts no such route, which is
@@ -266,6 +275,12 @@ func main() {
 		"how many published releases to compare the deployed compose text against for "+
 			identityPath+"'s matched_release; 0 disables the GitHub lookup, which a CVM with no "+
 			"egress to GitHub needs (env ZG_GATEWAY_IDENTITY_RELEASES)")
+	// The token is read from the environment only (ZG_LOG_PUSH_TOKEN), never a
+	// flag: a flag's default is printed by -help, and its value by `ps`.
+	logPushURL := flag.String("log-push-url", proxycli.EnvOr("ZG_LOG_PUSH_URL", ""),
+		"URL of the log receiver (0g-router ops/gwlog, .../v1/logs) to copy every log record to, "+
+			"with the bearer token in $ZG_LOG_PUSH_TOKEN; empty keeps logs on stdout only. "+
+			"Both or neither: one without the other refuses to start (env ZG_LOG_PUSH_URL)")
 	// -health turns the binary into its OWN container health probe: it makes one
 	// GET /healthz to the -listen port, prints the result, and exits 0 (healthy)
 	// or 1 — it starts no server. The image is distroless (no shell, no curl,
@@ -308,13 +323,37 @@ func main() {
 	// unaffected. It is logged at Warn rather than Info so a deployment that MEANT
 	// to wire this up (deploy/phala/) and didn't sees it.
 	instanceID, runtimeAppID := "", ""
-	if info, source, err := loadIdentity(*identityFile, *dstackSocket); err != nil {
+	var identityRef atomic.Pointer[identityCache] // set once startIdentity has run
+	info, identitySource, identityErr := loadIdentity(*identityFile, *dstackSocket)
+	if identityErr != nil || identitySource == "" {
+		info = dstack.Info{}
+	}
+
+	// Copy every record to the operator's log receiver, when configured (see
+	// logpush.go). Wrapped here, before the instance_id is attached below, so the
+	// copy carries exactly what stdout does; the batch's source names the CVM.
+	logPush, err := startLogPush(*logPushURL, os.Getenv("ZG_LOG_PUSH_TOKEN"), info, &identityRef, logger)
+	if err != nil {
+		logger.Error("log push misconfigured", "err", err)
+		os.Exit(1)
+	}
+	if logPush != nil {
+		logger = slog.New(logPush.Handler(logger.Handler()))
+	}
+	// exit replaces os.Exit from here on, so a refusal to start reaches the
+	// receiver too, not only stdout.
+	exit := func(code int) {
+		stopLogPush(logPush)
+		os.Exit(code)
+	}
+
+	if identityErr != nil {
 		logger.Warn("dstack identity unavailable; logs and responses carry no instance dimension",
-			"source", source, "err", err)
-	} else if source != "" {
+			"source", identitySource, "err", identityErr)
+	} else if identitySource != "" {
 		instanceID, runtimeAppID = info.InstanceID, info.AppID
 		logger = logger.With("instance_id", info.InstanceID)
-		logger.Info("dstack identity", "source", source, "app_id", info.AppID,
+		logger.Info("dstack identity", "source", identitySource, "app_id", info.AppID,
 			"app_name", info.AppName, "compose_hash", info.ComposeHash)
 	}
 
@@ -327,7 +366,7 @@ func main() {
 	routerTarget, err := url.Parse(*f.RouterURL)
 	if err != nil || routerTarget.Scheme == "" || routerTarget.Host == "" {
 		logger.Error("invalid -router-url", "url", *f.RouterURL, "err", err)
-		os.Exit(1)
+		exit(1)
 	}
 	// Built before anything serves, and refused loudly rather than degraded: a key
 	// that does not parse, or one set without -proxy-protocol, is a deploy error.
@@ -336,12 +375,12 @@ func main() {
 	if *clientIPKey != "" {
 		if !*proxyProtocol {
 			logger.Error("-client-ip-key needs -proxy-protocol: without it every request would be signed as dstack-ingress's address")
-			os.Exit(1)
+			exit(1)
 		}
 		clientIPSigner, err = clientip.NewSigner(*clientIPKey, routerTarget)
 		if err != nil {
 			logger.Error("invalid -client-ip-key", "err", err)
-			os.Exit(1)
+			exit(1)
 		}
 	}
 
@@ -352,7 +391,7 @@ func main() {
 	origins := openaiproxy.ParseOrigins(*allowedOrigins)
 	if err := openaiproxy.ValidateOrigins(origins); err != nil {
 		logger.Error("invalid -allowed-origins", "err", err)
-		os.Exit(1)
+		exit(1)
 	}
 	// An allowlist of "*" allows every browser origin. Not fatal — an operator may
 	// genuinely want an open API — but it means any web page can drive this gateway
@@ -395,7 +434,7 @@ func main() {
 	sealModelsList, err := parseSealModels(*sealModelsCSV)
 	if err != nil {
 		logger.Error("invalid -seal-models", "value", *sealModelsCSV, "err", err)
-		os.Exit(1)
+		exit(1)
 	}
 
 	// Same stance for the evidence bundle's directory: a mount this process cannot
@@ -406,7 +445,7 @@ func main() {
 	if *evidenceDir != "" {
 		if err := checkEvidenceDir(*evidenceDir); err != nil {
 			logger.Error("invalid -evidence-dir", "dir", *evidenceDir, "err", err)
-			os.Exit(1)
+			exit(1)
 		}
 	}
 	var quoter *url.URL
@@ -414,7 +453,7 @@ func main() {
 		u, err := url.Parse(*quoterURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			logger.Error("invalid -quoter-url", "url", *quoterURL)
-			os.Exit(1)
+			exit(1)
 		}
 		quoter = u
 	}
@@ -457,6 +496,7 @@ func main() {
 		OSImages:       osImages,
 		Timeout:        identityLookupTimeout,
 	}, logger)
+	identityRef.Store(identity) // the log push's release label, once the lookup settles
 
 	// The provider-side records (GET /v1/providers/{address}/identity, see
 	// provideridentity.go). Nil — so the route stays unmounted — whenever this build
@@ -476,7 +516,7 @@ func main() {
 	// it down alongside the main server on a signal.
 	if *pprofOn && *metricsListen == "" {
 		logger.Error("-pprof requires -metrics-listen (the profiler is served on that internal listener)")
-		os.Exit(1)
+		exit(1)
 	}
 	stopMetrics := startMetrics(*metricsListen, *pprofOn, logger)
 
@@ -500,6 +540,7 @@ func main() {
 				openOrigins:    openOrigins,
 				sealModels:     sealModelsList,
 				autoClassifier: *autoClassifier,
+				autoRetry:      *autoRetry,
 			}),
 			withQuoter(quoter)))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
@@ -550,7 +591,7 @@ func main() {
 		ln, lerr := net.Listen("tcp", *f.Listen)
 		if lerr != nil {
 			logger.Error("gateway server exited", "err", lerr)
-			os.Exit(1)
+			exit(1)
 		}
 		// The peer address logged here is the ingress's, never a client's: this
 		// CVM's logs are public (public_logs), and the client address is not for
@@ -571,8 +612,9 @@ func main() {
 	stopMetrics()
 	if err != nil {
 		logger.Error("gateway server exited", "err", err)
-		os.Exit(1)
+		exit(1)
 	}
+	stopLogPush(logPush)
 }
 
 // loadIdentity resolves this CVM's identity from the first configured source: the
@@ -723,6 +765,8 @@ type entryPolicy struct {
 	// autoClassifier is the model that classifies "0g/auto" conversations
 	// (-auto-classifier-model); empty means defaultAutoClassifierModel.
 	autoClassifier string
+	// autoRetry turns on the "0g/auto" retry (-auto-retry; autoretry.go).
+	autoRetry bool
 	// catalogCacheTTL is how long a public catalog read is reused (catalogcache.go).
 	//
 	// ZERO MEANS defaultCatalogCacheTTL, not "off". That reads backwards for a
@@ -963,9 +1007,11 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// cleartext claim is made, and the one that could go stale.
 	sealingOn := policy.sealingOn()
 	routerProxy := newRouterProxy(routerTarget, logger)
-	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, routerProxy)
+	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, dropInformational(routerProxy))
+	// The catalog's `e2ee` field is written UNDER the cache (catalogstamp.go), so
+	// a cached body is stamped once per fill.
 	cachedPassthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone,
-		policy.newCatalogCache().wrap(routerProxy))
+		policy.newCatalogCache().wrap(dropInformational(policy.sealModels.stampCatalog(routerProxy))))
 	mux := http.NewServeMux()
 	// Mount the sealed inference path behind the gateway's front-door credential
 	// gate. The gate is a cheap presence/shape check (reject missing credentials
@@ -1036,6 +1082,9 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// "0g/auto" (autoroute.go) runs here, inside both guards for the same
 	// reason the dispatcher does: it reads the body.
 	auto := newAutoRouter(routerTarget, policy.sealModels, policy.autoClassifier, logger)
+	if auto != nil {
+		auto.retry = policy.autoRetry
+	}
 	gated.Handle("/", policy.sealModels.dispatchAuto(sealed, passthrough, auto))
 	// The body-read bound sits INSIDE the cap, so its clock starts when a slot is
 	// held — the slot is what a trickled body would otherwise keep — and outside

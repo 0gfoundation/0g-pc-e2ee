@@ -15,7 +15,9 @@
 #   dns/<T>/<n>.flip   "N value": after N lookups of that record, it reads `value`
 #                      (someone switching traffic while the run waits)
 #   prepare.args       written by the fake `node provision.cjs prepare`: one argument
-#                      per line
+#                      per line. Like the platform, it refuses a name a CVM in
+#                      cvms.json holds (409, ERR-01-004)
+#   prepare.names      the --name of each prepare, one per line
 #   deploy.args        written by `commit`, which creates the CVM: prepare's arguments
 #   deploy.env         written by it too: the env file it was handed
 #   deploy_fails       if present, `prepare` fails with it as the API's reason
@@ -139,6 +141,12 @@ if [ "$cmd" = prepare ]; then
   while [ $# -gt 0 ]; do
     case "$1" in --env-file) env="$2" ;; --state) state="$2" ;; --app-compose) out="$2" ;; --name) name="$2" ;; esac; shift
   done
+  echo "$name" >>"$S/prepare.names"
+  # As Phala Cloud does: no provision under a name an existing CVM holds.
+  if jq -e --arg n "$name" 'any(.[]; .cvmName == $n)' "$S/cvms.json" >/dev/null; then
+    printf 'provision: provision refused:\n{"status": 409, "detail": {"error_code": "ERR-01-004", "message": "A CVM with name %s already exists in this workspace"}}\n' "$name" >&2
+    exit 1
+  fi
   # The app-compose: the env keys, and whatever app_compose_salt holds (a platform
   # whose pre-launch script changed between two provisions).
   n=$(( $(cat "$S/prepare.count" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$S/prepare.count"
@@ -316,6 +324,7 @@ fresh; run b --compose "$COMPOSE" --release release-2026.10.28.1 --dry-run
 expect_rc "dry run on the standby passes" 0
 not_created "dry run"
 check "dry run provisions with the pinned node" grep -qx test7 "$S/prepare.args"
+check "…under the side's name, when no CVM holds it" [ "$(paste -sd, "$S/prepare.names")" = "gw-mainnet-b" ]
 check "…asks the registry about what the platform built" grep -qx mainnet "$S/pcverify.args"
 check "…and reports its compose hash" err_has "app-compose : compose_hash "
 check "…and the pre-launch script in it" err_has "pre-launch  : v0.0.21 (sha256 c4c4"
@@ -395,11 +404,26 @@ check "…deleting exactly that app_id" [ "$(cat "$S/deleted" 2>/dev/null)" = "a
 check "…and creating afterwards" [ -f "$S/deploy.args" ]
 check "…saying which CVM it was and that the side's record named it" err_has "delete gw-mainnet-b (app_id ${OLD_B}, status running), side b's previous CVM, which its record names"
 check_not "…and leaves the live side's CVM alone" grep -q "${OLD_A}" "$S/deleted"
+# The platform refuses a provision under a name a CVM holds, and the previous CVM holds
+# the side's name until the delete, after the registry gate: the gate provisions under
+# <name>-next, and the side's name is provisioned again once the delete has gone through.
+check "…provisioning first as gw-mainnet-b-next, then as gw-mainnet-b" [ "$(paste -sd, "$S/prepare.names")" = "gw-mainnet-b-next,gw-mainnet-b" ]
+check "…creating the CVM as gw-mainnet-b" jq -e "any(.[]; .appId == \"app_${NEW_APP}\" and .cvmName == \"gw-mainnet-b\")" "$S/cvms.json"
+check "…and says so" err_has "provision   : as gw-mainnet-b-next while gw-mainnet-b exists"
 
 fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"
 run b --compose "$COMPOSE" --replace --dry-run
 expect_rc "--replace --dry-run passes" 0
 check "…and only says what it would delete" err_has "dry run: would delete app_${OLD_B}"
+check "…provisioning only as gw-mainnet-b-next" [ "$(paste -sd, "$S/prepare.names")" = "gw-mainnet-b-next" ]
+check "…and says the side's name is provisioned after the delete" err_has "would provision again as gw-mainnet-b after the delete"
+
+fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}, {\"appId\": \"app_3333333333333333333333333333333333333333\", \"cvmName\": \"gw-mainnet-b-next\", \"status\": \"stopped\"}]" >"$S/cvms.json"
+run b --compose "$COMPOSE" --replace --yes
+expect_err "--replace refuses when a CVM holds the name it provisions under first" "a CVM holds that name"
+check "…naming it" err_has "gw-mainnet-b-next app_id=3333"
+check "…deleting nothing" [ ! -f "$S/deleted" ]
+not_created "--replace with <name>-next taken"
 check "…deleting nothing" [ ! -f "$S/deleted" ]
 not_created "--replace dry run"
 
@@ -468,6 +492,9 @@ check "…deleting nothing" [ ! -f "$S/deleted" ]
 not_created "--replace onto a side that went live"
 
 fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"; echo 2 >"$S/list_fails"
+# The third list answers, so this never waits; but WAIT_DELETE=1 timed out whenever
+# the clock crossed a second during the two failures.
+EXTRA_ENV=(WAIT_DELETE=30)
 run b --compose "$COMPOSE" --replace --yes
 expect_rc "a CVM list that fails while waiting for the delete is retried" 0
 check "…and the wait says why it is waiting" err_has "could not read the CVM list"
@@ -756,7 +783,7 @@ expect_err "fails when matched_release never settles" "matched_release not repor
 # Public files: a secret's key in one is a secret about to be committed. And every
 # key must be one the scripts read, so a typo does not silently fall back to a
 # default.
-SECRET_KEYS=" CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY "
+SECRET_KEYS=" CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_LOG_PUSH_URL CVM_ENV_ZG_LOG_PUSH_TOKEN "
 KNOWN_KEYS=" CVM_REQUIRED_KEYS REGISTRY_ENV DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
 for f in "$HERE"/env/*.env; do
   name="env/$(basename "$f")"

@@ -1,6 +1,10 @@
 package dcap
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -117,17 +121,91 @@ func (g *cachingGetter) Get(u string) (map[string][]string, []byte, error) {
 	return header, body, nil
 }
 
-// effectiveGetter assembles the collateral getter for the parser from the Config:
-// an optional PCCS host rewrite wrapped by an optional dedup cache, over the
-// caller's Getter (or go-tdx-guest's default when none is given). Caching is the
-// OUTER layer so it keys on the URL the verifier requests (the canonical Intel
-// PCS URL) — dedup then works identically whether or not a PCCS rewrite is in
-// play. It returns nil to mean "leave the library default in place" (no getter
-// override, no PCCS, no cache), preserving the pre-B2 behavior exactly.
-func (cfg Config) effectiveGetter() trust.HTTPSGetter {
-	if cfg.Getter == nil && cfg.PCCSBaseURL == "" && cfg.CollateralTTL <= 0 {
-		return nil
+// signedMemberGetter fails a TCB Info or QE Identity response whose body holds its
+// Intel-signed member ("tcbInfo", "enclaveIdentity") more than once, whether under
+// that exact name or in another letter case (GATEWAY-EVIDENCE.md §5.2).
+//
+// go-tdx-guest checks Intel's signature over the bytes of the member named exactly
+// "tcbInfo" (or "enclaveIdentity"), the last one if the name repeats, but evaluates
+// the quote against a struct that encoding/json fills from every member whose name
+// matches case-insensitively, the later over the earlier. A body carrying the signed
+// member and, after it, an unsigned "TcbInfo" therefore passes the signature check
+// while its TCB levels, FMSPC, QE masks or dates come from bytes Intel never signed.
+// Intel serves each member once, so a response that repeats one was altered after
+// Intel signed it: by whoever relayed it (a PCCS mirror) or stored it (an archived
+// capture). Rejecting it here, before go-tdx-guest reads it, leaves exactly one
+// member for both readings to agree on.
+type signedMemberGetter struct {
+	inner trust.HTTPSGetter
+}
+
+func (g signedMemberGetter) Get(u string) (map[string][]string, []byte, error) {
+	return g.GetContext(context.Background(), u)
+}
+
+// GetContext forwards the context to inner, so a context-aware getter (the library
+// default retries until the context ends) keeps that behavior under this wrapper.
+func (g signedMemberGetter) GetContext(ctx context.Context, u string) (map[string][]string, []byte, error) {
+	header, body, err := trust.GetWith(ctx, g.inner, u)
+	if err != nil {
+		return header, body, err
 	}
+	if name := signedMember(u); name != "" {
+		if n := membersNamed(body, name); n > 1 {
+			return nil, nil, fmt.Errorf("the response for %s holds %d members named %q in some letter case; Intel signs one", u, n, name)
+		}
+	}
+	return header, body, nil
+}
+
+// signedMember names the member Intel signs in the response to u, or returns "" for
+// a URL whose response is not such a document (the CRLs are DER, signed whole).
+func signedMember(u string) string {
+	switch {
+	case strings.Contains(u, "/tdx/certification/v4/tcb?"):
+		return "tcbInfo"
+	case strings.Contains(u, "/tdx/certification/v4/qe/identity"):
+		return "enclaveIdentity"
+	}
+	return ""
+}
+
+// membersNamed counts the top-level members of the JSON object body whose name
+// equals name under the case folding encoding/json uses to match a struct field (for
+// these all-ASCII names that is strings.EqualFold: an underscore or hyphen is not
+// folded away). Names are compared after JSON unescaping, as the decoder compares
+// them. A body that is not an object, or stops parsing, is counted up to where it
+// stops: go-tdx-guest's own decoding rejects it.
+func membersNamed(body []byte, name string) int {
+	d := json.NewDecoder(bytes.NewReader(body))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return 0
+	}
+	n := 0
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return n
+		}
+		if k, ok := t.(string); ok && strings.EqualFold(k, name) {
+			n++
+		}
+		var v json.RawMessage
+		if err := d.Decode(&v); err != nil {
+			return n
+		}
+	}
+	return n
+}
+
+// effectiveGetter assembles the collateral getter for the parser from the Config:
+// over the caller's Getter (or go-tdx-guest's default when none is given), an
+// optional PCCS host rewrite, then the signed-member check, then an optional dedup
+// cache. Caching is the OUTER layer so it keys on the URL the verifier requests (the
+// canonical Intel PCS URL) — dedup then works identically whether or not a PCCS
+// rewrite is in play — and so a response the check rejects is never cached. The
+// check sits outside the rewrite so it, too, sees the canonical URL.
+func (cfg Config) effectiveGetter() trust.HTTPSGetter {
 	inner := cfg.Getter
 	if inner == nil {
 		inner = trust.DefaultHTTPSGetter()
@@ -135,6 +213,7 @@ func (cfg Config) effectiveGetter() trust.HTTPSGetter {
 	if cfg.PCCSBaseURL != "" {
 		inner = newPCCSRewriteGetter(cfg.PCCSBaseURL, inner)
 	}
+	inner = signedMemberGetter{inner: inner}
 	if cfg.CollateralTTL > 0 {
 		inner = newCachingGetter(cfg.CollateralTTL, inner)
 	}

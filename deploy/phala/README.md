@@ -295,18 +295,36 @@ ZG_GATEWAY_MAX_INFLIGHT=800    # 800 sealed chat requests at the 10 MiB cap ≈ 
 
 That is the worst case — every request a full-size body. Ordinary chat bodies are
 kilobytes, and a cleartext request (a model the gateway does not seal, up to
-20 MiB) costs one or two copies of its body rather than ~8x. An L3 run
+20 MiB) costs one or two copies of its body rather than ~8x (an "0g/auto" one costs
+more: below). An L3 run
 ([`../../loadtest/`](../../loadtest/)) is what replaces this arithmetic with a
 measurement. Either way the signal to watch is
 `zg_gateway_requests_shed_total`: any sustained non-zero rate means real traffic
 is being turned away. The dashboard's Overview row has it on its own, beside
 `zg_gateway_body_read_timeouts_total` (below).
 
+**The "0g/auto" retry** (`ZG_GATEWAY_AUTO_RETRY`) keeps the caller's body until the
+answer starts or the second attempt is prepared from it, about one body more per auto
+request, and a request that is retried costs a few more during that preparation. With all 409 default slots on
+full-size sealed auto requests (10 MiB), from the means and ranges in
+`client/cmd/gateway/autoretry_peak_test.go`:
+
+| | per body | 409 slots |
+|---|---|---|
+| retry off | ~8.4x | ~34 GiB |
+| on, not refused | ~9.5x | ~38 GiB |
+| on, every request refused and retried | 9.6-15.4x | 38-62 GiB |
+
+Cleartext auto requests (up to 20 MiB) are measured at 4-8x, retried or not: 32-64 GiB.
+All of these are over the 24 GiB limit, with the retry off too, so what
+holds is that real bodies are small: at 100 KB, 409 retried requests take ~0.6 GiB.
+Turning the retry on therefore changes neither `GOMEMLIMIT` nor the cap.
+
 **Body sizes.** A sealed request's body is capped at **10 MiB**
 (`MaxRequestBytes`). A cleartext one — a model outside `ZG_GATEWAY_SEAL_MODELS`,
 e.g. a chat turn carrying a video to a model without E2EE — at **20 MiB**: the
 model dispatcher buffers it to read the model, so it is admitted under the cap,
-and it costs one or two copies of the body. The router applies its own per-route caps
+and it costs one or two copies of the body ("0g/auto": see above). The router applies its own per-route caps
 after that (`chatBodyCap` on `/v1/chat/completions` and `/v1/messages`), so a body
 the router refuses is refused with its 413 whatever the gateway admits.
 
@@ -670,8 +688,22 @@ for models listed in `ZG_GATEWAY_SEAL_MODELS` (SPEC §7.5):
   `preferred` the router decides whether anything can be sealed (it chooses the
   candidates), so `preferred` gives no confidentiality from the router — see
   `docs/design/router-e2e.md`. `X-0G-E2EE: none` is still sent alongside, for now.
+  None of this covers model "0g/auto", where the router picks the model: it may pick,
+  or with `-auto-retry` retry with, one the gateway does not seal, and the request
+  then goes out in the clear unless `encrypted_transit` is `required`. The retry is
+  off unless `ZG_GATEWAY_AUTO_RETRY` is `true` in the encrypted environment
+  (`CVM_ENV_ZG_GATEWAY_AUTO_RETRY` in `env/<target>.env`). The compose and
+  `allowed_envs` name it either way, so the measured compose does not say whether it
+  is on.
 - A job id without a key segment is polled in the clear, as before. Async image
   edits and video are not sealed.
+
+`POST /v1/images/generations` (sync) refuses `response_format: "url"` with `400`
+unless the caller's own `X-0G-Encrypted-Transit` header permits plaintext: `off`
+forwards it at once; `preferred` forwards it in the clear like the async submit above
+(marked `X-0G-Encrypted-Transit-Reason: response_format=url`, refused with
+`400 encrypted_transit_unsupported_feature` when the router says `required`). With no
+header the request stays sealed by default, and the `400` says which header to send.
 
 ### Without a domain (dev / smoke test)
 
@@ -852,8 +884,15 @@ The address is also only as honest as the dstack gateway, which is outside the T
 Use it for abuse controls and operations, not for anything the attestation is meant
 to guarantee.
 
-**The address is not logged.** This CVM's logs are public (`public_logs`: the guest
-agent serves every container's docker logs to anyone), so:
+**The address stays out of this CVM's logs, because they can become public.** This is
+not a promise that 0G never learns or logs the address, and it must not be described as
+one: the router is told every gateway caller's address and may record it ("Telling the
+router" below), and the dstack gateway sees it as a relay. Users are told so in
+[`docs/why-this-is-private.md`](../../docs/why-this-is-private.md), "What we can still
+see", and [`docs/verifying-the-gateway.md`](../../docs/verifying-the-gateway.md),
+"Current limits". What the rule prevents is publishing the address. This CVM runs with
+`public_logs`, which makes the guest agent serve every container's docker logs. Treat
+them as public, so:
 
 - the gateway never writes a client address to them; a refused connection is logged
   with the *peer's* address, which is the ingress's. A handler panic is recovered
@@ -871,6 +910,77 @@ no log route at all, and a scoped token cannot unlock one (dstack
 reads logs through that agent, so expect it to show none either. Anything
 that starts using the client address must keep it out of logs and metric labels for
 the same reason.
+
+**Reading the logs.** Use the Phala Cloud console (team login, the CVM's page). The
+anonymous route, `https://<app_id>-8090.<cluster>.phala.network/logs/<container>`,
+stopped answering in 2026-11, on every node: the connection is dropped during the
+TLS handshake (`SSL_ERROR_SYSCALL`), the same change that made the attestations API
+answer 401 (see the verification steps above, and `/v1/gateway/app-compose`). Do
+not rely on that route coming back.
+
+That does not relax the rule above. Phala closed the route and can reopen it without
+telling us, and everyone with console access to the team reads these logs. The
+`public_logs` flag is also what gives the console a log route at all.
+
+Each request is one access-log line: request id (`X-Request-Id`), method, path,
+status, latency, bytes, whether a provider was pinned, whether it streamed
+(`openaiproxy.LogRequests`). Where the gateway knows them it adds the model, the
+transit verdict (`transit`, `transit_reason`, `transit_requested`), the last
+provider sealed to and the number of `attempts`, the router's `upstream_status` and
+`router_request_id`, and the error `code` and `error_source` the client was
+answered with; that is what tells why a request failed, and `router_request_id`
+finds the same request in the router's logs. An "0g/auto" refusal that `-auto-retry`
+acted on adds `auto_retry` (`<reason>:<result>`). If it was sent again, `transit`
+covers both attempts and the other fields the one answered with; the "auto retry"
+line with the same `request_id` names both models and, if the second failed, its
+status and router request id. For counts, and the reasons the
+metrics label, use what `prometheus-agent` remote-writes.
+
+**Retention.** In the CVM: plain docker logs, capped per container
+(`logging:` in the compose; the gateway keeps 5 × 100 MB), so the console shows only
+the newest of them. A release recreates the containers and drops their logs. So
+does a blue/green switch, which moves traffic to a new CVM, and so does a CVM that
+is lost or moved. An outside poller is not an option: the only remaining route is
+the console's, and the only API key the deploy has (`PHALA_CLOUD_API_KEY`) has full
+rights over the team's CVMs.
+
+So the gateway ships its own. With `ZG_LOG_PUSH_URL` and `ZG_LOG_PUSH_TOKEN` set it
+copies every line it logs, batched (up to 1 MiB or 2 s), to the log receiver in
+0g-router (`ops/gwlog`), which keeps them in Cloud Logging for 90 days. Each batch
+names its source: `app_id` (which side), `app_name`, `instance_id` (which CVM) and
+`release` (the release this compose matched, once the identity lookup has found
+it). Search there by `request_id` or `router_request_id`.
+
+- **Same lines as stdout.** The copy is taken at the logger, after every rule above
+  has applied, so it carries nothing the console does not. A new log field goes
+  out to the receiver too: the rule against client addresses and content covers it.
+  What the Go runtime writes to stderr by itself (a crash trace) does not pass the
+  logger and stays in the CVM.
+- **Never in the request path.** Lines wait in a bounded queue (32 MiB) and are
+  sent by one background goroutine; a full queue drops lines instead of blocking.
+  A receiver error is retried (network, 5xx, 408, 429, backing off up to a minute);
+  any other refusal (400, 413) drops the batch; 401 drops it and logs, at most once
+  a minute, that the token is wrong. A line over 8 KiB is dropped (the receiver
+  would). On shutdown it gets up to 5 s, after the server's own drain, to send what
+  is queued; a container killed before that loses what is still queued (normally
+  the last 2 s).
+- **Watch it** in the metrics: `zg_gateway_log_push_batches_total{outcome}` (`ok`,
+  `retry`, `rejected`, `unauthorized`) and
+  `zg_gateway_log_push_dropped_entries_total{reason}` (`queue_full`, `too_large`,
+  `rejected`, `unauthorized`, `shutdown`, and `receiver` for lines the receiver
+  dropped). The pusher's own complaints go to stdout only, never into the push,
+  and name neither the token nor the receiver's address.
+- **Setup.** The `ZG_LOG_PUSH_URL` (`https://…/v1/logs`) and `ZG_LOG_PUSH_TOKEN`
+  secrets of the deploy target's Environment (locally, `CVM_ENV_ZG_LOG_PUSH_*` in
+  `secrets.env`), the token being the one the receiver holds for that environment.
+  Both or neither: the gateway refuses to start with only one, and the deploy then
+  fails its readiness check rather than going live without logs. The workflow
+  passes both keys even while the secrets are unset, so turning the push on or
+  off changes values only and the key list stays the one the GATEWAY record was
+  made for. The flip side: from the workflow change on, every deploy carries the
+  two keys, an older release included, so its app-compose is new and needs a
+  GATEWAY record of its own ([blue-green.md](./blue-green.md), "Publish the
+  gateway record first").
 
 **Telling the router (`X-0G-Client-IP`).** By default the router sees every request
 through the gateway as coming from this CVM's egress address, so its per-IP limits put
@@ -893,7 +1003,11 @@ X-0G-Client-IP-Sig: hex(HMAC-SHA256(key, "0g-client-ip/v1\n" + ip + "\n" + ts))
   receives a client's address.
 - This is a change to what the router is told: an operator of the router learns the
   addresses of E2EE callers, as it already does for callers that reach it directly.
-  The prompt is still sealed.
+  The prompt is still sealed. Users are told this, along with the `X-0G-Client` name
+  below, in [`docs/why-this-is-private.md`](../../docs/why-this-is-private.md) ("What
+  we can still see") and
+  [`docs/verifying-the-gateway.md`](../../docs/verifying-the-gateway.md) ("Current
+  limits"); change those lists with this one.
 - **Key.** 32 random bytes, hex (`openssl rand -hex 32`). Gateway: a
   `ZG_GATEWAY_CLIENT_IP_KEY` secret of the deploy target's Environment (locally,
   `CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY` in `secrets.env`). Router:
@@ -1182,6 +1296,50 @@ image, rather than anything wrong with this endpoint. Tell the two apart from
 `candidate_fallbacks_total{reason="materialize"}` rising together, and note there is no
 "boot chain not in the allowlist" log line to look for — that one belongs to warn mode;
 under enforce the refusal is a verification failure like any other.
+
+## Model catalog (`e2ee` on `GET /v1/models`)
+
+The router's model list passes through this gateway, and on the way the gateway
+writes each entry's `e2ee` field from `ZG_GATEWAY_SEAL_MODELS`
+(`client/cmd/gateway/catalogstamp.go`). Whatever the router put there is replaced
+or removed, so the catalog cannot disagree with what this gateway seals, and each
+side of a blue/green pair answers with its own list.
+
+| `ZG_GATEWAY_SEAL_MODELS` | `e2ee` on an entry |
+|---|---|
+| empty (nothing sealed) | `none` |
+| a model list | `required` for a listed id, `none` for the rest |
+| a list with a `<service type>:*` entry | `required` for a listed id, **no field** for the rest |
+| `*` | no field |
+
+`0g/auto` and its tiers (`0g/auto-*`) never get the field: the gateway picks a concrete model
+before it looks at the list. Ids match case-insensitively and exactly, before alias
+resolution, in the default and the `?legacy=true` view alike.
+
+**A `<service type>:*` entry decides routing only; it never makes the catalog say
+`required`.** Whether it covers a model depends on the surface the request is sent
+to, and the catalog entry's `type` is not the router's service type (`glm-5.3` is
+`chat` in the legacy view), so the gateway does not guess. A model covered only by
+such an entry is sealed but listed without `e2ee`, which clients read as not
+encrypted. To have the catalog say a model is sealed, name it in the list.
+
+**A catalog the gateway cannot rewrite is refused, not relayed.** The router is the
+party this field keeps honest, so a 2xx in an encoding other than identity, a body
+over 8 MiB, one that is not JSON or whose `data` is not a list, and any 3xx come back
+as a 502 rather than with the router's own `e2ee` in them. The request is sent whole
+and unconditional (no `Range`, no `If-*`); the response is always re-encoded, so a
+repeated key or a case variant (`E2EE`, `ID`, `Data`) leaves only the gateway's
+reading; and it carries `Cache-Control: no-cache` and no `ETag` / `Last-Modified` /
+`Expires`, so no client keeps a stamped list past a change to the seal list. A
+bare top-level array is stamped like `data`.
+
+The field is a statement about this gateway's policy, not a receipt:
+`X-0G-Encrypted-Transit-Status` on the response says what happened to a given
+request. To check a deployment:
+
+```bash
+curl -s https://<DOMAIN>/v1/models | jq -c '.data[] | {id, e2ee}'
+```
 
 ## Pin the image digest
 

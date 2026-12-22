@@ -293,13 +293,13 @@ func TestProxyHeaderCounter(t *testing.T) {
 // model: id-shaped values keep their (lowercased) name, anything else and
 // anything past the cap is "other", and no model is "none".
 func TestAutoRoutedBoundsModel(t *testing.T) {
-	ok := autoRouted.WithLabelValues("math", "deepseek-v4-pro", "ok")
-	bad := autoRouted.WithLabelValues("general", "none", "client_error")
-	srv := autoRouted.WithLabelValues("software.debugging", "glm-5", "server_error")
+	ok := autoRouted.WithLabelValues("math", "eco", "deepseek-v4-pro", "ok")
+	bad := autoRouted.WithLabelValues("general", "none", "none", "client_error")
+	srv := autoRouted.WithLabelValues("software.debugging", "performance", "glm-5", "server_error")
 	okBefore, badBefore, srvBefore := testutil.ToFloat64(ok), testutil.ToFloat64(bad), testutil.ToFloat64(srv)
-	AutoRouted("math", " DeepSeek-V4-Pro ", 200)
-	AutoRouted("general", "", 429)
-	AutoRouted("software.debugging", "glm-5", 502)
+	AutoRouted("math", "eco", " DeepSeek-V4-Pro ", 200)
+	AutoRouted("general", "none", "", 429)
+	AutoRouted("software.debugging", "performance", "glm-5", 502)
 	if d := testutil.ToFloat64(ok) - okBefore; d != 1 {
 		t.Errorf("ok delta = %v, want 1", d)
 	}
@@ -323,5 +323,15 @@ func TestAutoRoutedBoundsModel(t *testing.T) {
 	}
 	if got := autoModelLabel("deepseek-v4-pro"); got != "deepseek-v4-pro" {
 		t.Errorf("a model seen before the cap keeps its label, got %q", got)
+	}
+}
+
+// AutoRetry keeps both labels to their closed sets.
+func TestAutoRetryLabelsBounded(t *testing.T) {
+	AutoRetry("context_length\nx", "maybe")
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), `zg_gateway_auto_retries_total{reason="other",result="other"} 1`) {
+		t.Errorf("unknown labels not bounded:\n%s", rec.Body.String())
 	}
 }

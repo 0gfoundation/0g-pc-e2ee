@@ -62,7 +62,8 @@ const headerProvider = "X-Provider"
 // headers the gateway surfaces back to its own user. All are non-sensitive
 // operational metadata a thin client needs to behave correctly: the broker's
 // fault attribution (and its legacy alias), the per-IP rate-limit counters with
-// their reset/Retry-After hints, and the request-correlation id for bug reports.
+// their reset/Retry-After hints, the request-correlation id for bug reports,
+// and router parameter notices (catalog names or counts, never values).
 //
 // Two headers are absent from the list but still reach the user, by different
 // routes and for different reasons. ZG-Res-Key is RELAYED, just not from here:
@@ -78,6 +79,10 @@ var passthroughResponseHeaders = []string{
 	"ZG-Failure-Source",
 	"X-ZG-Failure-Source",
 	"Retry-After",
+	"X-0G-Params-Ignored",
+	"X-0G-Params-Dropped",
+	"X-0G-Params-Unrecognized",
+	"X-0G-Noncanonical-Keys-Dropped",
 	"X-Request-ID",
 	"X-RateLimit-Limit-Requests",
 	"X-RateLimit-Remaining-Requests",
@@ -373,6 +378,19 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			writeGatewayError(w, http.StatusBadRequest, "request body is not a JSON object")
 			return
 		}
+		noteModel(r.Context(), req["model"])
+		// A sync image request asking for a URL cannot be sealed (imagePreSeal,
+		// SPEC §7.1). The caller's own preferred permits plaintext for it, so it is
+		// handled as the async submit's is (serveUnsealable): in the clear, marked,
+		// unless the router says required. Without that permission it is refused
+		// at PreSeal below, as before: this surface is sealed by default. (The
+		// async submit forwards a url request with no header too, only because
+		// those always went out in the clear.)
+		urlFormat := o.cleartext != nil && ep.Profile == wire.ProfileImage && wantsURLFormat(req)
+		if urlFormat && callerTransit(r) == core.TransitPreferred {
+			o.serveUnsealable(w, r, c, req, body, "response_format", "url", urlFormatHint)
+			return
+		}
 		// `stream` is parsed for EVERY surface, so a malformed value gets one
 		// answer whichever one the caller hit. What a true means is the surface's
 		// property: a mode to serve where ep.Streams, and a caller error where it
@@ -398,7 +416,14 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		}
 		if ep.PreSeal != nil {
 			if req, err = ep.PreSeal(req); err != nil {
-				writeGatewayError(w, http.StatusBadRequest, err.Error())
+				msg := err.Error()
+				// The url refusal, to a caller that sent no readable header: say
+				// how to permit plaintext. Not to one that sent required.
+				if urlFormat && callerTransit(r) == "" {
+					msg += `, or send the header "` + HeaderEncryptedTransit + `: ` + core.TransitPreferred +
+						`" to let this request go to the router unencrypted`
+				}
+				writeGatewayError(w, http.StatusBadRequest, msg)
 				return
 			}
 		}
@@ -413,6 +438,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		// user, who can fetch and audit the §8 signature from the broker.
 		meta := &core.ResponseMeta{}
 		ctx = core.WithResponseMeta(ctx, meta)
+		noteMeta(ctx, meta)
 		// The caller's header may permit a downgrade when nothing can be
 		// sealed; see transitFallback.
 		fallback := o.transitFallback(w, r, body)
@@ -424,13 +450,14 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		resp, err := c.Complete(ctx, req)
+		noteSealedOutcome(ctx, meta, http.StatusOK, err)
 		if fallback != nil && fallback(err) {
 			// Not recorded as a completion: nothing was sealed or sent, and the
 			// request is now the cleartext path's (counted in
 			// encrypted_transit_decisions_total instead).
 			return
 		}
-		recordCompletion(err)
+		recordCompletion(ctx, err)
 		if err != nil {
 			o.writeError(w, r, err)
 			return
@@ -558,17 +585,22 @@ func streamRequested(req wire.Request) (bool, error) {
 // gateway-side fault is countable apart from a router/provider one. A success
 // carries neutral source/stage; a non-core error (should not occur on this path)
 // is attributed to the gateway with an "unknown" stage rather than dropped.
-func recordCompletion(err error) {
-	if err == nil {
-		metrics.Completion("success", "none", "none")
+//
+// Under HoldCompletion the outcome is kept for the holder to count or drop.
+func recordCompletion(ctx context.Context, err error) {
+	result, source, stage := "success", "none", "none"
+	if err != nil {
+		result, source, stage = "error", "gateway", "unknown"
+		var e *core.Error
+		if errors.As(err, &e) {
+			source, stage = e.Source(), e.Stage
+		}
+	}
+	if h, ok := ctx.Value(heldCompletionKey{}).(*HeldCompletion); ok && h != nil {
+		h.set, h.result, h.source, h.stage = true, result, source, stage
 		return
 	}
-	var e *core.Error
-	if errors.As(err, &e) {
-		metrics.Completion("error", e.Source(), e.Stage)
-		return
-	}
-	metrics.Completion("error", "gateway", "unknown")
+	metrics.Completion(result, source, stage)
 }
 
 // statusFor maps a Complete failure to an HTTP status. A non-2xx provider status
@@ -651,12 +683,13 @@ func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep
 		flusher.Flush()
 		return nil
 	})
+	noteSealedOutcome(ctx, meta, http.StatusOK, err)
 	if fallback != nil && !wroteHeader && fallback(err) {
 		// Answered before any frame: nothing was sent, so the request can still
 		// go out in the clear. Not a completion, as in Register.
 		return
 	}
-	recordCompletion(err)
+	recordCompletion(ctx, err)
 	if err != nil {
 		if !wroteHeader {
 			// Nothing sent yet — a normal error response with a real status.
@@ -778,6 +811,7 @@ func forwardCleartext(w http.ResponseWriter, r *http.Request, body []byte, h htt
 
 // writeErrorObject emits a JSON error response body at the given status.
 func writeErrorObject(w http.ResponseWriter, code int, body map[string]any) {
+	noteErrorBody(w, body)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
@@ -815,6 +849,7 @@ func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 // broker's fault attribution), which must be set before writeErrorObject writes
 // the status line.
 func (o options) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	noteUpstreamError(r.Context(), err)
 	setPassthrough(w, upstreamHeader(err))
 	writeErrorObject(w, statusFor(err), o.errorEnvelope(r, err))
 }

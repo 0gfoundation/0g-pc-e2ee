@@ -469,6 +469,7 @@ type identityState struct {
 	body       []byte // pre-marshalled response
 	complete   bool
 	appCompose []byte // verified app-compose.json bytes; nil until verified
+	release    string // matched_release's tag; "" until a lookup matched one
 }
 
 // Doc returns the response body and whether the assembly finished.
@@ -494,7 +495,24 @@ func (c *identityCache) store(res buildResult) {
 			ac = prev.appCompose
 		}
 	}
-	c.state.Store(&identityState{body: append(body, '\n'), complete: len(res.pending) == 0, appCompose: ac})
+	// A match is a fact about this deployment's compose, so once found it stays: a
+	// later build whose release lookup failed does not take it back.
+	release := ""
+	if res.doc.MatchedRelease != nil {
+		release = res.doc.MatchedRelease.Tag
+	} else if prev := c.state.Load(); prev != nil {
+		release = prev.release
+	}
+	c.state.Store(&identityState{body: append(body, '\n'), complete: len(res.pending) == 0, appCompose: ac, release: release})
+}
+
+// Release is the tag of the published release this deployment's compose matched,
+// or "" until (or unless) a lookup matched one.
+func (c *identityCache) Release() string {
+	if s := c.state.Load(); s != nil {
+		return s.release
+	}
+	return ""
 }
 
 // AppCompose returns the verified app-compose.json bytes, or nil before they

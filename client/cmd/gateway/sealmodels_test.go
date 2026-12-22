@@ -633,12 +633,59 @@ var deployEnvSealModels = regexp.MustCompile(
 // The compose default is not checked here: it still names the old id alone,
 // and every deploy target overrides it from the env files below.
 func TestDeployedSealListsSealBothZeroGMIds(t *testing.T) {
+	for _, l := range deployedSealLists(t) {
+		for _, id := range []string{"0gm-1.0", "0gm-1.0-35b-a3b", "0GM-1.0-35B-A3B"} {
+			if !l.seals.seals(id) {
+				t.Errorf("%s: seal list %q does not seal %q; its requests go to the router in the clear", l.path, l.csv, id)
+			}
+		}
+	}
+}
+
+// whisper-large-v3 is reachable under two ids the router accepts: the
+// catalogue's canonical id (GET /v1/models lists it as whisper-large-v3) and the
+// provider rows' model id, openai/whisper-large-v3. Matching is exact
+// (sealModels.seals), so a list naming one of them forwards every request
+// naming the other to the router in the clear, which looks exactly like a
+// working rollout. Not every target seals it, so this pins only the pair: a
+// list names both or neither.
+func TestDeployedSealListsSealBothWhisperIds(t *testing.T) {
+	ids := []string{"whisper-large-v3", "openai/whisper-large-v3"}
+	for _, l := range deployedSealLists(t) {
+		var sealed, unsealed []string
+		for _, id := range ids {
+			if l.seals.seals(id) {
+				sealed = append(sealed, id)
+			} else {
+				unsealed = append(unsealed, id)
+			}
+		}
+		if len(sealed) > 0 && len(unsealed) > 0 {
+			t.Errorf("%s: seal list %q seals %q but not %q; requests naming the latter go to the router in the clear",
+				l.path, l.csv, sealed, unsealed)
+		}
+	}
+}
+
+// deployedSealList is one deploy target's seal list: the env file it was read
+// from, its raw value, and that value parsed.
+type deployedSealList struct {
+	path, csv string
+	seals     sealModels
+}
+
+// deployedSealLists reads the seal list out of every deploy target's env file
+// that sets one. A list that does not parse is reported and left out; no list
+// at all fails the test, since then nothing was checked.
+func deployedSealLists(t *testing.T) []deployedSealList {
+	t.Helper()
 	var envs []string
 	for _, target := range []string{"phala", "tapp"} {
 		m, _ := filepath.Glob(filepath.Join("../../../deploy", target, "env", "*.env"))
 		envs = append(envs, m...)
 	}
 	found := 0
+	var lists []deployedSealList
 	for _, p := range envs {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -654,15 +701,12 @@ func TestDeployedSealListsSealBothZeroGMIds(t *testing.T) {
 			t.Errorf("%s: seal list %q does not parse: %v", p, m[1], err)
 			continue
 		}
-		for _, id := range []string{"0gm-1.0", "0gm-1.0-35b-a3b", "0GM-1.0-35B-A3B"} {
-			if !s.seals(id) {
-				t.Errorf("%s: seal list %q does not seal %q; its requests go to the router in the clear", p, m[1], id)
-			}
-		}
+		lists = append(lists, deployedSealList{path: p, csv: string(m[1]), seals: s})
 	}
 	if found == 0 {
 		t.Fatal("no deploy env file sets ZG_GATEWAY_SEAL_MODELS; if the lists moved, update this test")
 	}
+	return lists
 }
 
 // bodyOfSize is a chat body for model padded to about n bytes.

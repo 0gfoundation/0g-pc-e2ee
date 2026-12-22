@@ -670,6 +670,7 @@ app_id and the release. A side that fails is left running for inspection.
    | `CLOUDFLARE_API_TOKEN` | the CVM's token, scoped to the delegation zone ([README](./README.md#serving-domain)) |
    | `ZG_PROM_REMOTE_WRITE_URL`, `ZG_PROM_REMOTE_WRITE_USERNAME`, `ZG_PROM_REMOTE_WRITE_PASSWORD` | the metrics endpoint and its credentials ([README](./README.md#metrics-prometheus)) |
    | `ZG_GATEWAY_ALLOWED_ORIGINS` | the gateway's CORS allowlist (some of its sites are not public); required by both env files. The same for both deployments, so a **repository secret**. Never a variable: Actions prints each step's environment at the top of its log, masking only secrets, and these logs are public |
+   | `ZG_LOG_PUSH_URL`, `ZG_LOG_PUSH_TOKEN` | optional: the gateway's log receiver and its token ([README](./README.md#client-address-proxy-protocol), "Retention"); both or neither. The workflow always passes both keys, empty while unset, so setting them changes values, not the key list |
    | `CVM_SECRET_ENV` | optional: `KEY=VALUE` lines for the CVM that stay out of the repository, for a value that must not be public. None today. Unset adds nothing |
    | `SMOKE_API_KEY` | optional: an `sk-` key for `scripts/smoke-gateway.sh`. It crosses a connection with `--insecure` (the side's `-443s` host serves the domain's cert), so give it a small credit limit |
 
@@ -789,8 +790,14 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    The workflow acts on the answer `deploy-side.sh` acted on (`--verdict-out`), not a
    second read of the chain.
 
-With `--replace`, it provisions once more after the delete and creates only if the
-compose hash is the one just approved.
+With `--replace`, the side's previous CVM still holds the side's name when the
+registry is asked, and Phala Cloud refuses a provision under a name a CVM holds
+(409, `ERR-01-004`). So that first provision is made as `<name>-next` (refused if
+a CVM holds that name too), and once the delete has gone through, the side's own
+name is provisioned again; the CVM is created only if that compose hash is the one
+just approved. The name is not part of the app-compose (its `name` is empty), and
+the same release has had the same compose hash on sides of different names, so
+the two agree. A dry run with `--replace` provisions only as `<name>-next`.
 
 A release's record, then, is made from a **dry run**:
 

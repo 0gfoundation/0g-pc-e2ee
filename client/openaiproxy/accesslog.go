@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 )
 
@@ -19,8 +22,10 @@ const requestIDHeader = "X-Request-Id"
 
 // providerPinHeader is the routing directive a caller sets to pin a specific
 // provider (routingHeaders forwards it to the router). The access log records
-// only whether it was present — a boolean, never the address — as a cheap signal
-// distinguishing pinned from router-chosen traffic.
+// only whether it was present, as a cheap signal distinguishing pinned from
+// router-chosen traffic. Which provider a sealed request was actually sealed to
+// is logged separately (provider), from the client's own resolution rather than
+// the caller's header.
 const providerPinHeader = "X-0G-Provider-Address"
 
 // healthzPath is skipped by the access log: an orchestrator's liveness probes
@@ -35,11 +40,13 @@ const healthzPath = "/healthz"
 const maxForwardedRequestIDLen = 128
 
 // LogRequests wraps h so every request (health probes excepted) emits exactly
-// one structured, redaction-safe log line when it completes: HTTP metadata only
-// — request id, method, path, status, latency, response byte count, whether the
-// caller pinned a provider, and whether the response was streamed — and never
-// request or response content, credentials, or key material. Both proxy forms
-// share it so their logs don't drift.
+// one structured, redaction-safe log line when it completes: metadata only —
+// request id, method, path, status, latency, response byte count, whether the
+// caller pinned a provider, and whether the response was streamed, plus what the
+// handlers below noted (requestLog.appendAttrs: model, transit, provider and
+// attempts, the router's status and request id, the error code and source) —
+// and never request or response content, credentials, or key material. Both
+// proxy forms share it so their logs don't drift.
 //
 // The discipline is load-bearing for the cloud-TEE gateway: it is a confidential
 // enclave (docs/design/cloud-gateway.md), so its operator-visible logs must not
@@ -75,9 +82,10 @@ func LogRequests(logger *slog.Logger, h http.Handler) http.Handler {
 		// uses for ResponseMeta, and it is the only one available here: the limiter
 		// runs INSIDE this wrapper, so it cannot hand anything back up, and a
 		// response header would have to be sent to the caller to be readable.
-		r, shed := withShedFlag(r)
+		r, rl := withRequestLog(r)
+		rl.id = id
 
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, log: rl}
 		start := time.Now()
 		h.ServeHTTP(rec, r)
 		dur := time.Since(start)
@@ -96,7 +104,7 @@ func LogRequests(logger *slog.Logger, h http.Handler) http.Handler {
 		// still separable.
 		level := slog.LevelInfo
 		switch {
-		case shed.load():
+		case rl.shed:
 			level = slog.LevelWarn
 		case rec.status >= 500:
 			level = slog.LevelError
@@ -115,9 +123,10 @@ func LogRequests(logger *slog.Logger, h http.Handler) http.Handler {
 			slog.Bool("provider_pinned", r.Header.Get(providerPinHeader) != ""),
 			slog.Bool("stream", rec.streamed()),
 		}
-		if shed.load() {
+		if rl.shed {
 			attrs = append(attrs, slog.Bool("shed", true))
 		}
+		attrs = rl.appendAttrs(attrs, r, rec.Header())
 		logger.LogAttrs(r.Context(), level, "request", attrs...)
 	})
 }
@@ -161,10 +170,19 @@ type statusRecorder struct {
 	status      int
 	bytes       int
 	wroteHeader bool
+	// log is this request's requestLog, reachable from the writer so a helper
+	// that has only w (writeErrorObject) can still note the error it wrote.
+	log *requestLog
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
 	if s.wroteHeader {
+		return
+	}
+	// A 1xx comes before the response, any number of times: the status is still
+	// to come. 101 is the exception, a final answer.
+	if code < 200 && code != http.StatusSwitchingProtocols {
+		s.ResponseWriter.WriteHeader(code)
 		return
 	}
 	s.status = code
@@ -203,26 +221,81 @@ func (s *statusRecorder) streamed() bool {
 	return s.Header().Get("Content-Type") == "text/event-stream"
 }
 
-// shedFlagKey keys the per-request overload marker in the request context.
-type shedFlagKey struct{}
+// requestLogKey keys the per-request log record in the request context.
+type requestLogKey struct{}
 
-// shedFlag is a one-way per-request marker: the overload limiter sets it, the
-// access log reads it. It exists because the limiter runs INSIDE LogRequests and
-// so has no way to hand a verdict back up — a bare 503 is indistinguishable
-// there from a genuine fault, which is the distinction the whole shed-vs-fail
-// design rests on.
+// requestLog is what the handlers below LogRequests learn about a request and
+// hand back up for its access-log line: the shed marker, the requested model,
+// the sealed call's response meta, the router's status and request id, and the
+// error code and source of an error body. It exists because those handlers run
+// INSIDE LogRequests and so have no other way to hand anything back up — a
+// response header would have to be sent to the caller to be readable.
 //
-// One request is handled by one goroutine, and the limiter sets this before the
-// handler returns while the log reads it after — so the two never race and this
-// needs no lock.
-type shedFlag struct{ shed bool }
+// One request is handled by one goroutine, and the handlers write it before
+// they return while the log reads it after — so the two never race and it needs
+// no lock.
+//
+// Everything stored here is metadata that already crossed the router in the
+// clear or was written to the caller: the model is a routing input the router
+// reads, the provider is a public on-chain address, the code and source are what
+// the error body said. No request or response content is ever stored. Values the
+// caller or the router chose are kept only when they are short printable ASCII
+// (logSafe), so a hostile value cannot bloat or break the log line.
+type requestLog struct {
+	// id is the line's request_id, for a handler that logs a line of its own.
+	id    string
+	shed  bool
+	model string
+	// meta is the sealed call's sink; read at log time for its attempt count and
+	// the last provider sealed to, which the core fills in as it walks.
+	meta            *core.ResponseMeta
+	upstreamStatus  int
+	routerRequestID string
+	code            string
+	source          string
+	// autoRetry is what the gateway's auto retry did (NoteAutoRetry).
+	autoRetry string
+}
 
-func (f *shedFlag) load() bool { return f != nil && f.shed }
+// withRequestLog returns r carrying a fresh record, plus the record itself.
+func withRequestLog(r *http.Request) (*http.Request, *requestLog) {
+	l := &requestLog{}
+	return r.WithContext(context.WithValue(r.Context(), requestLogKey{}, l)), l
+}
 
-// withShedFlag returns r carrying a fresh marker, plus the marker itself.
-func withShedFlag(r *http.Request) (*http.Request, *shedFlag) {
-	f := &shedFlag{}
-	return r.WithContext(context.WithValue(r.Context(), shedFlagKey{}, f)), f
+// logFrom returns the record carried by ctx, or nil when the request did not
+// come through LogRequests (the sidecar's tests, a direct handler call). Every
+// note* helper is a no-op on nil, so callers need not check.
+func logFrom(ctx context.Context) *requestLog {
+	l, _ := ctx.Value(requestLogKey{}).(*requestLog)
+	return l
+}
+
+// WithoutRequestLog returns ctx with this request's log record hidden, for a
+// sub-request served in process through these handlers on the request's behalf
+// (the gateway's auto-routing classification): what that call records about its
+// own router reply must not land on the outer request's line. Every note* helper
+// is a no-op under it.
+func WithoutRequestLog(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestLogKey{}, (*requestLog)(nil))
+}
+
+// logFromWriter finds the record through the writer chain, for a helper that has
+// no request: it unwraps until it reaches LogRequests' statusRecorder. Every
+// writer wrapper in this module implements Unwrap (it is also what
+// http.ResponseController needs), so the walk reaches it when it is there.
+func logFromWriter(w http.ResponseWriter) *requestLog {
+	for w != nil {
+		if rec, ok := w.(*statusRecorder); ok {
+			return rec.log
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = u.Unwrap()
+	}
+	return nil
 }
 
 // markShed records that this request was refused for capacity rather than
@@ -230,7 +303,162 @@ func withShedFlag(r *http.Request) (*http.Request, *shedFlag) {
 // sidecar mounts the proxy without it), so the limiter can call it
 // unconditionally.
 func markShed(ctx context.Context) {
-	if f, ok := ctx.Value(shedFlagKey{}).(*shedFlag); ok {
-		f.shed = true
+	if l := logFrom(ctx); l != nil {
+		l.shed = true
 	}
+}
+
+// noteModel records the request's `model` field, as the caller sent it.
+func noteModel(ctx context.Context, raw json.RawMessage) {
+	l := logFrom(ctx)
+	if l == nil || len(raw) == 0 {
+		return
+	}
+	var m string
+	if json.Unmarshal(raw, &m) == nil {
+		l.model = m
+	}
+}
+
+// noteMeta attaches the sealed call's response meta, read at log time.
+func noteMeta(ctx context.Context, meta *core.ResponseMeta) {
+	if l := logFrom(ctx); l != nil {
+		l.meta = meta
+	}
+}
+
+// noteSealedOutcome records what the router answered a sealed call: the status
+// and X-Request-ID of the error reply when there was one, else okStatus and the
+// X-Request-ID of the delivered response (recorded by the core on success and at
+// stream commit, so a stream that fails mid-way still has it). Nothing is
+// recorded when no reply came back (a transport failure, or no candidate).
+//
+// A core.Error's Status alone does not mean the router answered: the core
+// synthesizes a 503 for a walk with no candidate, the route resolver one for a
+// preview that offered none, and a quote or pubkey fetch carries the PROVIDER's
+// status. Only a data-plane reply carries its header block, so that is what
+// marks the router's own answer.
+func noteSealedOutcome(ctx context.Context, meta *core.ResponseMeta, okStatus int, err error) {
+	l := logFrom(ctx)
+	if l == nil {
+		return
+	}
+	var e *core.Error
+	if errors.As(err, &e) && e.Header != nil {
+		l.upstreamStatus = e.Status
+		l.routerRequestID = e.Header.Get(routerRequestIDHeader)
+		return
+	}
+	if meta != nil && meta.Header != nil {
+		l.upstreamStatus = okStatus
+		l.routerRequestID = meta.Header.Get(routerRequestIDHeader)
+	}
+}
+
+// NoteUpstreamResponse records the router's status and X-Request-ID for a
+// request the gateway relayed in the clear (its reverse proxy's
+// ModifyResponse). ctx is the request's — an outbound request cloned from the
+// inbound one carries the same record. A no-op outside LogRequests.
+func NoteUpstreamResponse(ctx context.Context, status int, header http.Header) {
+	if l := logFrom(ctx); l != nil {
+		l.upstreamStatus = status
+		l.routerRequestID = header.Get(routerRequestIDHeader)
+	}
+}
+
+// noteErrorBody records the code and source of an error body this proxy wrote:
+// error.code (a string only; OpenAI-shaped bodies sometimes carry null) and
+// _0g.source. The body may be the router's own error object passed through
+// verbatim, so its code is the router's.
+func noteErrorBody(w http.ResponseWriter, body map[string]any) {
+	l := logFromWriter(w)
+	if l == nil {
+		return
+	}
+	if e, ok := body["error"].(map[string]any); ok {
+		if c, ok := e["code"].(string); ok {
+			l.code = c
+		}
+	}
+	if a, ok := body["_0g"].(map[string]any); ok {
+		if s, ok := a["source"].(string); ok {
+			l.source = s
+		}
+	}
+}
+
+// routerRequestIDHeader is the router's own correlation id on its responses,
+// logged so a gateway line can be matched to the router's.
+const routerRequestIDHeader = "X-Request-ID"
+
+// Bounds on logged values the caller or the router chose (see logSafe).
+const (
+	maxLoggedModelLen = 128
+	maxLoggedCodeLen  = 64
+	maxLoggedIDLen    = 128
+)
+
+// logSafe returns v when it is non-empty, at most max bytes and printable ASCII,
+// else "". A value failing the check is dropped rather than truncated: a
+// truncated id or code would read as a real one.
+func logSafe(v string, max int) string {
+	if len(v) > max || !printableASCII(v) {
+		return ""
+	}
+	return v
+}
+
+// LogSafeModel and LogSafeCode are logSafe, with the access log's bounds, for a
+// model or an error code the router chose that a handler logs on its own line.
+func LogSafeModel(v string) string { return logSafe(v, maxLoggedModelLen) }
+
+// LogSafeCode: see LogSafeModel.
+func LogSafeCode(v string) string { return logSafe(v, maxLoggedCodeLen) }
+
+func printableASCII(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// appendAttrs adds the fields the handlers noted, each only when known, so a
+// line carries no empty placeholders:
+//
+//   - model: the request's model field (sealed surfaces; the passthrough does
+//     not parse bodies);
+//   - transit: the X-0G-Encrypted-Transit-Status this response was stamped with
+//     (encrypted | plaintext), transit_reason when it was a downgrade, and
+//     transit_requested: the caller's own X-0G-Encrypted-Transit when valid;
+//   - provider, attempts: the last provider the sealed call was sealed to and how
+//     many attempts it made, kept on failure too;
+//   - upstream_status, router_request_id: the router's status and X-Request-ID;
+//   - code, error_source: error.code and _0g.source of an error body;
+//   - auto_retry: what the gateway's "0g/auto" retry did, "<reason>:<result>".
+//
+// No field is the request's or the response's content: see requestLog.
+func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Header) []slog.Attr {
+	str := func(key, v string) {
+		if v != "" {
+			attrs = append(attrs, slog.String(key, v))
+		}
+	}
+	str("model", logSafe(l.model, maxLoggedModelLen))
+	str("transit", logSafe(h.Get(HeaderEncryptedTransitStatus), maxLoggedCodeLen))
+	str("transit_reason", logSafe(h.Get(HeaderEncryptedTransitReason), maxLoggedCodeLen))
+	str("transit_requested", callerTransit(r))
+	if l.meta != nil && l.meta.Attempts > 0 {
+		str("provider", logSafe(l.meta.LastProvider, maxLoggedIDLen))
+		attrs = append(attrs, slog.Int("attempts", l.meta.Attempts))
+	}
+	if l.upstreamStatus != 0 {
+		attrs = append(attrs, slog.Int("upstream_status", l.upstreamStatus))
+	}
+	str("router_request_id", logSafe(l.routerRequestID, maxLoggedIDLen))
+	str("code", logSafe(l.code, maxLoggedCodeLen))
+	str("error_source", logSafe(l.source, maxLoggedCodeLen))
+	str("auto_retry", logSafe(l.autoRetry, maxLoggedCodeLen))
+	return attrs
 }

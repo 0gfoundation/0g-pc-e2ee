@@ -162,17 +162,26 @@ var (
 	// value is caller-supplied and unbounded, so labelling by it would let one
 	// client mint a time series per request; "other" keeps the cardinality equal
 	// to the config's size while still answering "is model X being sealed".
+	//
+	// One per request. An "0g/auto" request the retry sent twice counts for the
+	// attempt that was answered with, except that when only the other one was a
+	// passthrough it counts as that. As for any request, sealed here is the
+	// gate's decision: one the sealed path then sent in the clear
+	// (encrypted_transit off, or a preferred downgrade) is in
+	// encrypted_transit_decisions_total.
 	sealDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "seal_decisions_total",
 		Help: "Inference requests by seal decision (sealed|passthrough) and reason, " +
-			"with the model bucketed to the configured allowlist or \"other\".",
+			"with the model bucketed to the configured allowlist or \"other\". " +
+			"A retried \"0g/auto\" request counts once, as passthrough if either attempt was.",
 	}, []string{"model", "decision", "reason"})
 	// Auto routing (cmd/gateway/autoroute.go): one per chat request naming
-	// "0g/auto", by the task it was classified as, the model the router chose
-	// for it, and how the request ended. This is the selected-model
-	// distribution: sum by (model), or by (task, model) to see the ranking at work.
+	// "0g/auto" or a tier of it ("0g/auto-…"), by the task it was classified
+	// as, its tier, the model the router chose for it, and how the request
+	// ended. This is the selected-model distribution: sum by
+	// (model), or by (task, model) to see the ranking at work.
 	//
-	// task is the classifier's tag (a fixed set of 29), "general" when the
+	// task is the classifier's tag (a fixed set of 34), "general" when the
 	// request was not classified, or "none" when it failed before a task was
 	// settled. model is the router's choice, "none" when none was chosen
 	// (the preview refused, or the gateway refused the choice), "other" past
@@ -184,15 +193,45 @@ var (
 	// "other" after that — and a misbehaving router cannot mint a series per
 	// request.
 	//
+	// tier is what the router answered: eco, balanced or performance; "none"
+	// when it chose a model and named no tier (a router without tiers); "other"
+	// for any other value. A request that failed before the model-choice preview
+	// named a tier counts under the one its model name asks for, so that a tier
+	// with no model to offer shows as failing: "0g/auto" is balanced, a name the
+	// gateway does not know is "other".
+	//
 	// result is the status class of the response this gateway wrote: ok (< 400),
 	// client_error (4xx), server_error (5xx). A stream that fails after its 200
 	// counts as ok; completions_total has that split, by source and stage.
 	autoRouted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "auto_routed_total",
-		Help: "Chat requests naming model \"0g/auto\", by classified task, the model routing chose " +
+		Help: "Chat requests naming model \"0g/auto\" or a tier of it, by classified task, tier " +
+			"(eco|balanced|performance: what the router applied, or what was asked for if it failed first; \"none\" if " +
+			"the router named none, \"other\" if unknown), the model routing chose " +
 			"(\"none\" if none was chosen, \"other\" past the label cap) and result " +
 			"(ok|client_error|server_error, from the response status).",
-	}, []string{"task", "model", "result"})
+	}, []string{"task", "tier", "model", "result"})
+
+	// "0g/auto" refusals the retry acted on, by reason (context_length |
+	// unsupported_parameter) and result: success (the second model's answer, any
+	// status below 400, started going out; a stream that breaks later is still
+	// one),
+	// no_alternative (nothing was sent again: no other model, the preview
+	// failed, or the model could not be sent to), failed (the second model
+	// failed too) or caller_gone (the caller left before the retry came to any
+	// of these). On no_alternative and failed the caller got the first refusal.
+	// Only refusals the retry may act on are counted: with -auto-retry on, a
+	// request that pins no provider and leaves fallbacks on, a 400 or 422
+	// carrying the router's refusal_reason, at most 64 KiB, uncompressed
+	// or gzip. It is not a count of all refusals.
+	autoRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "auto_retries_total",
+		Help: "\"0g/auto\" refusals (too long, or a parameter) the gateway's retry acted on, by reason " +
+			"(context_length|unsupported_parameter) and result: success (another model started answering), " +
+			"no_alternative (nothing was sent again), failed (the other model failed too) or " +
+			"caller_gone (the caller left before an answer). " +
+			"Not every refusal: only those the retry may act on, with -auto-retry on.",
+	}, []string{"reason", "result"})
 
 	// Requests on a sealed surface that went to the router in the clear, or were
 	// refused, because of their encrypted_transit (0g-router #1215, G1) — by the
@@ -202,10 +241,13 @@ var (
 	// or `no_encrypted_provider` (no provider of the model could be sealed to).
 	// The plaintext rows under `preferred` are the downgrades: the evidence for
 	// retiring `response_format: "url"` once few callers still need it.
+	// Counted per attempt, not per request: a "0g/auto" request the gateway's
+	// retry sends twice can count twice.
 	transitDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "encrypted_transit_decisions_total",
 		Help: "Sealed-surface requests sent in the clear or refused because of encrypted_transit, " +
-			"by outcome (plaintext|refused), policy and reason.",
+			"by outcome (plaintext|refused), policy and reason. Counted per attempt: " +
+			"a retried \"0g/auto\" request can count twice.",
 	}, []string{"outcome", "policy", "reason"})
 	// route-preview answers whose encrypted_transit this build does not know,
 	// read as required (route.normalizeTransit). Non-zero means the router has a
@@ -437,6 +479,20 @@ var (
 			"family), loopback (exempt, e.g. the -health probe), refused (header missing or malformed).",
 	}, []string{"result"})
 
+	// Log push (client/logpush) — the copy of the log sent to the operator's
+	// receiver. A rise in unauthorized means the token is wrong or rotated away and
+	// records are not being kept; any dropped entries are records lost for good.
+	logPushBatches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "log_push_batches_total",
+		Help: "Log batches posted to the receiver, by outcome: ok, retry (a failed post that " +
+			"will be retried), rejected (400/413, dropped), unauthorized (401, dropped).",
+	}, []string{"outcome"})
+	logPushDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "log_push_dropped_entries_total",
+		Help: "Log records not delivered to the receiver, by reason: queue_full, too_large " +
+			"(over 8 KiB), rejected, unauthorized, shutdown, receiver (dropped by the receiver).",
+	}, []string{"reason"})
+
 	// Warmer (route/warmer.go) — the background sweep keeping the quote cache hot.
 	warmerSweeps = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_sweeps_total",
@@ -487,13 +543,14 @@ func init() {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		httpRequests, httpDuration, httpInFlight, inFlightLimit, requestsShed, bodyReadTimeouts, bodyReadUnbounded,
-		completions, openFailures, verificationFailures, sealDecisions, transitDecisions, unknownTransit, autoRouted,
+		completions, openFailures, verificationFailures, sealDecisions, transitDecisions, unknownTransit, autoRouted, autoRetries,
 		previewAttempts, previewCalls, previewDuration, previewRetrySuppressed,
 		upstreamAttempts, upstreamDuration, streamTTFF, candidateFallbacks, keyRefreshes, walkBudgetExhausted,
 		signatureFetchCalls, signatureFetchDuration,
 		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
+		logPushBatches, logPushDropped,
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
 		warmerReadyProviders, warmerLastSuccess,
 		collateralCache, collateralFetch, collateralFetchDuration,
@@ -707,6 +764,12 @@ func OnChainGrounding(outcome string) { onchainGrounding.WithLabelValues(outcome
 // outcome: proxied, local, loopback or refused. Never pass an address.
 func ProxyHeader(result string) { proxyHeaders.WithLabelValues(result).Inc() }
 
+// LogPushBatch records one post of a log batch by outcome (client/logpush).
+func LogPushBatch(outcome string) { logPushBatches.WithLabelValues(outcome).Inc() }
+
+// LogPushDropped records n log records that will never reach the receiver.
+func LogPushDropped(reason string, n int) { logPushDropped.WithLabelValues(reason).Add(float64(n)) }
+
 // OnChainRevalidation records a live re-read forced because a negative verdict
 // would otherwise have rested on stale or cached evidence. result is what the
 // fresh evidence said: ok (the negative was an artifact of staleness — typically
@@ -849,10 +912,11 @@ func autoModelLabel(model string) string {
 	return m
 }
 
-// AutoRouted counts one "0g/auto" chat request. task must already be bounded by
-// the caller (a classifier tag, "general" or "none"); model is bounded here, see
-// autoRouted. status is the response status the gateway wrote.
-func AutoRouted(task, model string, status int) {
+// AutoRouted counts one "0g/auto" chat request. task and tier must already be
+// bounded by the caller (a classifier tag, "general" or "none"; a known tier,
+// "none" or "other"); model is bounded here, see autoRouted. status is the
+// response status the gateway wrote.
+func AutoRouted(task, tier, model string, status int) {
 	result := "ok"
 	switch {
 	case status >= 500:
@@ -860,7 +924,23 @@ func AutoRouted(task, model string, status int) {
 	case status >= 400:
 		result = "client_error"
 	}
-	autoRouted.WithLabelValues(task, autoModelLabel(model), result).Inc()
+	autoRouted.WithLabelValues(task, tier, autoModelLabel(model), result).Inc()
+}
+
+// AutoRetry counts one auto retry. Both labels are bounded here: a value
+// outside the closed sets is "other".
+func AutoRetry(reason, result string) {
+	switch reason {
+	case "context_length", "unsupported_parameter":
+	default:
+		reason = "other"
+	}
+	switch result {
+	case "success", "no_alternative", "failed", "caller_gone":
+	default:
+		result = "other"
+	}
+	autoRetries.WithLabelValues(reason, result).Inc()
 }
 
 // UnknownEncryptedTransit counts one route-preview answer whose

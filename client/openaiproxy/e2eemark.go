@@ -28,6 +28,11 @@ import (
 // the objection to `auto` is that silent downgrade turns a privacy guarantee into
 // a coin flip. This header is what makes the downgrade audible.
 //
+// One request can be sent twice: the gateway's "0g/auto" retry may go to a model
+// on the other path. The marker is then about the whole request, not the attempt
+// that answered: sealed only if every attempt was, since a prompt that went out
+// in the clear once is not made private by an attempt before or after it.
+//
 // It is a statement about the CHANNEL, not a verdict on the provider: sealed means
 // this request was HPKE-sealed to an attested enclave and the response opened from
 // it, which is a different and weaker claim than the §8 response signature having
@@ -50,8 +55,13 @@ const HeaderEncryptedTransitStatus = "X-0G-Encrypted-Transit-Status"
 // channel cannot carry, as `field=value` (`response_format=url`), or
 // `no_encrypted_provider` when no provider of the model could be sealed to.
 // Present only on such a downgrade (encrypted_transit=preferred); absent on a sealed
-// response, on cleartext the caller asked for (encrypted_transit=off), and on
-// the metadata passthrough, which was never going to be sealed.
+// response, on cleartext the caller asked for (encrypted_transit=off), on
+// the metadata passthrough, which was never going to be sealed, and on an
+// "0g/auto" request that is plaintext because it, or its retry, went to a model
+// this gateway does not seal: that is the choice of model, not a downgrade.
+// Like the status, it is about the whole request: after a retry it may belong
+// to the attempt that was not answered with, so to another model than
+// HeaderAutoModel names.
 const HeaderEncryptedTransitReason = "X-0G-Encrypted-Transit-Reason"
 
 // Values of HeaderEncryptedTransitStatus.
@@ -61,19 +71,22 @@ const (
 )
 
 const (
-	// E2EEValueSealed: the request was sealed to a provider enclave and the response
-	// was opened from it — the sealed inference path.
+	// E2EEValueSealed: the request was sealed to a provider enclave, every time
+	// it was sent, and the response was opened from it — the sealed inference
+	// path.
 	E2EEValueSealed = "sealed"
-	// E2EEValueNone: this response came through the cleartext passthrough to the
-	// router. Correct and expected for the metadata and discovery surface (the model
-	// catalog, provider lists), and the honest answer for a content-bearing surface
-	// the passthrough carries (a sealed surface's sub-resources, or a model the
-	// gateway does not seal): the router saw
-	// whatever transited it.
+	// E2EEValueNone: the request went through the cleartext passthrough to the
+	// router — or, for a retried "0g/auto" request, one of its two attempts did,
+	// even if the response comes from the sealed one (and so carries X-Provider).
+	// Correct and expected for the metadata and discovery surface (the model
+	// catalog, provider lists), and the honest answer for a content-bearing
+	// surface the passthrough carries (a sealed surface's sub-resources, or a
+	// model the gateway does not seal): the router saw whatever transited it.
 	E2EEValueNone = "none"
 )
 
-// MarkE2EE stamps HeaderE2EE with value on every response h produces.
+// MarkE2EE stamps HeaderE2EE with value on every response h produces. (The
+// "0g/auto" retry, outside it, may turn a sealed marker into none.)
 //
 // Set before h runs, so it is on the wire for a streamed response too — the
 // header block of an SSE response is flushed with the first frame, long before the
@@ -96,6 +109,10 @@ func MarkE2EE(value string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(HeaderE2EE, value)
 		w.Header().Set(HeaderEncryptedTransitStatus, status)
+		if c, ok := r.Context().Value(cleartextKey{}).(*CleartextSent); ok && value != E2EEValueSealed {
+			c.sent = true
+			c.reason = w.Header().Get(HeaderEncryptedTransitReason)
+		}
 		h.ServeHTTP(w, r)
 	})
 }

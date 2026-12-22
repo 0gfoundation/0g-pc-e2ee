@@ -2427,7 +2427,7 @@ func (r *Router) previewOnce(ctx context.Context, body []byte, req wire.Request)
 		// client-facing error through (sidecar / structured passthrough) or withhold
 		// it (see openaiproxy.errorEnvelope).
 		return previewResponse{}, previewStatusResult(resp.StatusCode),
-			upstreamBody(resp.StatusCode, raw, fmt.Errorf("route preview returned %d", resp.StatusCode))
+			&core.Error{Stage: core.StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("route preview returned %d", resp.StatusCode), Body: string(raw), Answer: true}
 	}
 
 	var pr previewResponse
@@ -2643,10 +2643,11 @@ func (e refusedErr) Unwrap() error        { return e.err }
 func (e refusedErr) Is(target error) bool { return target == core.ErrProviderRefused }
 
 // upstreamBody is upstream() carrying the raw upstream response body — used for a
-// non-2xx control-plane reply (route-preview / pubkey / quote) so the router's or
-// broker's own client-facing error travels as core.Error.Body. Like the data
-// plane, the body is untrusted content held out of Error() (the proxy decides
-// whether to surface it; see openaiproxy).
+// non-2xx reply to a pubkey or quote fetch, so the broker's own client-facing
+// error travels as core.Error.Body (not as an Answer: it is the provider's
+// endpoint speaking, not the router). Like the data plane, the body is untrusted
+// content held out of Error() (the proxy decides whether to surface it; see
+// openaiproxy).
 func upstreamBody(status int, body []byte, err error) error {
 	return &core.Error{Stage: core.StageUpstream, Status: status, Err: err, Body: string(body)}
 }

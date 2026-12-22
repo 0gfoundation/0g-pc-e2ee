@@ -39,6 +39,13 @@
 #
 # Deploy: reference this file from the Phala Cloud dashboard or the Phala CLI, with
 # the environment and DNS records in README "Serving domain".
+#
+# LOGS. Every container but dstack-ingress (which logs nothing, see there) keeps
+# docker's default json-file driver — the Phala console reads its logs from those
+# files — with a size cap, so a long-lived CVM cannot fill its disk with them. That
+# cap is all the retention there is in here: a release or a blue/green switch
+# replaces the CVM and its logs with it. The durable copy is the gateway's, pushed
+# out by the gateway itself (ZG_LOG_PUSH_URL below; README "Retention").
 
 services:
   # Publishes THIS CVM's identity (instance_id / app_id) to the others, then exits.
@@ -85,6 +92,12 @@ services:
       - "/run/identity/sd/prom-agent.json=localhost:9090"
     # Runs once. `unless-stopped` would restart it forever after each clean exit.
     restart: "no"
+    # A handful of lines per boot; the cap is here only so no container is unbounded.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       # Held briefly — one call, then this container exits. dstack-ingress mounts the
       # same socket for the life of the CVM.
@@ -257,6 +270,15 @@ services:
     # README "Pin the image digest".
     image: ghcr.io/0gfoundation/0g-pc-e2ee-gateway:latest
     restart: unless-stopped
+    # One access-log line per request, so this is the container whose logs grow with
+    # traffic. Capped at 5 × 100 MB; docker drops the oldest file beyond that. The
+    # Phala console then shows that much of the past and no more — what is older
+    # lives in the log receiver, when ZG_LOG_PUSH_URL is set (below).
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
     # Wait for the identity file, so the gateway's first log line already carries
     # instance_id — it reads the file ONCE at startup, so a race here costs the
     # dimension for the life of the process. cvm-identity still exits 0 when the
@@ -313,6 +335,18 @@ services:
       # host and not fronted by dstack-ingress, so it is reachable only over the
       # compose network — by the prometheus-agent below. Empty/unset disables it.
       - "ZG_GATEWAY_METRICS_LISTEN=0.0.0.0:9464"
+      # A copy of every log line to the operator's log receiver (0g-router
+      # ops/gwlog, kept in Cloud Logging), batched and sent by the gateway itself —
+      # the logs in here go with the CVM (README "Retention"). The same lines as
+      # stdout, so the same rule holds: nothing logged may carry a prompt or a
+      # client address. Both come in through the encrypted env, from the deploy
+      # target's ZG_LOG_PUSH_URL and ZG_LOG_PUSH_TOKEN secrets, so only the names
+      # are measured here. Both empty (the default) sends nothing; one without the
+      # other stops the gateway at startup, and with it the deploy. A receiver that
+      # is down or slow costs log lines, never requests: the queue is bounded and
+      # drops, and zg_gateway_log_push_* counts what was sent and what was dropped.
+      - "ZG_LOG_PUSH_URL=${ZG_LOG_PUSH_URL:-}"
+      - "ZG_LOG_PUSH_TOKEN=${ZG_LOG_PUSH_TOKEN:-}"
       # The gateway routes per request and derives each provider's enc key + signer
       # from the broker, so no provider or key is configured up front. Unset (prod) →
       # the 0G production router; inject ZG_GATEWAY_ROUTER_URL via the encrypted env
@@ -404,6 +438,15 @@ services:
       # 0gm-1.0-35b-a3b-sia is deliberately NOT included; add it by name if it
       # gains E2EE support.
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
+      # "true" sends an "0g/auto" request its model refused (too long, or a
+      # parameter it does not take) once more, to another model: also one that is
+      # not in ZG_GATEWAY_SEAL_MODELS, so in the clear, unless
+      # encrypted_transit=required applies to the request. Overridable
+      # like the list above, which already decides the same thing for the first
+      # model; keep the key declared and change only its VALUE (same reason). The
+      # default is spelled out: an empty value stops the gateway at startup.
+      # Memory: README "CVM shape".
+      - "ZG_GATEWAY_AUTO_RETRY=${ZG_GATEWAY_AUTO_RETRY:-false}"
       # A sealed surface's sub-resources and non-sealed methods — POST
       # /v1/messages/count_tokens, GET /v1/chat/completions and the like — are
       # forwarded to the router, marked X-0G-E2EE: none. There is no variable for it:
@@ -603,6 +646,11 @@ services:
     entrypoint: ["/usr/local/bin/quoter"]
     # Root, like dstack-ingress and cvm-identity, to open the guest-agent socket.
     user: "0:0"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     command:
       - "-listen"
       - ":8090"
@@ -624,6 +672,12 @@ services:
     # valid. `docker buildx imagetools inspect prom/prometheus:<tag>` prints it.
     image: prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
     restart: unless-stopped
+    # Quiet unless remote_write is failing, and then it repeats itself — capped.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     command:
       - "--config.file=/etc/prometheus/agent.yml"
       - "--enable-feature=agent"

@@ -11,12 +11,13 @@ This is the short version. The procedure is
 
 ## The short answer
 
-**The plaintext of your prompt only ever exists inside TEE memory.** Getting it there is
+**When your request is encrypted, its plaintext only ever exists inside TEE memory.**
+[Some requests are not](#when-a-request-is-not-encrypted). Getting it there is
 ordinary TLS, the same as any HTTPS site; what is *not* ordinary is where that TLS **ends**
 — inside the enclave, on a key generated in there, rather than at a load balancer the
 operator controls. From that point on, 0G's router — the layer that carries and bills every
-request — holds nothing but ciphertext, end to end. That part is unconditional: the request
-body is sealed to the provider enclave's key, and the router does not have that key.
+request — holds nothing but ciphertext, end to end. The request body is sealed to the
+provider enclave's key, and the router does not have that key.
 
 **TEE memory is not readable from outside the TEE.** Not by the cloud machine the
 enclave runs on, not by 0G's operators. The encryption keys are generated inside the
@@ -131,6 +132,18 @@ What a pass means, what a partial run means, and what each failure indicates are
 Encrypting the body does not hide everything around it, and it would be dishonest to
 imply otherwise:
 
+- **who is calling** — the account you authenticate as (an API key or a wallet
+  session), which the router bills, and your **IP address**, which the gateway passes
+  on so that per-IP rate limits and abuse controls apply to you rather than to every
+  gateway user at once. The router may record both, as any API service does. The
+  platform's relay that carries your connection to the gateway sees your IP address
+  too;
+- **the client program you use** — on a sealed request, a family name such as
+  `claude-code` or `codex`, worked out inside the gateway from your User-Agent, and not
+  the User-Agent itself; plus the routing and attribution headers you send (`X-0G-*`,
+  `X-Title`, `HTTP-Referer`, a conversation id). A request the gateway relays as you
+  sent it (the model list, discovery, a model it does not seal) reaches the router with
+  all your headers unchanged, User-Agent included;
 - **the model you asked for** — the router routes on it, so it is cleartext;
 - **your exact token usage** — cleartext, because the router bills on it. Exact, not
   approximate;
@@ -138,8 +151,41 @@ imply otherwise:
   are not obscured;
 - **timing** — including per-chunk timing on a streamed response.
 
-The router cannot *alter* any of it: those fields are bound into the encryption and
-covered by the enclave's signature, so it reads and bills but cannot forge.
+The router cannot *alter* the model or the token usage: those fields are bound into
+the encryption and covered by the enclave's signature, so it reads and bills but cannot
+forge.
+
+---
+
+## When a request is not encrypted
+
+Not every model can be encrypted to. Your conversation reaches the router in plaintext when:
+
+- **you name a model the gateway does not encrypt to**, or use an endpoint it does not
+  encrypt;
+- **your own `X-0G-Encrypted-Transit` header allows it**: `off` always does, `preferred`
+  when no provider can be encrypted to or you ask for an image as a URL;
+- **you ask for an asynchronous image as a URL** (`response_format: "url"`), unless your
+  header, account or API key says `required`;
+- **you let 0G choose the model** (`0g/auto`, `0g/auto-eco`, `0g/auto-perf`) **and the
+  router picks one the gateway does not encrypt to**;
+- **a `0g/auto` request is retried.** If the first model refuses it, because it is too long
+  or uses a setting the model does not support, the gateway may send it once more to
+  another model. The first attempt may have been encrypted and the second not.
+
+With `0g/auto`, the header `X-0G-Encrypted-Transit: required` rules this out: the gateway
+uses only models it can encrypt to, and returns an error if there is none. It does not do
+that for a model you name yourself: if the gateway does not encrypt to it, the request
+still reaches the router, which may then refuse it.
+
+To choose a model, `0g/auto` may first have the opening of the conversation (the start of
+the system prompt and of the first user message) classified by another model. The opening
+is sent encrypted or not at all, unless your own header is `off` or `preferred`.
+
+The response tells you what happened. `X-0G-Encrypted-Transit-Status` is `plaintext` if any
+attempt was sent unencrypted, even when the answer itself came back encrypted. For the
+classification, look at `X-0G-Auto-Classifier-E2EE`: `none` means the router read the
+opening, or may have.
 
 ---
 

@@ -65,13 +65,49 @@ screen:
 2. **Completions**: outcome by result, and errors broken down by
    `source`/`stage` (gateway fault vs router/provider).
 3. **Auto routing — model "0g/auto"**: from `zg_gateway_auto_routed_total`, one
-   count per chat request naming "0g/auto". The share of each model the router
-   chose over the selected range, and the rate by chosen model, by classified
-   task and by result. `model="none"` is a request that failed before a model
-   was chosen; `task="general"` one that was not classified. `model="other"`
+   count per chat request naming "0g/auto" or a tier of it ("0g/auto-eco",
+   "0g/auto-perf"). The share of each model the router chose over the selected
+   range, and the rate by chosen model, by classified task, by result, by tier,
+   by tier and chosen model, and failures by tier and result. `tier` is what the
+   router says it applied, or, for a request that failed before it said so, what
+   the model name asks for ("0g/auto" is `balanced`). `tier="none"` is a request
+   the router chose a model for without naming a tier: its tiers are off. While
+   they are, "0g/auto" successes count as `none` and its early failures as
+   `balanced`, so a failure share per tier means nothing yet;
+   "0g/auto-eco" and "0g/auto-perf" are refused as unknown models and count as
+   `eco` and `performance` client errors, as does a caller refused for its own key
+   or rules at any time. `tier="other"` is a
+   tier or a name this gateway does not know: one this build predates, a
+   misspelt one, or a malformed answer.
+   `model="none"` is a request no model was settled for; it keeps its tier when
+   the gateway refused the router's choice (encrypted_transit=required and a
+   model it cannot seal). `task="general"` is one that was not classified.
+   `model="other"`
    appearing means more than 128 distinct models were seen since the gateway
    started, more than the whole chat catalog: look at what the router is
    answering, or raise `maxAutoModelLabels` if the catalog has grown past it.
+   With `-auto-retry` on, a request the chosen model refused (too long, or a
+   parameter it does not take) still
+   counts once here, under the model whose answer the caller got: the second on
+   success, the first when the retry found no model or failed too.
+   `zg_gateway_auto_retries_total{reason,result}` counts the refusals the retry
+   acted on, and what came of each (no panel yet). It is not a count of all
+   refusals: only ones the retry may act on (a 400/422 with the router's
+   refusal_reason, at most 64 KiB, uncompressed or gzip, on a
+   request that pins no provider and does not turn fallbacks off itself; an
+   account's or API key's fallback setting is not visible here). A failing route
+   preview counts as `no_alternative` too; the "auto retry" log line's `why` has
+   its status and code when the router refused it, else `preview failed`. `success` is counted
+   when the second answer starts; a stream that breaks later is still one.
+   `zg_gateway_seal_decisions_total` counts such a request once, as
+   `passthrough` if either attempt went to a model the gateway does not seal.
+   A model it seals can still be sent in the clear (`encrypted_transit` `off`, or
+   a `preferred` downgrade): that counts as `sealed` there, retried or not, and
+   shows in the next one.
+   `zg_gateway_encrypted_transit_decisions_total` is counted per attempt, so
+   such a request can count there twice. `zg_gateway_completions_total` covers
+   the sealed path only: a refused sealed attempt whose retry was answered in the
+   clear is not in it.
 4. **Route preview — the uncached control plane**: retried-preview ratio, failure
    rate, calls by outcome, preview latency p50/p99, attempts by result, and
    suppressed retries. This row exists because preview is the only outbound
