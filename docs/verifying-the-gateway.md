@@ -96,7 +96,7 @@ gateway            router-api.0g.ai
 ✓ compose_hash       55d872aa…
   app_id           08f84bbaee1e78db04d3623eb564ad486b41f7fe (_dstack-app-address TXT)
   key provider     kms, which holds this app's keys (not judged)
-  kms root key     3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a4…f844ee
+  kms root key     3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a4…f844ee (phala)
 ✓ app-compose        sha256 == compose_hash (authenticated)
   source           https://cloud-api.phala.com/api/v1/apps/08f84bba…/attestations (instance 1 of 2)
   app name         0g-pc-gateway-a-1
@@ -592,8 +592,9 @@ of the KMS node that served the keys as `kms node`). Today both gateways name Ph
 Cloud's `phala` KMS, whose root key is the `ca_pubkey` listed at
 `https://cloud-api.phala.com/api/v1/kms`. The root key stays the same when the KMS is
 upgraded (new nodes are onboarded with the existing root keys); the node measurement
-does not. Nothing compares the root key to an approved list yet, so it is reported, not
-judged. The gateway derives no key from the KMS (it never calls `GetKey`); its TLS key
+does not. `pcverify` prints the KMS's name beside a root key it knows. Nothing compares the
+root key to an approved list yet, so for a gateway it is reported, not judged (for a
+provider, `-expect-kms-root` checks it). The gateway derives no key from the KMS (it never calls `GetKey`); its TLS key
 is generated inside the CVM by certbot. That key is kept on the `cert-data` volume,
 though, on the CVM's encrypted disk, and the disk key comes from the KMS. So whoever
 holds the KMS root keys and a copy of that disk could read it.

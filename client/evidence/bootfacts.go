@@ -14,12 +14,13 @@ package evidence
 // to the verified quote's RTMR3, it is as good as the quote.
 //
 // WHAT IS NOT JUDGED HERE. Nothing compares the key provider to an approved list yet;
-// it is reported so a reviewer can name it. Which KMSes to accept is a registry
-// question for later.
+// it is reported so a reviewer can name it, and a caller that knows which KMS to expect
+// can check it (kmsroot.go). Which KMSes to accept is a registry question for later.
 
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -69,6 +70,7 @@ func BootFactsOf(reply []byte, rtmr3 [RTMRLen]byte) (BootFacts, error) {
 // callers that only report can use it on any log that replayed.
 func bootFactsFrom(log []rtmr3Entry) BootFacts {
 	var f BootFacts
+	seenKeyProvider := false
 	for _, e := range log {
 		switch e.Event {
 		case systemReady:
@@ -78,6 +80,13 @@ func bootFactsFrom(log []rtmr3Entry) BootFacts {
 		case evInstanceID:
 			f.InstanceID = hex.EncodeToString(e.payload)
 		case evKeyProvider:
+			// The guest writes one. With two, one of them is not the guest's, and nothing
+			// here can say which.
+			if seenKeyProvider {
+				f.KeyProvider, f.KeyProviderErr = KeyProvider{}, errors.New("the event log carries it twice before system-ready")
+				continue
+			}
+			seenKeyProvider = true
 			f.KeyProvider, f.KeyProviderErr = parseKeyProvider(e.payload)
 		case evMrKMS:
 			f.KMSNode = hex.EncodeToString(e.payload)

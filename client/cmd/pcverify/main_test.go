@@ -45,6 +45,7 @@ type stubQuote struct {
 	// default, for the same reason as the manifest's. withRuntime builds the read shape.
 	runtime    *evidence.RuntimeState
 	runtimeErr error
+	boot       evidence.BootFacts
 }
 
 func (s stubQuote) FetchAndVerify(context.Context, string) (providerQuote, error) {
@@ -70,7 +71,7 @@ func (s stubQuote) FetchAndVerify(context.Context, string) (providerQuote, error
 	}
 	switch {
 	case s.runtime != nil:
-		pq.Runtime = *s.runtime
+		pq.Runtime, pq.Boot = *s.runtime, s.boot
 	case s.runtimeErr == nil:
 		pq.RuntimeErr = evidence.ErrNoEventLog
 	}
@@ -771,6 +772,153 @@ func TestRun_StrictRejectsNoQuote(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "-no-quote") {
 		t.Errorf("the rejection must name the conflicting flag:\n%s", out.String())
+	}
+}
+
+// Flags that could not do what they say are the caller's mistake (exit 2), found before
+// anything is asked of the chain or the provider.
+func TestRun_PreAckAndKMSRootUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"-pre-ack without the quote", []string{"-provider", prov, "-pre-ack", "-no-quote"}, "drop -no-quote"},
+		{"-expect-kms-root without the quote", []string{"-provider", prov, "-expect-kms-root", "phala", "-no-quote"}, "drop -no-quote"},
+		{"-pre-ack for a gateway", []string{"-gateway", "gw.test", "-pre-ack"}, "are for -provider"},
+		{"-expect-kms-root for a gateway", []string{"-gateway", "gw.test", "-expect-kms-root", "phala"}, "are for -provider"},
+		{"an unknown KMS", []string{"-provider", prov, "-expect-kms-root", "phalla"}, "neither a KMS known here (phala) nor hex"},
+		// `-expect-kms-root "$ROOT"` with ROOT unset must not read as "do not check".
+		{"an empty KMS root", []string{"-provider", prov, "-expect-kms-root", ""}, "no KMS root given"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if code := run(context.Background(), &out, tc.args); code != 2 {
+				t.Errorf("exit = %d, want 2\n%s", code, out.String())
+			}
+			if !strings.Contains(out.String(), tc.says) {
+				t.Errorf("output missing %q:\n%s", tc.says, out.String())
+			}
+		})
+	}
+}
+
+// -pre-ack takes the acknowledgement out of the verdict and nothing else: every other
+// failure still fails, every other gap is still a gap, and a run that passes says it is
+// not a full pass.
+func TestReport_PreAck(t *testing.T) {
+	unacked := chain.ServiceInfo{URL: "https://prov.example/v1", Signer: signer}
+	acked := unacked
+	acked.Acknowledged = true
+	good := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
+		withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
+	wrongSigner, wrongOS, badLog := good, good, good
+	wrongSigner.v.SignerAddr = "0x0000000000000000000000000000000000000002"
+	wrongOS.v.MeasurementTrusted = false
+	badLog.runtime, badLog.runtimeErr = nil, errors.New("the event log does not replay to the quote's RTMR3")
+
+	const waived = "- acknowledged     false (-pre-ack: not counted)"
+	for _, tc := range []struct {
+		name         string
+		info         chain.ServiceInfo
+		quote        stubQuote
+		records      stubRecords
+		off          bool
+		code, strict int
+		says         []string
+	}{
+		{name: "without the flag", info: unacked, quote: good, records: admitted, off: true, code: 1, strict: 1,
+			says: []string{"✗ acknowledged     false", "FAIL"}},
+		{name: "everything else passes", info: unacked, quote: good, records: admitted, code: 0, strict: 0,
+			says: []string{waived, "PASS (PRE-ACK)", "run again without -pre-ack"}},
+		// Nothing was waived, so it is the full claim.
+		{name: "already acknowledged", info: acked, quote: good, records: admitted, code: 0, strict: 0,
+			says: []string{"✓ acknowledged     true", "\nPASS\n"}},
+		// The chain still names the signer of the broker being replaced.
+		{name: "another signer", info: unacked, quote: wrongSigner, records: admitted, code: 1, strict: 1,
+			says: []string{waived, "✗ quote signer == on-chain signer", "FAIL"}},
+		{name: "an OS image not listed", info: unacked, quote: wrongOS, records: admitted, code: 1, strict: 1,
+			says: []string{waived, "matches no audited image", "FAIL"}},
+		{name: "a log that does not replay", info: unacked, quote: badLog, records: admitted, code: 1, strict: 1,
+			says: []string{waived, "✗ event log", "FAIL"}},
+		{name: "a revoked record", info: unacked, quote: good, records: revoked, code: 1, strict: 1,
+			says: []string{waived, "✗ registry", "FAIL"}},
+		{name: "no record", info: unacked, quote: good, records: noRecord, code: 3, strict: 1,
+			says: []string{waived, "not admitted in the test registry"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, strict := range []bool{false, true} {
+				var out bytes.Buffer
+				code := report(context.Background(), &out, stubService{info: tc.info}, tc.quote, prov, contract, "", "",
+					providerOpts{strict: strict, records: tc.records, registry: "test", preAck: !tc.off})
+				want := tc.code
+				if strict {
+					want = tc.strict
+				}
+				if code != want {
+					t.Fatalf("strict=%v: code = %d, want %d\n%s", strict, code, want, out.String())
+				}
+				for _, s := range tc.says {
+					if !strings.Contains(out.String(), s) {
+						t.Fatalf("strict=%v: output missing %q:\n%s", strict, s, out.String())
+					}
+				}
+				if code != 0 && strings.Contains(out.String(), "PRE-ACK)") {
+					t.Fatalf("strict=%v: a run that did not pass says PRE-ACK:\n%s", strict, out.String())
+				}
+				// An incomplete run names the waiver with its other gaps; under -strict the
+				// verdict names what failed it, which the waiver does not.
+				if named := strings.Contains(out.String(), "acknowledgement was not counted"); named != (code == 3) {
+					t.Fatalf("strict=%v: waiver named in the verdict = %v\n%s", strict, named, out.String())
+				}
+			}
+		})
+	}
+}
+
+// -expect-kms-root is a check the caller asked for: any other KMS fails the run, and so
+// does a provider whose log cannot say. Without it nothing about the KMS is judged.
+func TestReport_ExpectKMSRoot(t *testing.T) {
+	acked := chain.ServiceInfo{URL: "https://prov.example/v1", Signer: signer, Acknowledged: true}
+	phala, err := evidence.ParseKMSRoot("phala")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := func(kp evidence.KeyProvider) stubQuote {
+		q := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
+			withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
+		q.boot = evidence.BootFacts{KeyProvider: kp}
+		return q
+	}
+	noLog := quote(evidence.KeyProvider{})
+	noLog.runtime = nil
+
+	for _, tc := range []struct {
+		name  string
+		quote stubQuote
+		want  *evidence.KMSRoot
+		code  int
+		says  string
+	}{
+		{"expected", quote(evidence.KeyProvider{Kind: "kms", ID: phala.Key}), &phala, 0, "✓ kms root         the expected phala"},
+		{"another KMS", quote(evidence.KeyProvider{Kind: "kms", ID: "3059ab"}), &phala, 1, "✗ kms root         not the expected phala"},
+		{"another KMS, nothing expected", quote(evidence.KeyProvider{Kind: "kms", ID: "3059ab"}), nil, 0, "(not judged)"},
+		{"not a KMS", quote(evidence.KeyProvider{Kind: "local"}), &phala, 1, "the key provider is local, not a KMS"},
+		{"not logged", quote(evidence.KeyProvider{}), &phala, 1, "names no key provider"},
+		{"no event log", noLog, &phala, 1, "✗ kms root         not shown to be the expected phala"},
+		{"no event log, nothing expected", noLog, nil, 3, "- event log        not served"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := report(context.Background(), &out, stubService{info: acked}, tc.quote, prov, contract, "", "",
+				providerOpts{records: admitted, registry: "test", kmsRoot: tc.want})
+			if code != tc.code {
+				t.Fatalf("code = %d, want %d\n%s", code, tc.code, out.String())
+			}
+			if !strings.Contains(out.String(), tc.says) {
+				t.Fatalf("output missing %q:\n%s", tc.says, out.String())
+			}
+		})
 	}
 }
 

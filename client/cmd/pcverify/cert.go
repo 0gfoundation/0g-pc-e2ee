@@ -349,7 +349,7 @@ func reportCert(out io.Writer, res evidence.CertResult, online bool) {
 			fmt.Fprintf(out, "  rtmr0 (vm shape, not pinned) %s\n", r.RTMR0)
 		}
 		if r.KeyProvider.Kind != "" {
-			reportKeyProvider(out, evidence.BootFacts{KeyProvider: r.KeyProvider, KMSNode: r.KMSNode})
+			reportKeyProvider(out, evidence.BootFacts{KeyProvider: r.KeyProvider, KMSNode: r.KMSNode}, nil)
 		}
 		fmt.Fprintf(out, "  record           %s\n", r.Outcome)
 	}

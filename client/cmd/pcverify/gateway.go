@@ -492,7 +492,7 @@ func reportCodeIdentity(out io.Writer, code evidence.CodeIdentity, expect expect
 	case code.BootErr != nil:
 		fmt.Fprintf(out, "  key provider     not read: %v\n", code.BootErr)
 	default:
-		reportKeyProvider(out, code.Boot)
+		reportKeyProvider(out, code.Boot, nil)
 	}
 
 	if code.NoSource {

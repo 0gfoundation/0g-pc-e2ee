@@ -427,7 +427,10 @@ walks hops 2–5 for one provider in a single command — DCAP-verify its quote
 against its acknowledged on-chain `teeSignerAddress`. Use it as the pre-enable gate
 before flipping the sidecar/gateway into `-attest` / `-onchain`. The provider's
 endpoint is read from the chain (`Service.url`), so only `-provider` is required.
-`-no-quote` restricts the run to the on-chain hop.
+`-no-quote` restricts the run to the on-chain hop. `-pre-ack` leaves a missing
+acknowledgement out of the verdict, for checking a new broker before acknowledging it, and
+`-expect-kms-root` requires the CVM's keys to come from a given KMS
+([`client/README.md`](../../client/README.md#checking-the-trust-chain-yourself)).
 
 It then reads one thing beyond the hops: the provider's `app-compose`, gated on the
 `compose_hash` its verified quote binds. Hop 3 pins the OS and stops there, so this is

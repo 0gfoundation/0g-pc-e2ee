@@ -81,6 +81,23 @@ func TestBootFactsFrom_StopsAtSystemReady(t *testing.T) {
 	}
 }
 
+// The guest writes one key-provider event. With a second, neither is believed: taking the
+// last (or the first) would let whoever wrote the other one name the KMS.
+func TestBootFactsFrom_TwoKeyProviders(t *testing.T) {
+	kp := func(id string) rtmr3Entry {
+		return rtmr3Entry{Event: evKeyProvider, payload: []byte(`{"name":"kms","id":"` + id + `"}`)}
+	}
+	for _, log := range [][]rtmr3Entry{
+		{kp("ab"), kp("cd"), {Event: systemReady}},
+		{kp("ab"), kp("cd"), kp("ab"), {Event: systemReady}},
+	} {
+		f := bootFactsFrom(log)
+		if f.KeyProvider != (KeyProvider{}) || f.KeyProviderErr == nil || !strings.Contains(f.KeyProviderErr.Error(), "twice") {
+			t.Fatalf("got %+v", f)
+		}
+	}
+}
+
 func TestParseKeyProvider(t *testing.T) {
 	for _, tc := range []struct {
 		payload string
