@@ -131,10 +131,9 @@ const (
 	// billable count, in whatever unit the tool itself defines.
 	fieldOutput = "output"
 	fieldUnits  = "units"
-	// fieldModel names what served the response. On every other profile it is
-	// unbound and proves nothing; on the tool profile it is authenticated — see
-	// ProfileTool.
-	fieldModel = "model"
+	// fieldTool names the tool, on the tool profile's request and response
+	// alike. Both carry it cleartext and inside the AAD — see ProfileTool.
+	fieldTool = "tool"
 	// fieldTrace is the object the router adds to a response on the way back.
 	fieldTrace = "x_0g_trace"
 	// The speech profile's request fields (SPEC §5.3.2). The request reaches this
@@ -248,12 +247,14 @@ const (
 	ProfileDecisions Profile = "decisions"
 	// ProfileTool is a server-side tool run by an enclave (SPEC §7.8): the payload
 	// is "input" and the response seals "output". One profile serves every tool;
-	// which one is named by "model".
+	// which one is named by "tool", on the request and on the response.
 	//
-	// It is decisions' shape with one difference, on the response: "model" must be
-	// present and authenticated. The request's "model" is unbound like everywhere
-	// else, so a router can redirect a sealed input to another tool, and the
-	// response's "model" is the only thing that can tell the caller it happened.
+	// It is decisions' shape plus that field. "tool" is cleartext so the router
+	// can route and bill on it, and bound on both sides: a router cannot hand a
+	// sealed input to another tool (the enclave's Open would fail), nor relabel
+	// the response. The caller still compares the response's "tool" with the one
+	// it asked for (MatchToolResponse), so a misrouted request is caught even if
+	// an enclave answers it.
 	ProfileTool Profile = "tool"
 	// ProfileAsyncImage is /v1/async/images/generations (SPEC §7.5): the image
 	// profile split in time. The request is image's plus a mandatory sealed
@@ -354,6 +355,12 @@ type profileSpec struct {
 	// fails on every frame. Declared here, it is enforced on every seal and open
 	// path for the profile — not only in a wrapper a caller might not use.
 	bound []boundField
+	// requestBound are top-level REQUEST fields that every request of this
+	// profile must carry as a non-empty JSON string, in cleartext and inside the
+	// AAD: never sealed, never unbound. The tool profile's `tool` — the router
+	// routes on it, and with it unbound a router could send a sealed input to a
+	// different tool with Open still succeeding.
+	requestBound []string
 }
 
 // boundField is one entry of profileSpec.bound.
@@ -362,7 +369,7 @@ type boundField struct {
 	// required says every frame must also CARRY the field, as a non-empty JSON
 	// string. Being bound does not imply it: an absent field is neither sealed nor
 	// unbound, so a frame without it passes both of those rules. The tool
-	// profile's `model` needs it. async-image leaves it false because
+	// profile's `tool` needs it. async-image leaves it false because
 	// SealAsyncImageResult / OpenAsyncImageResult check its two fields' values.
 	required bool
 }
@@ -984,8 +991,10 @@ var profiles = map[Profile]profileSpec{
 			kind:     numberWhole,
 			what:     "the billable count of units the tool actually used",
 		}},
-		// Which tool ran: the receiver compares it with the one it asked for.
-		bound:          []boundField{{name: fieldModel, required: true}},
+		// Which tool: the router routes on the request's, and the receiver
+		// compares the response's with the one it asked for.
+		requestBound:   []string{fieldTool},
+		bound:          []boundField{{name: fieldTool, required: true}},
 		unboundAllowed: []string{fieldTrace},
 	},
 }
@@ -1369,6 +1378,9 @@ func ValidateSealedFieldsFor(p Profile, fields []string) error {
 	if err := validatePinnedNotSealed(spec, fields); err != nil {
 		return err
 	}
+	if err := validateRequestBoundNotSealed(p, spec, fields); err != nil {
+		return err
+	}
 	seen := make(map[string]struct{}, len(fields))
 	for _, f := range fields {
 		if f == "" {
@@ -1428,6 +1440,9 @@ func ValidateUnboundFieldsFor(p Profile, unbound, sealed []string) error {
 		return err
 	}
 	if err := validatePinnedNotUnbound(spec, unbound); err != nil {
+		return err
+	}
+	if err := validateRequestBoundNotUnbound(p, spec, unbound); err != nil {
 		return err
 	}
 	return ValidateUnboundFields(unbound, sealed)
@@ -1490,6 +1505,9 @@ func validateSealInputs(profile Profile, spec profileSpec, sealedFields, unbound
 	if err := validatePinnedNotUnbound(spec, unboundFields); err != nil {
 		return err
 	}
+	if err := validateRequestBoundNotUnbound(profile, spec, unboundFields); err != nil {
+		return err
+	}
 	if err := ValidateUnboundFields(unboundFields, sealedFields); err != nil {
 		return err
 	}
@@ -1526,7 +1544,48 @@ func validateSealableRequest(profile Profile, spec profileSpec, sealedFields []s
 	if err := validatePayloadSealedFor(profile, sealedFields, req); err != nil {
 		return err
 	}
+	if err := validateRequestBoundPresent(profile, spec, req); err != nil {
+		return err
+	}
 	return validatePinnedValues(spec, req)
+}
+
+// validateRequestBoundNotSealed rejects a sealed set that swallows one of the
+// profile's request-bound fields (profileSpec.requestBound): the router routes
+// on it, so it must stay readable.
+func validateRequestBoundNotSealed(p Profile, spec profileSpec, sealed []string) error {
+	for _, f := range spec.requestBound {
+		if slices.Contains(sealed, f) {
+			return fmt.Errorf("%s-profile requests must keep %q cleartext: the router routes on it", p, f)
+		}
+	}
+	return nil
+}
+
+// validateRequestBoundNotUnbound rejects an unbound set that frees one of the
+// profile's request-bound fields: outside the AAD, a router could rewrite it in
+// transit and the enclave would open the request as if it had been sent that
+// way.
+func validateRequestBoundNotUnbound(p Profile, spec profileSpec, unbound []string) error {
+	for _, f := range spec.requestBound {
+		if slices.Contains(unbound, f) {
+			return fmt.Errorf("%s-profile requests must keep %q bound: an unbound one could be rewritten in transit with Open still succeeding", p, f)
+		}
+	}
+	return nil
+}
+
+// validateRequestBoundPresent requires every request-bound field as a non-empty
+// cleartext JSON string. Read on the pre-seal request and on the received
+// envelope alike: the field is cleartext in both, so a sealed one is absent from
+// the envelope and refused there.
+func validateRequestBoundPresent(p Profile, spec profileSpec, req Request) error {
+	for _, f := range spec.requestBound {
+		if _, err := cleartextField(p, "request", req, f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // E2EE is the sealing-metadata object added to the request under `_e2ee` (§5).
@@ -1697,7 +1756,8 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 // Then OpenRequest's own fail-closed checks (version, suite, AEAD, decrypted
 // keys == declared sealed_fields, no collision with cleartext).
 func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Request, error) {
-	if _, err := profile.spec(); err != nil {
+	spec, err := profile.spec()
+	if err != nil {
 		return nil, err
 	}
 	e2ee, err := env.E2EE()
@@ -1713,6 +1773,14 @@ func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Reque
 		return nil, err
 	}
 	if err := validatePinnedFor(profile, env); err != nil {
+		return nil, err
+	}
+	// The request-bound fields: present in the cleartext (so not sealed) and not
+	// declared unbound, so the AAD this Open checks covers them.
+	if err := validateRequestBoundPresent(profile, spec, env); err != nil {
+		return nil, err
+	}
+	if err := validateRequestBoundNotUnbound(profile, spec, e2ee.UnboundFields); err != nil {
 		return nil, err
 	}
 	return OpenRequest(priv, env)
