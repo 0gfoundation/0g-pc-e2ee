@@ -251,6 +251,26 @@ identical across providers. They replaced a per-service baseline
 recorded in this repository; the registry records a whole compose per provider instead,
 reviewed once, so nothing here has to be released when a provider is admitted.
 
+**Which KMS holds the keys** is not in the compose, so the registry record says nothing
+about it: the same compose on another KMS has the same hash. The guest logs the KMS's root
+public key in RTMR3, and the run prints it (`kms root key`). `-expect-kms-root` makes it a
+check: a KMS known by name (`phala`, Phala Cloud's KMS of that slug;
+`evidence/kmsroot.go`) or the root public key itself, in hex. Any other KMS fails the run,
+and so does a provider whose log does not say.
+
+**Before acknowledging a new broker.** A new broker registers its signer on chain itself,
+which clears the acknowledgement, and the gateway seals nothing to it until it is
+acknowledged again. That is the moment to check it, and `-pre-ack` is for that run: a
+missing acknowledgement is printed and not counted, and every other check stands.
+
+```sh
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict -pre-ack   # PASS (PRE-ACK), exit 0: acknowledge it
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict            # then, once acknowledged: PASS, exit 0
+```
+
+`-strict` matters in both: without it a compose with no record is only an incomplete run
+(exit 3).
+
 0G's broker builds are **judged by their signed provenance at run time**
 (`provenance`): the build a provider runs now (below), and the build the controller
 exception names. pcverify — and the gateway and the sidecar, for the build a provider runs
