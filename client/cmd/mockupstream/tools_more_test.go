@@ -47,7 +47,7 @@ func TestMoreToolsEndToEnd(t *testing.T) {
 			map[string]any{"url": page, "title": "mock page", "text": "mock", "truncated": true, "usage": map[string]any{"units": 1.0}}, "20000"},
 		{"web-fetch unavailable", endpoint.WebFetch, `{"url":"https://` + toolMarker + `.invalid/"}`,
 			map[string]any{"url": "https://" + toolMarker + ".invalid/", "title": "", "text": "", "truncated": false,
-				"error": "page_unavailable", "usage": map[string]any{"units": 0.0}}, nil},
+				"fetch_error": "page_unavailable", "usage": map[string]any{"units": 0.0}}, nil},
 		{"file-parse", endpoint.FileParse, fileBody(t, toolMarker+".pdf", []byte("one\ftwo\f"+toolMarker)),
 			map[string]any{"text": "one\ftwo\f" + toolMarker, "pages": 3.0, "truncated": false, "usage": map[string]any{"units": 3.0}}, "60000"},
 		{"file-parse no units", endpoint.FileParse, fileBody(t, toolMarker+".pdf", nil),

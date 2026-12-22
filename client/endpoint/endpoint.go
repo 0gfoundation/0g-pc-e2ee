@@ -111,6 +111,12 @@ type Endpoint struct {
 	// X-0G-Encrypted-Transit. Here the router accepts sealed requests only, so
 	// each of those is a refusal or is ignored, never a forward.
 	Tool string
+	// MaxRequestBytes lowers the caller's body cap for this surface below the
+	// proxy's own (openaiproxy.MaxRequestBytes); 0 keeps that one. A tool whose
+	// arguments are a few KiB is held to a small cap here, so an oversized body
+	// is refused before it takes a large-request slot on every hop behind. Not
+	// applied to an async row.
+	MaxRequestBytes int64
 	// DecodeMultipart converts a multipart/form-data body into the JSON-ified
 	// request this surface seals (SPEC §5.3). nil — every surface but speech —
 	// means the surface speaks JSON on the wire the caller sees, and a multipart

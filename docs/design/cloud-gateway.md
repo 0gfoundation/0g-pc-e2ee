@@ -155,11 +155,11 @@ caller   {"sent_query": "…", "redactions": [], "results": […], "usage": {"un
 | tool | arguments | result |
 |---|---|---|
 | `web-search` | `query` | `sent_query`, `redactions`, `results` |
-| `web-fetch` | `url`, optional `max_chars` | `url`, `title`, `text`, `truncated`, `error` |
+| `web-fetch` | `url`, optional `max_chars` | `url`, `title`, `text`, `truncated`, `fetch_error` |
 | `file-parse` | `filename`, `file_data` (base64) | `text`, `pages`, `truncated` |
 
 The gateway does not read any of these: they are the tool server's to check. A page
-`web-fetch` cannot open is a 200 with `error: "page_unavailable"` and zero units, which
+`web-fetch` cannot open is a 200 with `fetch_error: "page_unavailable"` and zero units, which
 passes through like any other result.
 
 Each tool is one row of `endpoint.All` with its own `Path`. They share the service
@@ -197,12 +197,14 @@ type `tool` and the upstream path, so neither identifies a tool; `Endpoint.Tool`
   `web-search` in the list does not enable it. The caller's `X-0G-Encrypted-Transit: off`
   or `preferred` does not permit plaintext here: the request is sealed or fails, and the
   header is not forwarded to the router.
-- **A tool request is at most 10 MiB** (`MaxRequestBytes`, as on every sealed surface),
-  which fits a 7 MB file in base64. A larger one gets 413 and nothing is sent. Sealing
-  adds a third, so the router and the broker have to accept 16 MiB. A 7 MB file took
-  about 0.25 s through the gateway and `mockupstream` on a laptop (12.4 MB sealed). The
-  gateway waits for a tool as long as for any buffered request (`bufferedTimeout`), far
-  above the tools' own limits.
+- **A `file-parse` request is at most 10 MiB** (`MaxRequestBytes`, as on every sealed
+  surface), which fits a 7 MB file in base64. `web-search` and `web-fetch` take at most
+  64 KiB (`Endpoint.MaxRequestBytes`): their tool server accepts 16 and 32 KiB of input,
+  and a larger body would otherwise hold a large-request slot on every hop before that
+  refusal. A body over its cap gets 413 and nothing is sent. Sealing adds a third, so the
+  router and the broker have to accept 16 MiB. A 7 MB file took about 0.25 s through the
+  gateway and `mockupstream` on a laptop (12.4 MB sealed). The gateway waits for a tool as
+  long as for any buffered request (`bufferedTimeout`), far above the tools' own limits.
 - **The router sees the size and the units.** The units say whether a page could be
   opened, and how many pages of a file had their text returned; the sealed size says
   roughly how large the file is.

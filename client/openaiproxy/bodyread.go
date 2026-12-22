@@ -56,7 +56,8 @@ func BoundBodyRead(d time.Duration, h http.Handler) http.Handler {
 	})
 }
 
-// readBodyError answers a failed request-body read: 413 past MaxRequestBytes, 408
+// readBodyError answers a failed request-body read: 413 past the surface's cap
+// (MaxRequestBytes, or a row's lower Endpoint.MaxRequestBytes), 408
 // when BoundBodyRead's deadline passed first, 400 for anything else.
 func readBodyError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
