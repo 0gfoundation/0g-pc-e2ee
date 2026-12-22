@@ -8,10 +8,10 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
-const sampleToolReq = `{"model":"web-search","input":{"query":"patient 4471 test results"}}`
+const sampleToolReq = `{"tool":"web-search","input":{"query":"patient 4471 test results"}}`
 
 const sampleToolResp = `{
-  "model": "web-search",
+  "tool": "web-search",
   "output": {"sent_query":"patient 4471 test results","redactions":[],"results":[]},
   "usage": {"units": 1}
 }`
@@ -74,8 +74,8 @@ func TestToolRequestRoundTrip(t *testing.T) {
 	if strings.Contains(string(raw), "patient 4471") {
 		t.Error("the query leaked into the sealed envelope")
 	}
-	if string(env["model"]) != `"web-search"` {
-		t.Errorf("model = %s, want it cleartext for routing", env["model"])
+	if string(env["tool"]) != `"web-search"` {
+		t.Errorf("tool = %s, want it cleartext for routing", env["tool"])
 	}
 	got, err := wire.OpenRequestFor(wire.ProfileTool, priv, env)
 	if err != nil {
@@ -91,8 +91,8 @@ func TestToolRequestRoundTrip(t *testing.T) {
 func TestToolRequestMustSealInput(t *testing.T) {
 	priv, pub, ephPub := speechKeys(t)
 	for name, body := range map[string]string{
-		"input in cleartext": `{"model":"web-search","input":{"query":"q"},"note":"x","messages":[]}`,
-		"input missing":      `{"model":"web-search","note":"x","messages":[]}`,
+		"input in cleartext": `{"tool":"web-search","input":{"query":"q"},"note":"x","messages":[]}`,
+		"input missing":      `{"tool":"web-search","note":"x","messages":[]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := wire.SealRequestFor(wire.ProfileTool, pub, mustReq(t, body), []string{"note"}, testProvider, ephPub)
@@ -127,8 +127,8 @@ func TestToolResponseRoundTrip(t *testing.T) {
 			if strings.Contains(string(raw), "patient 4471") {
 				t.Error("the output leaked into the sealed frame")
 			}
-			if string(sealed["model"]) != `"web-search"` || string(sealed["usage"]) != usage {
-				t.Errorf("model = %s, usage = %s: both must stay readable", sealed["model"], sealed["usage"])
+			if string(sealed["tool"]) != `"web-search"` || string(sealed["usage"]) != usage {
+				t.Errorf("tool = %s, usage = %s: both must stay readable", sealed["tool"], sealed["usage"])
 			}
 			// The one edit a router may make.
 			sealed["x_0g_trace"] = json.RawMessage(`{"request_id":"r1"}`)
@@ -146,13 +146,13 @@ func TestToolResponseRoundTrip(t *testing.T) {
 // Both ends refuse a frame whose cleartext half does not say which tool ran and
 // how much it used. The receiving half runs against a sealer with the profile
 // checks dropped, so only the receiver's own check can refuse it.
-func TestToolResponseRequiresModelAndUnits(t *testing.T) {
+func TestToolResponseRequiresToolAndUnits(t *testing.T) {
 	ephPriv, ephPub := ephKeys(t)
 	cases := []struct{ name, field, value, mention string }{
-		{"model missing", "model", "", `"model"`},
-		{"model null", "model", `null`, `"model"`},
-		{"model empty", "model", `""`, `"model"`},
-		{"model not a string", "model", `7`, `"model"`},
+		{"tool missing", "tool", "", `"tool"`},
+		{"tool null", "tool", `null`, `"tool"`},
+		{"tool empty", "tool", `""`, `"tool"`},
+		{"tool not a string", "tool", `7`, `"tool"`},
 		{"usage missing", "usage", "", "usage.units"},
 		{"usage null", "usage", `null`, "usage.units"},
 		{"units missing", "usage", `{"input_tokens":3}`, "usage.units"},
@@ -177,15 +177,15 @@ func TestToolResponseRequiresModelAndUnits(t *testing.T) {
 	}
 }
 
-// `model` is required on every frame, so a sealer cannot decline the check by
+// `tool` is required on every frame, so a sealer cannot decline the check by
 // not marking the frame final.
-func TestToolModelIsRequiredOnANonFinalFrame(t *testing.T) {
+func TestToolNameIsRequiredOnANonFinalFrame(t *testing.T) {
 	ephPriv, ephPub := ephKeys(t)
 	rs, err := wire.NewResponseSealerNonConforming(ephPub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	frame, err := rs.SealFrame(toolResp(t, "model", ""), []string{"output"}, false)
+	frame, err := rs.SealFrame(toolResp(t, "tool", ""), []string{"output"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestToolModelIsRequiredOnANonFinalFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = ro.OpenFrame(frame)
-	wantRefusal(t, "receiver", err, `"model"`)
+	wantRefusal(t, "receiver", err, `"tool"`)
 }
 
 // Both ends refuse a response that does not seal `output`, whether the field is
@@ -221,13 +221,13 @@ func TestToolResponseMustSealOutput(t *testing.T) {
 	}
 }
 
-func TestToolResponseRefusesSealedModelOrUsage(t *testing.T) {
+func TestToolResponseRefusesSealedToolOrUsage(t *testing.T) {
 	ephPriv, ephPub := ephKeys(t)
 	honest, err := wire.SealResponseFor(wire.ProfileTool, ephPub, mustResp(t, sampleToolResp), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"model", "usage"} {
+	for _, f := range []string{"tool", "usage"} {
 		t.Run(f, func(t *testing.T) {
 			_, err := wire.SealResponseFor(wire.ProfileTool, ephPub, mustResp(t, sampleToolResp), []string{"output", f})
 			wantRefusal(t, "sealer", err, f)
@@ -240,16 +240,15 @@ func TestToolResponseRefusesSealedModelOrUsage(t *testing.T) {
 	}
 }
 
-// Only `x_0g_trace` may be unbound. `model` is the case that matters: every
-// other profile frees it, so an enclave reusing its usual set would leave the
-// tool's name rewritable with Open and the §8 check both still passing.
+// Only `x_0g_trace` may be unbound. `tool` is the case that matters: freed, the
+// tool's name would be rewritable with Open and the §8 check both still passing.
 func TestToolResponseUnboundFieldsAreLimitedToTheTrace(t *testing.T) {
 	ephPriv, ephPub := ephKeys(t)
 	honest, err := wire.SealResponseFor(wire.ProfileTool, ephPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"model", "usage", "error"} {
+	for _, f := range []string{"tool", "usage", "error"} {
 		t.Run(f, func(t *testing.T) {
 			_, err := wire.SealResponseFor(wire.ProfileTool, ephPub, mustResp(t, sampleToolResp), nil, f, "x_0g_trace")
 			wantRefusal(t, "sealer", err, `"`+f+`"`)
@@ -260,10 +259,104 @@ func TestToolResponseUnboundFieldsAreLimitedToTheTrace(t *testing.T) {
 		})
 	}
 	// And a genuinely sealed one, which opens under a profile that allows it.
-	frame, err := wire.SealResponseNonConforming(ephPub, mustResp(t, sampleToolResp), []string{"output"}, "model", "x_0g_trace")
+	frame, err := wire.SealResponseNonConforming(ephPub, mustResp(t, sampleToolResp), []string{"output"}, "tool", "x_0g_trace")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = wire.OpenResponseFor(wire.ProfileTool, ephPriv, frame)
-	wantRefusal(t, "receiver", err, `"model"`)
+	wantRefusal(t, "receiver", err, `"tool"`)
+}
+
+// The request's `tool` is cleartext, bound and present: both ends refuse a
+// request without it, one that seals it, and one that declares it unbound.
+func TestToolRequestToolIsBound(t *testing.T) {
+	priv, pub, ephPub := speechKeys(t)
+	cases := []struct {
+		name    string
+		body    string
+		sealed  []string
+		unbound []string
+	}{
+		{"missing", `{"input":{"query":"q"}}`, []string{"input"}, nil},
+		{"empty", `{"tool":"","input":{"query":"q"}}`, []string{"input"}, nil},
+		{"not a string", `{"tool":7,"input":{"query":"q"}}`, []string{"input"}, nil},
+		{"sealed", sampleToolReq, []string{"input", "tool"}, nil},
+		{"unbound", sampleToolReq, []string{"input"}, []string{"tool"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := wire.SealRequestFor(wire.ProfileTool, pub, mustReq(t, tc.body), tc.sealed, testProvider, ephPub, tc.unbound...)
+			wantRefusal(t, "sealer", err, `"tool"`)
+
+			// The enclave's half, from a client that checks nothing.
+			env, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],`+tc.body[1:]), append([]string{"messages"}, tc.sealed...), testProvider, ephPub, tc.unbound...)
+			if err != nil {
+				t.Fatalf("premise: %v", err)
+			}
+			_, err = wire.OpenRequestFor(wire.ProfileTool, priv, env)
+			wantRefusal(t, "enclave", err, `"tool"`)
+		})
+	}
+}
+
+func TestMatchToolResponse(t *testing.T) {
+	_, pub, ephPub := speechKeys(t)
+	_, respPub := ephKeys(t)
+	req := mustReq(t, sampleToolReq)
+	env, err := wire.SealRequestFor(wire.ProfileTool, pub, req, nil, testProvider, ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sealed or opened, on either side.
+	for _, r := range []wire.Request{req, env} {
+		for _, f := range []wire.Response{mustResp(t, sampleToolResp), frame} {
+			if err := wire.MatchToolResponse(r, f); err != nil {
+				t.Errorf("match: %v", err)
+			}
+		}
+	}
+	if name, err := wire.ToolName(env); err != nil || name != "web-search" {
+		t.Errorf("ToolName = %q, %v", name, err)
+	}
+
+	other := toolResp(t, "tool", `"web-fetch"`)
+	wantRefusal(t, "match", wire.MatchToolResponse(req, other), `"web-fetch"`)
+	wantRefusal(t, "match", wire.MatchToolResponse(req, toolResp(t, "tool", "")), `"tool"`)
+	wantRefusal(t, "match", wire.MatchToolResponse(mustReq(t, `{"input":{}}`), mustResp(t, sampleToolResp)), `"tool"`)
+	wantRefusal(t, "match", wire.MatchToolResponse(req, editE2EE(t, frame, "unbound_fields", `["tool","x_0g_trace"]`)), `"tool"`)
+}
+
+// The up-front validators refuse the same two sets for the tool profile, so a
+// caller checking its configuration at startup learns it before any request.
+func TestToolFieldSetValidators(t *testing.T) {
+	wantRefusal(t, "sealed-set validator", wire.ValidateSealedFieldsFor(wire.ProfileTool, []string{"input", "tool"}), `"tool"`)
+	wantRefusal(t, "unbound-set validator", wire.ValidateUnboundFieldsFor(wire.ProfileTool, []string{"tool"}, []string{"input"}), `"tool"`)
+	// The default unbound set every client uses names `model`, which a tool
+	// request does not carry: still valid.
+	if err := wire.ValidateUnboundFieldsFor(wire.ProfileTool, wire.DefaultUnboundFields(), wire.DefaultSealedFieldsFor(wire.ProfileTool)); err != nil {
+		t.Errorf("default unbound set refused: %v", err)
+	}
+}
+
+// `tool` means nothing to any other profile: it may be sealed, unbound or
+// absent there, exactly as before the tool profile named it.
+func TestToolFieldRulesStayOnTheToolProfile(t *testing.T) {
+	for _, p := range wire.Profiles() {
+		if p == wire.ProfileTool {
+			continue
+		}
+		t.Run(string(p), func(t *testing.T) {
+			sealed := append(wire.DefaultSealedFieldsFor(p), "tool")
+			if err := wire.ValidateSealedFieldsFor(p, sealed); err != nil {
+				t.Errorf("sealing `tool`: %v", err)
+			}
+			if err := wire.ValidateUnboundFieldsFor(p, []string{"model", "tool"}, wire.DefaultSealedFieldsFor(p)); err != nil {
+				t.Errorf("unbinding `tool`: %v", err)
+			}
+		})
+	}
 }

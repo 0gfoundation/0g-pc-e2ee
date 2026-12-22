@@ -262,16 +262,23 @@ func decodeBind(raw json.RawMessage) ([]byte, error) {
 
 // cleartextString reads a required top-level JSON-string field of a frame.
 func cleartextString(p Profile, frame Response, field string) (string, error) {
-	raw, ok := frame[field]
+	return cleartextField(p, "result frame", frame, field)
+}
+
+// cleartextField reads a required top-level JSON-string field of a request or a
+// frame, by its exact key (the one the AAD covers). what names the message in
+// the error.
+func cleartextField(p Profile, what string, msg map[string]json.RawMessage, field string) (string, error) {
+	raw, ok := msg[field]
 	if !ok {
-		return "", fmt.Errorf("%s result frame carries no cleartext %q", p, field)
+		return "", fmt.Errorf("%s %s carries no cleartext %q", p, what, field)
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return "", fmt.Errorf("%s result frame %q must be a JSON string: %w", p, field, err)
+		return "", fmt.Errorf("%s %s %q must be a JSON string: %w", p, what, field, err)
 	}
 	if s == "" {
-		return "", fmt.Errorf("%s result frame %q is empty", p, field)
+		return "", fmt.Errorf("%s %s %q is empty", p, what, field)
 	}
 	return s, nil
 }
