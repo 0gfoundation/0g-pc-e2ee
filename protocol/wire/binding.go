@@ -18,6 +18,10 @@ import (
 // The parameter is the generic envelope type shared by Request and Response
 // (both are `map[string]json.RawMessage`), so one helper covers both halves of
 // the binding. It fails closed on a malformed or ciphertext-less envelope.
+//
+// It applies no profile's rules, including the tool profile's cleartext size
+// bound, whose purpose is to keep the AAD's canonical form cheap: on the tool
+// profile, call it only on a message that has passed a bounded check (SPEC §7.8).
 func FrameBinding(env map[string]json.RawMessage) (aad, ct []byte, err error) {
 	aad, err = aadFromEnvelope(env)
 	if err != nil {

@@ -308,8 +308,9 @@ var mustStayCleartextInResponse = []string{"usage", "model"}
 // the router can substitute the served model back to the alias the client asked
 // for, and the resulting un-authenticated `model` is a known, documented
 // trade-off (see DefaultUnboundFields' TODO(model-binding)). `usage` has no such
-// justification — nothing downstream needs to rewrite it. The tool profile is the
-// exception on `model`: it binds it through profileSpec.bound (SPEC §7.8).
+// justification — nothing downstream needs to rewrite it. The tool profile has no
+// `model`; it names the tool in `tool` and binds that through profileSpec.bound
+// (SPEC §7.8).
 var mustStayBoundInResponse = []string{"usage"}
 
 // validateResponseUnboundFields rejects an unbound set that would strip the
@@ -553,6 +554,11 @@ func validateResponseSealedFieldsForFrame(p Profile, frame Response, fields []st
 	spec, err := p.spec()
 	if err != nil {
 		return err
+	}
+	if spec.exactNames {
+		if err := validateResponseNamesExact(p, spec, "response frame", frame); err != nil {
+			return err
+		}
 	}
 	// The profile's protected fields, first and for every profile: they are a
 	// property of the field, not of the shape or of whether the profile is
@@ -1045,6 +1051,13 @@ func (rs *ResponseSealer) SealFrame(frame Response, sealedFields []string, final
 	if err := setResponseE2EE(out, e2ee); err != nil {
 		return nil, err
 	}
+	// Before the AAD and before Seal advances the sequence, so a refused frame
+	// leaves the sealer usable. The bound counts nothing of the ciphertext.
+	if spec, err := rs.profile.spec(); err == nil && spec.exactNames {
+		if err := validateToolCleartextSize(rs.profile, "response frame", out, fieldTrace); err != nil {
+			return nil, err
+		}
+	}
 
 	aad, err := aadFromEnvelope(out)
 	if err != nil {
@@ -1133,6 +1146,16 @@ func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFr
 // decrypted). Frames MUST be opened in seal order — the underlying AEAD sequence
 // increments per frame, so an out-of-order or missing frame fails.
 func (ro *ResponseOpener) OpenFrame(frame Response) (Response, error) {
+	if spec, err := ro.profile.spec(); err != nil {
+		return nil, err
+	} else if spec.exactNames {
+		if err := validateToolCleartextSize(ro.profile, "response frame", frame, fieldTrace); err != nil {
+			return nil, err
+		}
+		if err := validateE2EEKeysExact(frame); err != nil {
+			return nil, err
+		}
+	}
 	e2ee, err := frame.E2EE()
 	if err != nil {
 		return nil, err
@@ -1201,6 +1224,14 @@ func (ro *ResponseOpener) OpenFrame(frame Response) (Response, error) {
 			return nil, fmt.Errorf("sealed field %q collides with a cleartext field", k)
 		}
 		out[k] = v
+	}
+	// Again on the opened frame: a sealed field is visible only now.
+	if spec, err := ro.profile.spec(); err != nil {
+		return nil, err
+	} else if spec.exactNames {
+		if err := validateResponseNamesExact(ro.profile, spec, "opened response", out); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
