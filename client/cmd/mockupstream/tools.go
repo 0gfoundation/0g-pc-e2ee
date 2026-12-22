@@ -138,7 +138,7 @@ func toolAnswer(tool string, input json.RawMessage) (output map[string]any, unit
 		}
 		u, err := url.Parse(in.URL)
 		if err != nil || u.Host == "" || strings.HasSuffix(u.Hostname(), ".invalid") {
-			return map[string]any{"url": in.URL, "title": "", "text": "", "truncated": false, "error": "page_unavailable"}, 0, nil
+			return map[string]any{"url": in.URL, "title": "", "text": "", "truncated": false, "fetch_error": "page_unavailable"}, 0, nil
 		}
 		text := []rune("mock page at " + in.URL)
 		cut := in.MaxChars > 0 && len(text) > in.MaxChars

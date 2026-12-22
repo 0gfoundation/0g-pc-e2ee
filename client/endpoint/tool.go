@@ -35,15 +35,21 @@ func ToolPath(p string) (tool string, in bool) {
 // The server-side tools, each POST ToolsPath/<name>. Their arguments and results
 // are the tool server's to define; nothing here depends on them.
 var (
-	WebSearch = toolEndpoint("web-search")
-	WebFetch  = toolEndpoint("web-fetch")
-	FileParse = toolEndpoint("file-parse")
+	WebSearch = toolEndpoint("web-search", smallToolBytes)
+	WebFetch  = toolEndpoint("web-fetch", smallToolBytes)
+	FileParse = toolEndpoint("file-parse", 0) // up to the proxy's cap: a 7 MB file in base64
 )
+
+// smallToolBytes caps the body of a tool whose arguments are text: the tool
+// server takes at most 16 KiB (web-search) and 32 KiB (web-fetch) of input, so
+// a larger body can only be refused there, after it has held a large-request
+// slot on every hop. The rest is room for whitespace and `provider`.
+const smallToolBytes = 64 << 10
 
 // toolEndpoint is the row of one server-side tool (SPEC §7.8). Tools share a
 // service type, a profile and an upstream path; the tool is named by the sealed
 // request's `model`, so neither ServiceType nor UpstreamPath identifies a row.
-func toolEndpoint(name string) Endpoint {
+func toolEndpoint(name string, maxRequestBytes int64) Endpoint {
 	return Endpoint{
 		ServiceType:  "tool",
 		Profile:      wire.ProfileTool,
@@ -53,6 +59,8 @@ func toolEndpoint(name string) Endpoint {
 		Tool:         name,
 		PreSeal:      toolPreSeal(name),
 		PostOpen:     toolPostOpen(name),
+
+		MaxRequestBytes: maxRequestBytes,
 	}
 }
 

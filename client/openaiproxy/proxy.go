@@ -363,8 +363,12 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		registerAsync(mux, ep, c, o)
 		return
 	}
+	limit := int64(MaxRequestBytes)
+	if ep.MaxRequestBytes > 0 && ep.MaxRequestBytes < limit {
+		limit = ep.MaxRequestBytes
+	}
 	mux.HandleFunc("POST "+ep.Path, func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
 			readBodyError(w, err)
 			return
