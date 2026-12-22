@@ -499,7 +499,8 @@ So before it creates anything, `deploy-side.sh` replays the hostname's
 certificates in Certificate Transparency through that bucket, and **warns,
 without refusing**, when this deploy would take the last one or none is left,
 with the time the next comes back. The deploy workflow raises that warning as an
-annotation on the run. The certificates come from the CT history
+annotation on the run. A dry run reports it too, even one refused because the
+side still has its previous CVM. The certificates come from the CT history
 [0g-pc-records](https://github.com/0gfoundation/0g-pc-records) keeps (every one
 since 2026-12-16, expired ones too), plus Cert Spotter for the minutes since its
 last update. Cert Spotter alone would not do: it lists unexpired certificates

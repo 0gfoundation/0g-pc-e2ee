@@ -842,6 +842,12 @@ check "…having read 0g-pc-records' CT history for DOMAIN" \
 check "…and asked Cert Spotter about DOMAIN alone" \
   grep -qF "?domain=${DOMAIN}&include_subdomains=false&match_wildcards=false" "$S/ct.urls"
 
+# Before a release the side still has its previous CVM: a dry run without --replace
+# is refused for it, and still reports the budget first.
+fresh; echo "[${OLDA_CVM}, ${OLDB_CVM}]" >"$S/cvms.json"; run b --compose "$COMPOSE" --dry-run
+expect_err "budget: a dry run refused for the side's previous CVM" "side b still has a CVM"
+check "…still says what is left" err_has "about 5 of 5 certificates left (0 issued"
+
 # The replay starts empty at the oldest certificate: one six weeks back fills it.
 fresh; ct_certs 100 1000 100 50 10 >"$WORK/certs.json"; in_ct "$WORK/certs.json"
 run b --compose "$COMPOSE" --dry-run

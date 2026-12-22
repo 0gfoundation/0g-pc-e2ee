@@ -798,6 +798,9 @@ old_app="$(norm_app_id "${old_addr%%:*}")"
 info "side ${SIDE} (${NAME}) on node ${NODE}${EXPECTED:+, expected in ${EXPECTED}}; traffic -> ${live:-none}, issuance -> ${acme:-none}"
 [ "$live" = "?" ] && die "the traffic switch points at an unrecognized target (${live_tgt}); resolve it with switch.sh status first"
 [ "$live" = "$SIDE" ] && die "side ${SIDE} is live: deploy the other side, or switch away first"
+# Before the side's own checks, so a dry run reports it even when one of them
+# refuses: a side that still has its previous CVM is the usual case before a release.
+le_budget
 
 existing="$(cvms_matching "$NAME" "$old_app")"
 REPLACE_APP=""
@@ -814,7 +817,6 @@ if [ "$acme" != "$SIDE" ]; then
   [ "$DRY_RUN" = 1 ] || die "the issuance switch points at ${acme:-nothing}, not side ${SIDE}: run switch.sh acme ${SIDE} first, or the new side's certificate request fails (and spends the hourly failed-validation budget the live side shares)"
   warn "the issuance switch points at ${acme:-nothing}; a real run requires switch.sh acme ${SIDE} first"
 fi
-le_budget
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
