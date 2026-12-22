@@ -12,8 +12,8 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 )
 
-// With an empty -seal-models the gateway is the plain router: every sealed surface's
-// POST is FORWARDED, not sealed and not refused.
+// With an empty -seal-models the gateway is the plain router: every sealed inference
+// surface's POST is FORWARDED, not sealed and not refused.
 //
 // This is what makes the DNS cutover a deploy rather than a release. Pointing
 // router-api.0g.ai at a gateway that seals unconditionally would, in one DNS
@@ -27,7 +27,7 @@ func TestSealModelsOffForwardsThePromptInstead(t *testing.T) {
 	gw := catalogGateway(t, router, entryPolicy{sealModels: sealModels{off: true}})
 
 	const body = `{"model":"m","messages":[{"role":"user","content":"hello"}]}`
-	for _, ep := range endpoint.All {
+	for _, ep := range inferenceRows() {
 		t.Run(ep.Path, func(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPost, gw.URL+ep.Path, strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
@@ -51,9 +51,9 @@ func TestSealModelsOffForwardsThePromptInstead(t *testing.T) {
 	}
 
 	paths, _, bodies := rr.snapshot()
-	if len(bodies) != len(endpoint.All) {
+	if len(bodies) != len(inferenceRows()) {
 		t.Fatalf("router saw %d requests, want %d (one per sealed surface): with sealing off "+
-			"these must reach the router, not be sealed or refused", len(bodies), len(endpoint.All))
+			"these must reach the router, not be sealed or refused", len(bodies), len(inferenceRows()))
 	}
 	for i, b := range bodies {
 		if b != body {

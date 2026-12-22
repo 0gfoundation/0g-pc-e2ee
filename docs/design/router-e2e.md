@@ -268,6 +268,7 @@ separate design.
 | `off` | anything | forwards the request to the router in the clear at once, without a preview (`forwardOff`). The router still merges that header with the account's and key's rules and refuses the plaintext request (`403 encrypted_transit_mismatch`) if either requires encryption |
 | `preferred` | not `required` | seals; if no candidate could be prepared for sealing (no key, a quote that could not be fetched) and nothing was sent, forwards in the clear marked `X-0G-Encrypted-Transit-Reason: no_encrypted_provider` (`core.ErrNoEncryptedProvider`). Never after a sealed request was sent (a provider may be serving it; the "0g/auto" retry, above, is separate), after the walk budget ran out, after this gateway's own verification refused a candidate, or for a caller that went away. The router decides whether anything can be sealed, so this gives no confidentiality from the router (above) |
 | absent, `required`, or unreadable | not `required` | seals, as before: a model with nothing to seal to is an error |
+| any, on a tool (`/v1/tools/…`) | anything | seals or fails: tools have no cleartext path, so `off` and `preferred` permit nothing (cloud-gateway.md §5.5) |
 | any | `required` | seals; the router lists only providers that can be sealed to (none → its `503 no_provider_for_encrypted_transit` is relayed) |
 
 An async image submit asking for `response_format: "url"` cannot be sealed and always

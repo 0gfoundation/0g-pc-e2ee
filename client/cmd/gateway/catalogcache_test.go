@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 )
 
@@ -318,7 +317,7 @@ func TestSealedNamespacePassthroughIsNeverCached(t *testing.T) {
 	gw := catalogGateway(t, router, entryPolicy{})
 
 	var sent []string
-	for _, ep := range endpoint.All {
+	for _, ep := range inferenceRows() {
 		for _, body := range []string{`{"prompt":"first"}`, `{"prompt":"second"}`} {
 			req, _ := http.NewRequest(http.MethodPost, gw.URL+ep.Path+"/count_tokens", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")

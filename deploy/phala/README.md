@@ -320,6 +320,14 @@ All of these are over the 24 GiB limit, with the retry off too, so what
 holds is that real bodies are small: at 100 KB, 409 retried requests take ~0.6 GiB.
 Turning the retry on therefore changes neither `GOMEMLIMIT` nor the cap.
 
+**`POST /v1/tools/file-parse` does bring large bodies**: a 7 MB file is a 9.3 MB request,
+measured at 6.5-10x (65-100 MiB each at the 10 MiB cap while in flight,
+`client/cmd/gateway/inflight_peak_test.go`). About 245 of them use up a 24 GiB
+`GOMEMLIMIT`, and about 10 a 1 GiB one, with nothing left for other traffic. The derived
+caps are 409 and 32. `ZG_GATEWAY_MAX_INFLIGHT` lowers them, but it is one cap for every
+sealed surface: set for files, it also turns chat away with 503s. Choose it, or a larger
+CVM, before serving this tool to real load.
+
 **Body sizes.** A sealed request's body is capped at **10 MiB**
 (`MaxRequestBytes`). A cleartext one — a model outside `ZG_GATEWAY_SEAL_MODELS`,
 e.g. a chat turn carrying a video to a model without E2EE — at **20 MiB**: the

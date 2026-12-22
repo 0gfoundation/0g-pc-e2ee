@@ -538,6 +538,25 @@ var (
 	})
 )
 
+// toolRefusals: one per tool response the gateway refused after the router
+// answered 200, which the router may have charged for. wrong_tool is the one to
+// alert on: the enclave ran another tool than the caller asked for, which only a
+// router redirecting the sealed input explains.
+var toolRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: namespace, Subsystem: subsystem, Name: "tool_response_refusals_total",
+	Help: "Tool responses refused after a 200, by reason (wrong_tool|invalid_output|unusable).",
+}, []string{"reason"})
+
+// Reasons for ToolResponseRefusal, a fixed set.
+const (
+	ToolRefusalWrongTool     = "wrong_tool"     // the response's model is another tool
+	ToolRefusalInvalidOutput = "invalid_output" // the output cannot be returned as it is
+	ToolRefusalUnusable      = "unusable"       // cut off, does not open, or does not verify
+)
+
+// ToolResponseRefusal counts one tool response refused after a 200.
+func ToolResponseRefusal(reason string) { toolRefusals.WithLabelValues(reason).Inc() }
+
 func init() {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -554,6 +573,7 @@ func init() {
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
 		warmerReadyProviders, warmerLastSuccess,
 		collateralCache, collateralFetch, collateralFetchDuration,
+		toolRefusals,
 	)
 }
 
@@ -600,6 +620,13 @@ func RouteLabel(path string) string {
 	// and, for a sealed job, carries the key that opens it.
 	if len(path) >= len("/v1/async/jobs/") && strings.EqualFold(path[:len("/v1/async/jobs/")], "/v1/async/jobs/") {
 		return "/v1/async/jobs/"
+	}
+	// The tools namespace, whatever the spelling: a tool by its own path, and
+	// everything the gateway refuses there as one label, since it is caller-chosen.
+	if tool, in := endpoint.ToolPath(path); tool != "" {
+		return tool
+	} else if in {
+		return endpoint.ToolsPath + "/"
 	}
 	return "other"
 }

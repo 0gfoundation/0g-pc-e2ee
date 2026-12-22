@@ -138,6 +138,91 @@ streams **plaintext** back to the browser over the in-enclave TLS. In the
 0-client-code model the gateway does **not** re-seal to the browser (there is no
 browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path only.
 
+### 5.5 Server-side tools
+
+`POST /v1/tools/web-search`, `/v1/tools/web-fetch` and `/v1/tools/file-parse` each run
+a tool in a provider enclave. The caller speaks plain JSON and names no model; the
+gateway converts both ways around the sealed hop (`client/endpoint/tool.go`), which uses
+the `tool` profile (SPEC §7.8):
+
+```
+caller   {"query": "…"}
+router   {"model": "web-search", "input": <sealed>}          POST /v1/tools/run
+router   {"model": "web-search", "output": <sealed>, "usage": {"units": 1}, "x_0g_trace": {…}}
+caller   {"sent_query": "…", "redactions": [], "results": […], "usage": {"units": 1}, "x_0g_trace": {…}}
+```
+
+| tool | arguments | result |
+|---|---|---|
+| `web-search` | `query` | `sent_query`, `redactions`, `results` |
+| `web-fetch` | `url`, optional `max_chars` | `url`, `title`, `text`, `truncated`, `fetch_error` |
+| `file-parse` | `filename`, `file_data` (base64) | `text`, `pages`, `truncated` |
+
+The gateway does not read any of these: they are the tool server's to check. A page
+`web-fetch` cannot open is a 200 with `fetch_error: "page_unavailable"` and zero units, which
+passes through like any other result.
+
+Each tool is one row of `endpoint.All` with its own `Path`. They share the service
+type `tool` and the upstream path, so neither identifies a tool; `Endpoint.Tool` does.
+
+- **Every argument is sealed**, including one the tool does not know. Only `provider`
+  (the router's routing preferences) stays outside `input`. A body with its own `model`
+  or `input` is refused with `400 invalid_tool_input`.
+- **The gateway checks which tool answered.** The request's `model` is not
+  authenticated, so a router can redirect the sealed input to another tool. The
+  response's `model` is authenticated when the response is verified
+  (`-verify-responses`, on in the deployed compose) or bound (SPEC §7.6), and one that is not the requested tool is refused
+  with `502 invalid_sealed_response`. This detects a redirect; it does not undo it. A
+  200 that is cut off, does not open, or whose signature does not verify or cannot be
+  fetched gets the same code, with the router's `X-Request-ID` and `ZG-Res-Key`. A
+  candidate the preview names under another tool is skipped before anything is sent;
+  when every candidate is, the answer is `503 no_tool_provider`.
+- **A tool call that got a 200 is not retried.** The router charges before it answers,
+  so running the tool again on the next candidate could charge twice. A failure after
+  the 200 goes to the caller, who may have been charged for it. A 429 falls back as on
+  every surface: nothing ran. A 5xx falls back only when the router wrote it, with a
+  `code` in its error object: the router charges for none of those, while a 5xx from
+  something in between may follow a charge. The router's `500 billing_error` does not
+  fall back either: the tool ran and could not be billed. Each of these failures
+  carries `X-Should-Retry: false`, which stops an OpenAI-style SDK retrying it.
+- **Tools need response verification.** Without `-verify-responses` nothing authenticates
+  the response, its `model` included, so the surface answers `501 tools_not_enabled`
+  and the gateway logs a warning at startup. The deployed compose files turn it on.
+  Verification needs `-attest`, which `mockupstream` cannot satisfy, so a gateway in
+  front of it (the load-test rig) only ever answers a tool with that 501; the served path
+  is covered by the in-process tests in `cmd/mockupstream/tools_test.go`.
+- **A tool request is never sent in the clear.** The surface is served only when
+  `-seal-models` is `*` or contains `tool:*`; on any other setting, empty included, it
+  answers `501 tools_not_enabled`. One `tool:*` enables all of them; naming
+  `web-search` in the list does not enable it. The caller's `X-0G-Encrypted-Transit: off`
+  or `preferred` does not permit plaintext here: the request is sealed or fails, and the
+  header is not forwarded to the router.
+- **A `file-parse` request is at most 10 MiB** (`MaxRequestBytes`, as on every sealed
+  surface), which fits a 7 MB file in base64. `web-search` and `web-fetch` take at most
+  64 KiB (`Endpoint.MaxRequestBytes`): their tool server accepts 16 and 32 KiB of input,
+  and a larger body would otherwise hold a large-request slot on every hop before that
+  refusal. A body over its cap gets 413 and nothing is sent. Sealing adds a third, so the
+  router and the broker have to accept 16 MiB. A 7 MB file took about 0.25 s through the
+  gateway and `mockupstream` on a laptop (12.4 MB sealed). The gateway waits for a tool as
+  long as for any buffered request (`bufferedTimeout`), far above the tools' own limits.
+- **The router sees the size and the units.** The units say whether a page could be
+  opened, and how many pages of a file had their text returned; the sealed size says
+  roughly how large the file is.
+- **The gateway owns `/v1/tools`.** A path there that is no tool's gets
+  `404 unknown_tool` from the gateway, in every spelling and on every method, instead of
+  falling through to the router proxy with the tool's input in it. A tool's own path
+  answers `405` to anything but `POST`.
+
+In `zg_gateway_http_requests_total` a tool has its path as its `route` label, and the
+refused rest of the namespace is `/v1/tools/`. `zg_gateway_seal_decisions_total` counts
+tool requests under `tool:*` when that entry is configured.
+With `-warm` the warmer also lists the `tool` service type, on every gateway: until the
+router serves it, each sweep logs that one service type could not be listed, which
+`/readyz` ignores while another type lists.
+`zg_gateway_tool_response_refusals_total` counts tool responses refused after a 200, which
+the router may have charged for, by `reason`: `wrong_tool` (alert on it: only a router
+redirecting the sealed input explains it), `invalid_output` and `unusable`.
+
 ## 6. Validation plane — details
 
 The validation step answers one question: **"is the endpoint I (or an auditor)

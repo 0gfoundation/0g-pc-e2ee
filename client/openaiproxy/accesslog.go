@@ -320,6 +320,13 @@ func noteModel(ctx context.Context, raw json.RawMessage) {
 	}
 }
 
+// noteModelName is noteModel for a surface whose model is fixed by its row.
+func noteModelName(ctx context.Context, name string) {
+	if l := logFrom(ctx); l != nil {
+		l.model = name
+	}
+}
+
 // noteMeta attaches the sealed call's response meta, read at log time.
 func noteMeta(ctx context.Context, meta *core.ResponseMeta) {
 	if l := logFrom(ctx); l != nil {
@@ -346,6 +353,9 @@ func noteSealedOutcome(ctx context.Context, meta *core.ResponseMeta, okStatus in
 	var e *core.Error
 	if errors.As(err, &e) && e.Header != nil {
 		l.upstreamStatus = e.Status
+		if e.Unusable {
+			l.upstreamStatus = http.StatusOK // a 200 it could not use, which may have been charged
+		}
 		l.routerRequestID = e.Header.Get(routerRequestIDHeader)
 		return
 	}

@@ -42,7 +42,9 @@
 //	peak live heap, no memory limit    speech 10.0-12.8x   chat 6.5-7.7x
 //	footprint vs K under a 4 GiB limit 109-126 MiB/request = 10.9-12.6x
 //
-// Both are RANGES ACROSS RUNS, not one run's readings, because GC scheduling
+// file-parse, added later and measured on arm64 macOS: 6.5-10.1x (K=8 and K=32).
+//
+// The figures above are RANGES ACROSS RUNS, not one run's readings, because GC scheduling
 // moves them by a MiB or two per request. Quoting a single run to two decimal
 // places would be a precision this harness does not have; what it has is two
 // methods that agree on the same order of magnitude.
@@ -90,6 +92,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -98,6 +101,8 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
+	"github.com/0gfoundation/0g-pc-e2ee/client/route"
+	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 )
 
@@ -202,11 +207,15 @@ func measurePeak(t *testing.T, name string, ep endpoint.Endpoint, buildBody func
 		t.Fatalf("enc key: %v", err)
 	}
 	mux := http.NewServeMux()
+	opts := []core.Option{core.WithEndpoint(ep)}
+	if ep.Tool != "" { // served only by a client that verifies
+		opts = append(opts, core.WithResponseVerification(route.NewSignatureFetcher(nil), sig.Recover))
+	}
 	openaiproxy.Register(mux, ep, core.New(core.Provider{
 		URL:        upstream.URL,
 		EncPubKey:  encPub,
 		SignerAddr: "0x000000000000000000000000000000000000dEaD",
-	}, core.WithEndpoint(ep)))
+	}, opts...))
 	gw := httptest.NewServer(mux)
 	defer gw.Close()
 
@@ -354,6 +363,19 @@ func chatBody(n int) ([]byte, string) {
 	})
 }
 
+// fileParseBody builds a file-parse request of about n TOTAL bytes.
+func fileParseBody(n int) ([]byte, string) {
+	return fitToSize(n, func(dataBytes int) ([]byte, string) {
+		body, err := json.Marshal(map[string]string{
+			"filename": "load.pdf", "file_data": strings.Repeat("A", max(dataBytes, 1)),
+		})
+		if err != nil {
+			panic(err)
+		}
+		return body, "application/json"
+	})
+}
+
 func TestPerRequestPeakFactor(t *testing.T) {
 	const MiB = 1 << 20
 	// The cap itself, less a margin: MaxBytesReader errors on reading MORE than
@@ -377,6 +399,9 @@ func TestPerRequestPeakFactor(t *testing.T) {
 		// And the comparison the shared constant actually turns on.
 		{"chat", endpoint.Chat, chatBody, 8, atCap},
 		{"chat", endpoint.Chat, chatBody, 32, atCap},
+		// file-parse is the tool whose bodies reach the cap (a 7 MB file).
+		{"file-parse", endpoint.FileParse, fileParseBody, 8, atCap},
+		{"file-parse", endpoint.FileParse, fileParseBody, 32, atCap},
 	}
 
 	results := make([]peakResult, 0, len(cells))

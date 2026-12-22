@@ -17,6 +17,18 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 )
 
+// Each refusal reason is its own series.
+func TestToolResponseRefusalCounts(t *testing.T) {
+	for _, reason := range []string{ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable} {
+		c := toolRefusals.WithLabelValues(reason)
+		before := testutil.ToFloat64(c)
+		ToolResponseRefusal(reason)
+		if got := testutil.ToFloat64(c) - before; got != 1 {
+			t.Errorf("%s: counted %v, want 1", reason, got)
+		}
+	}
+}
+
 // RouteLabel must map only the known served routes to themselves and collapse
 // everything else to "other", so a raw (possibly caller-controlled or sensitive)
 // path can never become a high-cardinality label value.
@@ -37,6 +49,13 @@ func TestRouteLabel(t *testing.T) {
 		"/evidences/quote.json":          "/evidences/",
 		"/evidences/cert-example.io.pem": "/evidences/",
 		"/evidences/../etc/passwd":       "/evidences/",
+		"/v1/tools/web-fetch":            "/v1/tools/web-fetch",
+		"/v1/tools/file-parse":           "/v1/tools/file-parse",
+		"/v1/tools/web-crawl":            "/v1/tools/", // no such tool: refused by the gateway
+		"//v1/Tools/x":                   "/v1/tools/",
+		"/v1/tools":                      "/v1/tools/",
+		"/V1/Tools/Web-Search/":          "/v1/tools/web-search",
+		"/v1/toolset":                    "other",
 		"/evidencesfoo":                  "other", // prefix match must not be a substring match
 	}
 	// Every sealed surface gets its own label — asserted over the table so a new

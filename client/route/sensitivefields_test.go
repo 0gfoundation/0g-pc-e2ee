@@ -64,6 +64,12 @@ func TestSensitiveFieldsFollowTheServiceType(t *testing.T) {
 			mustPassThrough: []string{"model"},
 		},
 		{
+			name:            "a tool withholds its input",
+			ep:              endpoint.WebSearch,
+			mustWithhold:    []string{"input"},
+			mustPassThrough: []string{"model", "provider"},
+		},
+		{
 			// A row whose profile wire does not know — the zero Endpoint is the
 			// reachable case — withholds every payload field any profile has.
 			// Over-stripping only costs routing fidelity; under-stripping leaks, and
@@ -394,6 +400,7 @@ func TestUpstreamURLFollowsTheServiceType(t *testing.T) {
 		{endpoint.Image, "http://router.example/v1/images/generations"},
 		{endpoint.Embedding, "http://router.example/v1/embeddings"},
 		{endpoint.Decisions, "http://router.example/v1/decisions"},
+		{endpoint.WebSearch, "http://router.example/v1/tools/run"},
 	} {
 		t.Run(tc.ep.Path, func(t *testing.T) {
 			got, err := r.upstreamURL(tc.ep)

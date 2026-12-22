@@ -39,6 +39,12 @@ func WithResponseVerification(fetch SignatureFetcher, recover proof.RecoverFunc)
 	}
 }
 
+// VerifiesResponses reports whether this client verifies every sealed response's
+// §8 signature (WithResponseVerification). A tool surface is served only by one
+// that does: without it nothing authenticates the response's `model`, nor that the
+// enclave produced the response at all.
+func (c *Client) VerifiesResponses() bool { return c.verifyEnabled() }
+
 // verifyEnabled reports whether response verification is configured.
 func (c *Client) verifyEnabled() bool {
 	return c.sigFetcher != nil && c.recover != nil
