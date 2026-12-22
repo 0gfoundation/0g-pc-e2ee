@@ -2,8 +2,11 @@ package proxycli
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -515,5 +518,38 @@ func TestTeeOnlyWarmerWithoutChain(t *testing.T) {
 	}
 	if state := b.router.WarmState(); state.Total != 1 || state.Ready != 0 || b.Readiness()() == nil {
 		t.Fatalf("expected one unreachable local endpoint: %+v", state)
+	}
+}
+
+func TestStagingTeePolicy(t *testing.T) {
+	const secret = "synthetic-proof-credential-for-local-tests-only"
+	raw := strings.NewReplacer("BOOT", strings.Repeat("1", 96), "HASH", strings.Repeat("2", 64)).Replace(`[{
+  "address":"0x0000000011111111111111111111111111111111",
+  "endpoint":"https://line.example.org","proof_env":"TEETLS_PROOF_TOKEN",
+  "mrtd":"BOOT","rtmr1":"BOOT","rtmr2":"BOOT","compose_sha256":"HASH",
+  "vendors":{"vendor":["HASH"]}
+ }]`)
+	pin := func(policy string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(policy))) }
+	other := strings.Replace(raw, "TEETLS_PROOF_TOKEN", "OTHER_SECRET", 1)
+	const args = "-attest -verify-responses -warm -onchain -onchain-enforce -provider-registry "
+	for _, c := range []struct{ name, policy, hash, token, args, want string }{
+		{"staging", raw, pin(raw), secret, args + "router-api-staging.0g.ai", ""},
+		{"mainnet", raw, pin(raw), secret, args + "router-api.0g.ai", "requires the staging"},
+		{"missing pin", raw, "", secret, args + "staging", "invalid TeeTLS policy"},
+		{"changed policy", raw + " ", pin(raw), secret, args + "staging", "invalid TeeTLS policy"},
+		{"missing token", raw, pin(raw), "", args + "staging", "invalid TeeTLS proof credential"},
+		{"another credential", other, pin(other), secret, args + "staging", "unexpected TeeTLS proof credential"},
+		{"two sources", raw, pin(raw), secret, args + "staging -teetls-lines-file /unused", "one TeeTLS policy source"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildProviderEnforceRefusesUnsafeCombinations$")
+			cmd.Env = append(os.Environ(), "PROXYCLI_BUILD_ARGS="+c.args,
+				"ZG_TEST_TEETLS_POLICY_B64="+base64.StdEncoding.EncodeToString([]byte(c.policy)),
+				"ZG_TEST_TEETLS_POLICY_SHA256="+c.hash, "TEETLS_PROOF_TOKEN="+c.token)
+			out, err := cmd.CombinedOutput()
+			if strings.Contains(string(out), secret) || (c.want == "" && err != nil) || (c.want != "" && (err == nil || !strings.Contains(string(out), c.want))) {
+				t.Fatalf("startup result %v: %s", err, out)
+			}
+		})
 	}
 }

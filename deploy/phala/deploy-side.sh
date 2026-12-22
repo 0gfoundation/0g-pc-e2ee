@@ -405,10 +405,21 @@ SET_KEYS=()  # the subset with a non-empty value
 # the CLI's dotenv parser takes an unquoted `#` as a comment; so a value may not
 # contain one, nor a newline.
 write_env() { # path
-  local f="$1" v k line
+  local f="$1" v k line policy_hash
   emit() {
     case "$2" in *"'"*|*$'\n'*) die "the value of $1 contains a single quote or a newline; the env file cannot carry it" ;; esac
     printf "%s='%s'\n" "$1" "$2" >>"$f"
+    case "$1" in
+      ZG_GATEWAY_TEETLS_POLICY_SHA256) die "TeeTLS digest must be literal in the release compose" ;;
+      ZG_GATEWAY_TEETLS_POLICY_B64|TEETLS_PROOF_TOKEN)
+        [ "${TEETLS_STAGING:-0}" = 1 ] || die "TeeTLS credentials require explicit staging opt-in"
+        if [ "$1" = TEETLS_PROOF_TOKEN ]; then
+          [[ "${#2}" -ge 32 && ! "$2" =~ [[:space:]] ]] || die "invalid TeeTLS proof credential"
+        else
+          policy_hash="$(printf '%s' "$2" | base64 -d | sha256sum | cut -d' ' -f1)" || die "invalid TeeTLS policy encoding"
+          grep -Fqx "      - \"ZG_GATEWAY_TEETLS_POLICY_SHA256=$policy_hash\"" "$COMPOSE" || die "TeeTLS policy differs from release pin"
+        fi ;;
+    esac
     ENV_KEYS+=("$1")
     if [ -n "$2" ]; then SET_KEYS+=("$1"); fi
   }
@@ -648,6 +659,17 @@ if grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway[@:]' "$COMPOSE"
 fi
 grep -qE '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway@sha256:' "$COMPOSE" \
   || die "${COMPOSE} has no digest-pinned gateway image; is it the gateway compose?"
+# The release is shared. The opt-in, additional model names and secrets are staging-only.
+case "${TEETLS_STAGING:-0}" in
+  0) ;;
+  1)
+    [ "$REGISTRY_ENV" = staging ] || die "TeeTLS is restricted to staging"
+    [ -n "${TEETLS_SEAL_MODELS:-}" ] && [ -n "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ] || die "missing staging seal lists"
+    CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
+    CVM_REQUIRED_KEYS="${CVM_REQUIRED_KEYS:-} ZG_GATEWAY_TEETLS_POLICY_B64 TEETLS_PROOF_TOKEN"
+    ;;
+  *) die "TEETLS_STAGING must be 0 or 1" ;;
+esac
 COMPOSE_SHA="$(sha256sum "$COMPOSE" | cut -d' ' -f1)"
 
 resolve_ns

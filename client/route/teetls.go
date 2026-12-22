@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,20 @@ func LoadTeeLines(path string, cfg dcap.Config, logger *slog.Logger) (TeeLines, 
 	if err != nil {
 		return nil, err
 	}
+	return parseTeeLines(raw, "", cfg, logger)
+}
+
+// LoadPinnedTeeLines verifies the exact policy bytes against a literal digest in
+// the measured compose. The injected policy cannot select another secret.
+func LoadPinnedTeeLines(encoded, digest string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || !validDigest(digest, 32) || fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
+		return nil, errors.New("invalid TeeTLS policy encoding or digest")
+	}
+	return parseTeeLines(raw, "TEETLS_PROOF_TOKEN", cfg, logger)
+}
+
+func parseTeeLines(raw []byte, requiredEnv string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var list []teeLine
@@ -75,6 +90,9 @@ func LoadTeeLines(path string, cfg dcap.Config, logger *slog.Logger) (TeeLines, 
 		}
 		if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || l.Endpoint != "https://"+u.Host {
 			return nil, fmt.Errorf("invalid TeeTLS origin at index %d", i)
+		}
+		if requiredEnv != "" && l.ProofEnv != requiredEnv {
+			return nil, errors.New("unexpected TeeTLS proof credential name")
 		}
 		l.token = os.Getenv(l.ProofEnv)
 		if len(l.token) < 32 || strings.ContainsAny(l.token, " \t\n\r") {
