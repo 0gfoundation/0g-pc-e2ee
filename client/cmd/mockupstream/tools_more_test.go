@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,6 +189,52 @@ func TestMoreToolsErrorsPassThrough(t *testing.T) {
 		if status != tc.status || errorField(out, "code") != tc.code || errorField(out, "type") != "t" {
 			t.Errorf("%s %d %s: got %d: %s", tc.ep.Tool, tc.status, tc.code, status, raw)
 		}
+	}
+}
+
+// A busy tool server is a 429 that nothing ran for: the gateway tries the other
+// candidates, then hands it on with its code and its Retry-After.
+func TestFileParseBusyPassesThrough(t *testing.T) {
+	for _, providers := range []int{1, 2} {
+		t.Run(strconv.Itoa(providers)+" providers", func(t *testing.T) { fileParseBusy(t, providers) })
+	}
+}
+
+func fileParseBusy(t *testing.T, providers int) {
+	cfg := testConfig()
+	cfg.Providers = providers
+	s, err := newServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := s.handler()
+	var runs atomic.Int32
+	gw, _ := toolGatewayFor(t, endpoint.FileParse, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == endpoint.FileParse.UpstreamPath {
+			runs.Add(1)
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{
+				"message": "busy", "type": "rate_limit_error", "code": "tool_busy"}})
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	resp, err := http.Post(gw.URL+endpoint.FileParse.Path, "application/json", strings.NewReader(fileBody(t, "a.pdf", []byte(toolMarker))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	if resp.StatusCode != http.StatusTooManyRequests || errorField(out, "code") != "tool_busy" || errorField(out, "type") != "rate_limit_error" {
+		t.Errorf("status %d: %s", resp.StatusCode, b)
+	}
+	if resp.Header.Get("Retry-After") != "5" || resp.Header.Get("X-Should-Retry") == "false" {
+		t.Errorf("headers %v: the caller may retry, after the router's delay", resp.Header)
+	}
+	if got := runs.Load(); got != int32(providers) {
+		t.Errorf("the router got %d calls, want one for each of %d providers", got, providers)
 	}
 }
 
