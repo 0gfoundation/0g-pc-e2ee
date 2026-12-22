@@ -7,17 +7,18 @@ import (
 
 // Golden vectors for the TOOL profile (SPEC §7.8). The §8 math is the same for
 // every profile; what these pin is what it covers here: the response's
-// `unbound_fields` is ["x_0g_trace"] alone, so `model` is inside the signature.
-// A broker that reused the set it declares elsewhere (["model","x_0g_trace"])
-// would sign a different text.
+// `unbound_fields` is ["x_0g_trace"] alone, so the response's `tool` is inside
+// the signature, and the request's `tool` is bound, so it is too. The request
+// declares ["model"] unbound, as a client's default set does; the tool profile
+// carries no `model`, so that changes nothing.
 //
 // Fixtures are hand-crafted sealed envelopes; no HPKE and no keys. Regenerate
 // only alongside a §9 scheme bump.
 const (
-	katToolReqEnv  = `{"model":"web-search","_e2ee":{"v":1,"kem_id":"0x0020","key_id":"AAAAAAAAAAA","signer_addr":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_eph_pub":"Y2xpZW50ZXBo","enc":"ZW5jYXBz","sealed_fields":["input"],"unbound_fields":["model"],"ciphertext":"AAECAwQF"}}`
-	katToolRespEnv = `{"model":"web-search","usage":{"units":1},"_e2ee":{"v":1,"enc":"cmVzcGVuYw","sealed_fields":["output"],"unbound_fields":["x_0g_trace"],"final":true,"ciphertext":"BgcICQoL"}}`
+	katToolReqEnv  = `{"tool":"web-search","_e2ee":{"v":1,"kem_id":"0x0020","key_id":"AAAAAAAAAAA","signer_addr":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_eph_pub":"Y2xpZW50ZXBo","enc":"ZW5jYXBz","sealed_fields":["input"],"unbound_fields":["model"],"ciphertext":"AAECAwQF"}}`
+	katToolRespEnv = `{"tool":"web-search","usage":{"units":1},"_e2ee":{"v":1,"enc":"cmVzcGVuYw","sealed_fields":["output"],"unbound_fields":["x_0g_trace"],"final":true,"ciphertext":"BgcICQoL"}}`
 
-	katToolSigned = "zg-sig-v1/e2ee-ct:52c6c24ea8f33dc3329ab0c28beab4c6a60fddf24b44e5e523442e07baf1be4f:e283a404064f076d7497b8d7a81a78d4c66ca927524575ceab680f18350bebe1"
+	katToolSigned = "zg-sig-v1/e2ee-ct:2dfde3ef94454b8136ff8563e4909778837f4543b41ed8eefa751b3d9342615f:2acd24fde6e849fdb231b4ee8cefb74246f9d571a1db591a603d255b7be39499"
 )
 
 func TestKAT_ToolSignedText(t *testing.T) {
@@ -32,7 +33,7 @@ func TestKAT_ToolSignedText(t *testing.T) {
 
 // What the signature does and does not cover, checked the way a router checks
 // it: from the two envelopes, without decrypting.
-func TestToolSignatureCoversModelAndUnits(t *testing.T) {
+func TestToolSignatureCoversToolAndUnits(t *testing.T) {
 	sig := fakeSig(katToolSigned)
 	// Recovery is not under test: it always yields the expected signer.
 	recoverSigner := stubRecover(testSigner)
@@ -43,8 +44,8 @@ func TestToolSignatureCoversModelAndUnits(t *testing.T) {
 	}{
 		{"untouched", "", "", true},
 		{"trace added", "x_0g_trace", `{"request_id":"r1","billing":{"currency":"usd","total_cost":"20000"}}`, true},
-		{"model changed", "model", `"web-fetch"`, false},
-		{"model removed", "model", "", false},
+		{"tool changed", "tool", `"web-fetch"`, false},
+		{"tool removed", "tool", "", false},
 		{"units raised", "usage", `{"units":2}`, false},
 		{"units zeroed", "usage", `{"units":0}`, false},
 		{"another field added", "note", `"x"`, false},
@@ -65,11 +66,11 @@ func TestToolSignatureCoversModelAndUnits(t *testing.T) {
 		})
 	}
 
-	// The request's `model` is unbound, so rewriting it does not show here. This
-	// is why the receiver must compare the RESPONSE's `model` with its request.
+	// The request's `tool` is bound, so a router that redirects the request to
+	// another tool breaks the signature as well as the enclave's Open.
 	req := katEnv(t, katToolReqEnv)
-	req["model"] = json.RawMessage(`"web-fetch"`)
-	if err := sig.VerifyE2EE(req, katEnv(t, katToolRespEnv), testSigner, recoverSigner); err != nil {
-		t.Errorf("the request's model is unbound and must not affect the signature: %v", err)
+	req["tool"] = json.RawMessage(`"web-fetch"`)
+	if err := sig.VerifyE2EE(req, katEnv(t, katToolRespEnv), testSigner, recoverSigner); err == nil {
+		t.Error("the request's tool is bound and must affect the signature")
 	}
 }
