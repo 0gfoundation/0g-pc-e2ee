@@ -361,6 +361,27 @@ type profileSpec struct {
 	// routes on it, and with it unbound a router could send a sealed input to a
 	// different tool with Open still succeeding.
 	requestBound []string
+	// exactNames refuses a name that differs from one the profile defines only
+	// in case: an `_e2ee` member (validateE2EEKeysExact), a top-level request or
+	// response field, or the key of a billed quantity (validateRequestNamesExact,
+	// validateResponseNamesExact). On the same profile, OpenRequestFor also
+	// refuses a request no response could be sealed to (validateAnswerable).
+	//
+	// The checks here read names exactly, but a Go struct decoder matches them
+	// case-insensitively. With `unbound_fields` and `Unbound_fields` both
+	// present, the checks and the AAD disagree on what is bound; with `units`
+	// and `Units` both in a signed `usage`, a router decoding into a struct
+	// bills on a number no check saw.
+	//
+	// Set on the tool profile, whose `tool` and `usage.units` the router and
+	// the caller act on. The other profiles share the gap and are left as they
+	// were.
+	//
+	// It also turns on the tool profile's other key-free rules, which came with
+	// it: the cleartext size bound (maxToolCleartext) at every party, and that a
+	// request be answerable (validateAnswerable at the enclave, a sealable
+	// `client_eph_pub` at the sender). A profile that sets it gets all of them.
+	exactNames bool
 }
 
 // boundField is one entry of profileSpec.bound.
@@ -996,6 +1017,7 @@ var profiles = map[Profile]profileSpec{
 		requestBound:   []string{fieldTool},
 		bound:          []boundField{{name: fieldTool, required: true}},
 		unboundAllowed: []string{fieldTrace},
+		exactNames:     true,
 	},
 }
 
@@ -1520,6 +1542,13 @@ func validateSealInputs(profile Profile, spec profileSpec, sealedFields, unbound
 	if len(clientEphPub) != clientEphPubLen {
 		return fmt.Errorf("client_eph_pub must be %d bytes (X25519), got %d", clientEphPubLen, len(clientEphPub))
 	}
+	// On the tool profile the enclave refuses a request it could not seal the
+	// answer to (validateAnswerable), so the sender refuses to make one.
+	if spec.exactNames {
+		if _, _, err := crypto.SetupSender(clientEphPub, []byte(RespInfo)); err != nil {
+			return fmt.Errorf("client_eph_pub cannot be sealed to: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -1546,6 +1575,11 @@ func validateSealableRequest(profile Profile, spec profileSpec, sealedFields []s
 	}
 	if err := validateRequestBoundPresent(profile, spec, req); err != nil {
 		return err
+	}
+	if spec.exactNames {
+		if err := validateRequestNamesExact(profile, spec, "request", req); err != nil {
+			return err
+		}
 	}
 	return validatePinnedValues(spec, req)
 }
@@ -1710,6 +1744,13 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 	if err := env.setE2EE(e2ee); err != nil {
 		return nil, err
 	}
+	// The bound counts nothing of the ciphertext, so the envelope without it
+	// measures the same as the one sent, and is measured before the AAD.
+	if spec.exactNames {
+		if err := validateToolCleartextSize(profile, "request", env, ""); err != nil {
+			return nil, err
+		}
+	}
 
 	// 4. aad = JCS(envelope without _e2ee.ciphertext and the unbound fields).
 	aad, err := aadFromEnvelope(env)
@@ -1751,14 +1792,31 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 //     arrived in the cleartext half;
 //   - validatePinnedFor — every pinned cleartext field holds a permitted value
 //     (and is present, unless the pin is optional), and none was sealed away or
-//     declared unbound.
+//     declared unbound;
+//   - for a profile with exactNames (tool): no `_e2ee` member or field name
+//     that differs from a defined one only in case;
+//   - the request-bound fields (tool's `tool`): present as non-empty cleartext
+//     strings and not declared unbound.
 //
 // Then OpenRequest's own fail-closed checks (version, suite, AEAD, decrypted
-// keys == declared sealed_fields, no collision with cleartext).
+// keys == declared sealed_fields, no collision with cleartext), and, for a
+// profile with exactNames, the field-name check once more on the opened
+// request, where a sealed field is visible.
 func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Request, error) {
 	spec, err := profile.spec()
 	if err != nil {
 		return nil, err
+	}
+	if spec.exactNames {
+		if err := validateToolCleartextSize(profile, "request", env, ""); err != nil {
+			return nil, err
+		}
+		if err := validateE2EEKeysExact(env); err != nil {
+			return nil, err
+		}
+		if err := validateRequestNamesExact(profile, spec, "request", env); err != nil {
+			return nil, err
+		}
 	}
 	e2ee, err := env.E2EE()
 	if err != nil {
@@ -1775,6 +1833,11 @@ func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Reque
 	if err := validatePinnedFor(profile, env); err != nil {
 		return nil, err
 	}
+	if spec.exactNames {
+		if err := validateAnswerable(e2ee.KeyID, e2ee.SignerAddr, e2ee.ClientEphPub); err != nil {
+			return nil, err
+		}
+	}
 	// The request-bound fields: present in the cleartext (so not sealed) and not
 	// declared unbound, so the AAD this Open checks covers them.
 	if err := validateRequestBoundPresent(profile, spec, env); err != nil {
@@ -1783,7 +1846,17 @@ func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Reque
 	if err := validateRequestBoundNotUnbound(profile, spec, e2ee.UnboundFields); err != nil {
 		return nil, err
 	}
-	return OpenRequest(priv, env)
+	opened, err := OpenRequest(priv, env)
+	if err != nil {
+		return nil, err
+	}
+	// Again on the opened request: a sealed field is visible only now.
+	if spec.exactNames {
+		if err := validateRequestNamesExact(profile, spec, "opened request", opened); err != nil {
+			return nil, err
+		}
+	}
+	return opened, nil
 }
 
 // OpenRequest reverses SealRequest with the recipient private key (SPEC §6): it
