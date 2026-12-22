@@ -569,7 +569,7 @@ expect_err "…and refused once required" "ZG_GATEWAY_CLIENT_IP_KEY is required"
 tee_compose="$WORK/teetls.yml"
 cp "$COMPOSE" "$tee_compose"
 printf '      - "ZG_GATEWAY_TEETLS_POLICY_SHA256=%s"\n' "$(printf '[]' | sha256sum | cut -d' ' -f1)" >>"$tee_compose"
-tee_env=(TEETLS_STAGING=1 TEETLS_SEAL_MODELS=test-a,test-b CVM_ENV_ZG_GATEWAY_SEAL_MODELS=existing)
+tee_env=(TEETLS_STAGING=1 "TEETLS_SEAL_MODELS=test-a,test-b" CVM_ENV_ZG_GATEWAY_SEAL_MODELS=existing)
 tee_secret=$'ZG_GATEWAY_TEETLS_POLICY_B64=W10=\nTEETLS_PROOF_TOKEN=synthetic-credential-for-offline-tests-only'
 fresh; EXTRA_ENV=("${tee_env[@]}")
 run b --compose "$tee_compose" --dry-run

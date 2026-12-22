@@ -664,7 +664,9 @@ case "${TEETLS_STAGING:-0}" in
   0) ;;
   1)
     [ "$REGISTRY_ENV" = staging ] || die "TeeTLS is restricted to staging"
-    [ -n "${TEETLS_SEAL_MODELS:-}" ] && [ -n "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ] || die "missing staging seal lists"
+    if [ -z "${TEETLS_SEAL_MODELS:-}" ] || [ -z "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ]; then
+      die "missing staging seal lists"
+    fi
     CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
     CVM_REQUIRED_KEYS="${CVM_REQUIRED_KEYS:-} ZG_GATEWAY_TEETLS_POLICY_B64 TEETLS_PROOF_TOKEN"
     ;;
