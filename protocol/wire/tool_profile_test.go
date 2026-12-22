@@ -360,3 +360,371 @@ func TestToolFieldRulesStayOnTheToolProfile(t *testing.T) {
 		})
 	}
 }
+
+// withE2EEMember returns a copy of a sealed message whose raw `_e2ee` has one
+// more member appended as written: a key that differs from an existing one only
+// in case, which a map round trip would not keep apart from the original.
+func withE2EEMember(t *testing.T, msg map[string]json.RawMessage, member, value string) map[string]json.RawMessage {
+	t.Helper()
+	raw := strings.TrimSpace(string(msg["_e2ee"]))
+	if !strings.HasSuffix(raw, "}") {
+		t.Fatalf("_e2ee is not an object: %s", raw)
+	}
+	out := make(map[string]json.RawMessage, len(msg))
+	for k, v := range msg {
+		out[k] = v
+	}
+	out["_e2ee"] = json.RawMessage(raw[:len(raw)-1] + `,"` + member + `":` + value + `}`)
+	return out
+}
+
+// An `_e2ee` member spelled in another case is refused on every tool-profile
+// path that reads `_e2ee`. Without it the checks would read the variant while
+// the AAD reads the original, so a frame could unbind `tool` and `usage` with
+// Open and MatchToolResponse both passing.
+func TestToolRefusesCaseVariantE2EEMembers(t *testing.T) {
+	priv, pub, ephPub := speechKeys(t)
+	ephPriv, respPub := ephKeys(t)
+	req := mustReq(t, sampleToolReq)
+	env, err := wire.SealRequestFor(wire.ProfileTool, pub, req, nil, testProvider, ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []string{"Unbound_fields", "UNBOUND_FIELDS", "unbound_fieldſ"} {
+		t.Run(variant, func(t *testing.T) {
+			badFrame := wire.Response(withE2EEMember(t, frame, variant, `["x_0g_trace"]`))
+			_, err := wire.OpenResponseFor(wire.ProfileTool, ephPriv, badFrame)
+			wantRefusal(t, "response opener", err, "case variant")
+			wantRefusal(t, "match (response)", wire.MatchToolResponse(req, badFrame), "case variant")
+
+			badEnv := wire.Request(withE2EEMember(t, env, variant, `[]`))
+			_, err = wire.OpenRequestFor(wire.ProfileTool, priv, badEnv)
+			wantRefusal(t, "request opener", err, "case variant")
+			wantRefusal(t, "match (request)", wire.MatchToolResponse(badEnv, frame), "case variant")
+		})
+	}
+	// The honest pair still passes.
+	if err := wire.MatchToolResponse(env, frame); err != nil {
+		t.Errorf("honest pair: %v", err)
+	}
+}
+
+// For a sealed request, MatchToolResponse refuses one that declares `tool`
+// unbound, the router-side half of the enclave's rule.
+func TestMatchToolResponseRefusesAnUnboundRequestTool(t *testing.T) {
+	_, pub, ephPub := speechKeys(t)
+	_, respPub := ephKeys(t)
+	// Built under chat, which does not refuse it, as a client checking nothing would.
+	env, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],"tool":"web-search","input":{}}`), []string{"messages", "input"}, testProvider, ephPub, "tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "match", wire.MatchToolResponse(env, frame), `"tool"`)
+	// The same request with a case-variant member after the real one: a struct
+	// decoder would read `[]` and pass, while the AAD still frees `tool`.
+	hidden := wire.Request(withE2EEMember(t, env, "Unbound_fields", `[]`))
+	if e, err := hidden.E2EE(); err != nil || len(e.UnboundFields) != 0 {
+		t.Fatalf("premise: struct decode reads %v, %v; want the variant's empty set", e.UnboundFields, err)
+	}
+	wantRefusal(t, "match", wire.MatchToolResponse(hidden, frame), "case variant")
+	env["_e2ee"] = json.RawMessage(`"not an object"`)
+	if err := wire.MatchToolResponse(env, frame); err == nil {
+		t.Error("match accepted an unreadable _e2ee")
+	}
+}
+
+// For a sealed response, MatchToolResponse runs the key-free checks the client's
+// Open will run, so a router does not bill a frame the client then refuses.
+func TestMatchToolResponseRunsTheKeyFreeFrameChecks(t *testing.T) {
+	_, respPub := ephKeys(t)
+	req := mustReq(t, sampleToolReq)
+	honest, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withField := func(f wire.Response, k, v string) wire.Response {
+		out := make(wire.Response, len(f))
+		for kk, vv := range f {
+			out[kk] = vv
+		}
+		if v == "" {
+			delete(out, k)
+		} else {
+			out[k] = json.RawMessage(v)
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		frame   wire.Response
+		mention string
+	}{
+		"not final":         {editE2EE(t, honest, "final", `false`), "final"},
+		"usage sealed":      {editE2EE(t, honest, "sealed_fields", `["output","usage"]`), "usage"},
+		"tool sealed":       {editE2EE(t, honest, "sealed_fields", `["output","tool"]`), `"tool"`},
+		"output not sealed": {editE2EE(t, honest, "sealed_fields", `["note"]`), `"output"`},
+		"cleartext output":  {withField(honest, "output", `{}`), `"output"`},
+		"units missing":     {withField(honest, "usage", `{}`), "usage.units"},
+		"units fractional":  {withField(honest, "usage", `{"units":1.5}`), "usage.units"},
+		"usage unbound":     {editE2EE(t, honest, "unbound_fields", `["usage","x_0g_trace"]`), `"usage"`},
+		"another unbound":   {editE2EE(t, honest, "unbound_fields", `["error","x_0g_trace"]`), `"error"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantRefusal(t, "match", wire.MatchToolResponse(req, tc.frame), tc.mention)
+		})
+	}
+}
+
+// A request of another profile that carries a `tool` field — cleartext, unbound
+// or sealed — seals and opens as it did before the tool profile named the field.
+func TestOtherProfilesRoundTripATool(t *testing.T) {
+	priv, pub, ephPub := speechKeys(t)
+	body := `{"messages":[{"role":"user","content":"hi"}],"tool":"x"}`
+	for name, tc := range map[string]struct{ sealed, unbound []string }{
+		"cleartext": {[]string{"messages"}, nil},
+		"unbound":   {[]string{"messages"}, []string{"model", "tool"}},
+		"sealed":    {[]string{"messages", "tool"}, nil},
+		"absent":    {[]string{"messages"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := body
+			if name == "absent" {
+				b = `{"messages":[{"role":"user","content":"hi"}]}`
+			}
+			req := mustReq(t, b)
+			env, err := wire.SealRequestFor(wire.ProfileChat, pub, req, tc.sealed, testProvider, ephPub, tc.unbound...)
+			if err != nil {
+				t.Fatalf("seal: %v", err)
+			}
+			got, err := wire.OpenRequestFor(wire.ProfileChat, priv, env)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if string(got["tool"]) != string(req["tool"]) {
+				t.Errorf("tool = %s after open, want %s", got["tool"], req["tool"])
+			}
+		})
+	}
+}
+
+// On a sealed response, MatchToolResponse refuses what the client's opener
+// refuses before decrypting, so a router does not bill a frame the client then
+// cannot open; and the opener does refuse each of these.
+func TestMatchToolResponseAgreesWithTheOpenerOnE2EEMembers(t *testing.T) {
+	ephPriv, respPub := ephKeys(t)
+	req := mustReq(t, sampleToolReq)
+	honest, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]struct{ member, value string }{
+		"version":            {"v", `2`},
+		"version a string":   {"v", `"1"`},
+		"enc missing":        {"enc", `""`},
+		"enc not base64url":  {"enc", `"a+b/"`},
+		"ciphertext number":  {"ciphertext", `5`},
+		"ciphertext padded":  {"ciphertext", `"AAAA=="`},
+		"ciphertext bad len": {"ciphertext", `"AAAAA"`},
+		"final a string":     {"final", `"yes"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			frame := editE2EE(t, honest, edit.member, edit.value)
+			if _, err := wire.OpenResponseFor(wire.ProfileTool, ephPriv, frame); err == nil {
+				t.Fatal("premise: the opener accepted it")
+			}
+			if err := wire.MatchToolResponse(req, frame); err == nil {
+				t.Error("MatchToolResponse accepted a frame the opener refuses")
+			}
+		})
+	}
+	if err := wire.MatchToolResponse(req, honest); err != nil {
+		t.Errorf("honest frame: %v", err)
+	}
+}
+
+// A name the tool profile defines may not appear a second time in another case,
+// top-level or as the billed `units` key: the checks read the exact name, and a
+// router decoding into a Go struct could read the other one.
+func TestToolRefusesCaseVariantFieldNames(t *testing.T) {
+	priv, pub, ephPub := speechKeys(t)
+	ephPriv, respPub := ephKeys(t)
+	req := mustReq(t, sampleToolReq)
+
+	for name, edit := range map[string]struct{ field, value, mention string }{
+		"Tool":        {"Tool", `"web-fetch"`, `"Tool"`},
+		"TOOL":        {"TOOL", `"web-fetch"`, `"TOOL"`},
+		"Usage":       {"Usage", `{"units":7}`, `"Usage"`},
+		"units twice": {"usage", `{"units":1,"Units":-7}`, `"Units"`},
+		"Output":      {"Output", `{}`, `"Output"`},
+	} {
+		t.Run("response/"+name, func(t *testing.T) {
+			resp := toolResp(t, edit.field, edit.value)
+			_, err := wire.SealResponseFor(wire.ProfileTool, respPub, resp, nil, "x_0g_trace")
+			wantRefusal(t, "sealer", err, edit.mention)
+
+			frame, err := wire.SealResponseNonConforming(respPub, resp, []string{"output"}, "x_0g_trace")
+			if err != nil {
+				t.Fatalf("premise: %v", err)
+			}
+			_, err = wire.OpenResponseFor(wire.ProfileTool, ephPriv, frame)
+			wantRefusal(t, "receiver", err, edit.mention)
+			wantRefusal(t, "match", wire.MatchToolResponse(req, frame), edit.mention)
+		})
+	}
+	// Sealed, the variant is visible to the opener only after decrypting.
+	t.Run("response/sealed Tool", func(t *testing.T) {
+		resp := toolResp(t, "Tool", `"web-fetch"`)
+		frame, err := wire.SealResponseNonConforming(respPub, resp, []string{"output", "Tool"}, "x_0g_trace")
+		if err != nil {
+			t.Fatalf("premise: %v", err)
+		}
+		_, err = wire.OpenResponseFor(wire.ProfileTool, ephPriv, frame)
+		wantRefusal(t, "receiver", err, `"Tool"`)
+	})
+
+	for name, tc := range map[string]struct {
+		body   string
+		sealed []string
+	}{
+		"cleartext Tool": {`{"tool":"web-search","Tool":"web-fetch","input":{}}`, []string{"input"}},
+		"sealed Tool":    {`{"tool":"web-search","Tool":"web-fetch","input":{}}`, []string{"input", "Tool"}},
+		"Input":          {`{"tool":"web-search","input":{},"Input":{}}`, []string{"input"}},
+	} {
+		t.Run("request/"+name, func(t *testing.T) {
+			_, err := wire.SealRequestFor(wire.ProfileTool, pub, mustReq(t, tc.body), tc.sealed, testProvider, ephPub)
+			wantRefusal(t, "sealer", err, "case variant")
+
+			env, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],`+tc.body[1:]), append([]string{"messages"}, tc.sealed...), testProvider, ephPub)
+			if err != nil {
+				t.Fatalf("premise: %v", err)
+			}
+			_, err = wire.OpenRequestFor(wire.ProfileTool, priv, env)
+			wantRefusal(t, "enclave", err, "case variant")
+		})
+	}
+	wantRefusal(t, "match", wire.MatchToolResponse(mustReq(t, `{"tool":"web-search","Tool":"web-fetch","input":{}}`), mustResp(t, sampleToolResp)), `"Tool"`)
+	// And an opened response, which has no `_e2ee` for the frame checks to run on.
+	opened := toolResp(t, "Tool", `"web-fetch"`)
+	wantRefusal(t, "match (opened response)", wire.MatchToolResponse(req, opened), `"Tool"`)
+	wantRefusal(t, "match (opened response)", wire.MatchToolResponse(req, toolResp(t, "usage", `{"units":1,"Units":9}`)), `"Units"`)
+
+	// Names the profile does not define are not touched.
+	ok := toolResp(t, "note", `"x"`)
+	ok["Note"] = json.RawMessage(`"y"`)
+	if _, err := wire.SealResponseFor(wire.ProfileTool, respPub, ok, []string{"output", "note", "Note"}, "x_0g_trace"); err != nil {
+		t.Errorf("undefined names refused: %v", err)
+	}
+}
+
+// The exact-name rules are the tool profile's alone: on every other profile an
+// `_e2ee` member or a field spelled in another case is handled as before this
+// change. This pins "unchanged", not "safe"; the gap is documented in SPEC §7.8.
+func TestExactNamesStayOnTheToolProfile(t *testing.T) {
+	priv, pub, ephPub := speechKeys(t)
+	ephPriv, respPub := ephKeys(t)
+
+	env, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],"Messages":1}`), []string{"messages"}, testProvider, ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wire.OpenRequestFor(wire.ProfileChat, priv, env); err != nil {
+		t.Errorf("chat request with a case-variant field: %v", err)
+	}
+
+	frame, err := wire.SealResponseFor(wire.ProfileChat, respPub, mustResp(t, `{"choices":[],"Choices":1,"usage":{"total_tokens":1,"Total_tokens":2}}`), []string{"choices"})
+	if err != nil {
+		t.Fatalf("chat seal with case-variant fields: %v", err)
+	}
+	if _, err := wire.OpenResponseFor(wire.ProfileChat, ephPriv, frame); err != nil {
+		t.Errorf("chat open with case-variant fields: %v", err)
+	}
+	// A case-variant `_e2ee` member on a chat frame reaches the AEAD, as before:
+	// the refusal comes from Open, not from a name check.
+	_, err = wire.OpenResponseFor(wire.ProfileChat, ephPriv, wire.Response(withE2EEMember(t, frame, "Unbound_fields", `[]`)))
+	if err != nil && strings.Contains(err.Error(), "case variant") {
+		t.Errorf("chat frame refused by the tool profile's name check: %v", err)
+	}
+	_, err = wire.OpenRequestFor(wire.ProfileChat, priv, wire.Request(withE2EEMember(t, env, "Unbound_fields", `[]`)))
+	if err != nil && strings.Contains(err.Error(), "case variant") {
+		t.Errorf("chat request refused by the tool profile's name check: %v", err)
+	}
+}
+
+// A request whose `_e2ee` is not an object counts as sealed and is refused.
+func TestMatchToolResponseRefusesANonObjectE2EE(t *testing.T) {
+	for _, v := range []string{`null`, `"x"`, `[]`, `1`} {
+		r := mustReq(t, sampleToolReq)
+		r["_e2ee"] = json.RawMessage(v)
+		err := wire.MatchToolResponse(r, mustResp(t, sampleToolResp))
+		if err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+			t.Errorf("_e2ee %s: err = %v, want the object refusal", v, err)
+		}
+	}
+}
+
+// The name checks run before decryption, so an enclave refuses a malformed
+// request for its form even when it is sealed to some other key.
+func TestToolNameChecksRunBeforeDecrypting(t *testing.T) {
+	_, pub, ephPub := speechKeys(t)
+	otherPriv, _, _ := speechKeys(t)
+	env, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],"tool":"web-search","Tool":"x","input":{}}`), []string{"messages", "input"}, testProvider, ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = wire.OpenRequestFor(wire.ProfileTool, otherPriv, env)
+	wantRefusal(t, "enclave with another key", err, "case variant")
+}
+
+// The sender refuses to make a tool request or response the other side would
+// refuse for its form: one no answer could be sealed to, and one whose
+// cleartext is over the size bound.
+func TestToolSealersRefuseWhatTheReceiverRefuses(t *testing.T) {
+	_, pub, ephPub := speechKeys(t)
+	_, respPub := ephKeys(t)
+	_, err := wire.SealRequestFor(wire.ProfileTool, pub, mustReq(t, sampleToolReq), nil, testProvider, make([]byte, 32))
+	wantRefusal(t, "sealer (low-order client key)", err, "client_eph_pub")
+
+	big := `"` + strings.Repeat("a", 17<<10) + `"`
+	req := mustReq(t, sampleToolReq)
+	req["note"] = json.RawMessage(big)
+	_, err = wire.SealRequestFor(wire.ProfileTool, pub, req, nil, testProvider, ephPub)
+	wantRefusal(t, "request sealer", err, "outside its ciphertext")
+
+	_, err = wire.SealResponseFor(wire.ProfileTool, respPub, toolResp(t, "note", big), nil, "x_0g_trace")
+	wantRefusal(t, "response sealer", err, "outside its ciphertext")
+
+	// Chat is not bound by it.
+	if _, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],"note":`+big+`}`), nil, testProvider, make([]byte, 32)); err != nil {
+		t.Errorf("chat sealer: %v", err)
+	}
+}
+
+// A `_e2ee` object led by whitespace, as a map built in code can hold, is still
+// an object: the checks trim before they look, and accept it as the enclave does.
+func TestToolChecksAcceptAWhitespaceLedE2EE(t *testing.T) {
+	_, pub, ephPub := speechKeys(t)
+	env, err := wire.SealRequestFor(wire.ProfileTool, pub, mustReq(t, sampleToolReq), nil, testProvider, ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env["_e2ee"] = append(json.RawMessage(" \n\t"), env["_e2ee"]...)
+	if err := wire.CheckToolRequest(env); err != nil {
+		t.Errorf("CheckToolRequest: %v", err)
+	}
+	_, respPub := ephKeys(t)
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame["_e2ee"] = append(json.RawMessage(" \n\t"), frame["_e2ee"]...)
+	if err := wire.MatchToolResponse(env, frame); err != nil {
+		t.Errorf("MatchToolResponse: %v", err)
+	}
+}
