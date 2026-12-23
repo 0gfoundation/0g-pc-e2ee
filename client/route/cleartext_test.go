@@ -54,9 +54,9 @@ func newCT(t *testing.T, address, vector string, enforce bool, recs *fakeRecords
 	}
 	f := &ctFixture{recs: recs, now: time.Now()}
 	r, url := enRouterURL(t, address, vector, fleetStub(), recs, WithOnChainVerification(reg, true, discardLogger()))
-	r.providerEnforce = enforce // the two go together (proxycli)
+	r.providerEnforce = enforce
 	f.r, f.res = r, &ctResolver{url: url, verifiability: "TeeML"}
-	r.CleartextProviders(enforce, slog.New(slog.NewTextHandler(&f.logs, nil)))
+	r.CleartextProviders(slog.New(slog.NewTextHandler(&f.logs, nil)))
 	f.gate = r.cleartext
 	f.gate.now = func() time.Time { return f.now }
 	return f
@@ -70,7 +70,7 @@ func (f *ctFixture) want(t *testing.T, step, address string, want cleartextVerdi
 		t.Errorf("%s: verdict = %s, want %s", step, got, want)
 	}
 	var blocked []string
-	if want.refused() && f.gate.enforce {
+	if want.refused() && f.r.providerEnforce {
 		blocked = []string{strings.ToLower(address)}
 	}
 	if got := f.gate.Blocked(); !slices.Equal(got, blocked) {

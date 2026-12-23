@@ -400,7 +400,7 @@ highest-signal ones:
   enforce off it never fires.
 - `sum(rate(zg_gateway_cleartext_provider_checks_total{verdict=~"no_record|refuted|unverified"}[15m])) > 0`
   — a request that was not sealed was answered by a TEE provider that does not pass. With
-  `ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT` off (as deployed) this is the survey for turning
+  `ZG_GATEWAY_PROVIDER_ENFORCE` off (as deployed) this is part of the survey for turning
   it on, and fires until every such provider has a registry record. On, notify: the router
   used a provider it was told not to, or one that stopped passing while it was answering.
 - `rate(zg_gateway_onchain_revalidations_total{result="ok"}[5m]) > 0` — informational

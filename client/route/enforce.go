@@ -13,6 +13,9 @@ package route
 // not_checked — no runtime image record, the compose's pin runs — passes only because
 // the record then vouches for that pin.
 //
+// It is the switch for requests this gateway does not seal as well, where the provider is
+// the router's to pick and is refused by naming it to the router (cleartext.go).
+//
 // FAIL-CLOSED, as -onchain-enforce is. Anything but a pass refuses the candidate:
 // no_match, and equally no_baseline (no record for this compose and provider) and
 // unavailable (a check that did not run). There is deliberately no knob to relax the
