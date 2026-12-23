@@ -164,41 +164,35 @@ func TestJudgeCRL(t *testing.T) {
 	strangers := []x509.RevocationListEntry{entry(0x9999, 1)}
 
 	for _, tc := range []struct {
-		name       string
-		der        []byte
-		url        string
-		candidates []*x509.Certificate
-		want       RevocationState
-		detail     string
+		name   string
+		der    []byte
+		url    string
+		want   RevocationState
+		detail string
 	}{
-		{"not listed", ca.crl(t, crlOpts{entries: strangers}), u, nil, RevocationClear, "not on the CA's CRL"},
-		{"listed", ca.crl(t, crlOpts{entries: mine}), u, nil, RevocationRevoked, "cessationOfOperation"},
-		{"listed without a reason", ca.crl(t, crlOpts{entries: []x509.RevocationListEntry{entry(0x1234, 0)}}), u, nil, RevocationRevoked, "unspecified"},
-		{"shard names this URL", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, []int{1}, false)}}), u, nil, RevocationClear, ""},
-		{"shard names another URL", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{"http://crl.example/91.crl"}, []int{1}, false)}}), u, nil, RevocationUnknown, "not " + u},
-		{"indirect", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, []int{4}, false)}}), u, nil, RevocationUnknown, "indirect"},
-		{"some reasons only", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, nil, true)}}), u, nil, RevocationUnknown, "some revocation reasons"},
-		{"CA certificates only", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, []int{2}, false)}}), u, nil, RevocationUnknown, "only CA"},
-		{"relative name", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: oidIssuingDistributionPoint, Critical: true, Value: []byte{0x30, 0x04, 0xa0, 0x02, 0xa1, 0x00}}}}), u, nil, RevocationUnknown, "relative"},
-		{"malformed shard", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: oidIssuingDistributionPoint, Critical: true, Value: []byte{0x30, 0x01}}}}), u, nil, RevocationUnknown, "malformed"},
-		{"delta", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: oidDeltaCRLIndicator, Critical: true, Value: []byte{0x02, 0x01, 0x05}}}}), u, nil, RevocationUnknown, "delta"},
-		{"unknown critical extension", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: []int{1, 2, 3, 4}, Critical: true, Value: []byte{0x05, 0x00}}}}), u, nil, RevocationUnknown, "critical extension"},
-		{"unknown non-critical extension", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: []int{1, 2, 3, 4}, Value: []byte{0x05, 0x00}}}}), u, nil, RevocationClear, ""},
-		{"stale", ca.crl(t, crlOpts{thisUpdate: crlNow.Add(-10 * 24 * time.Hour), nextUpdate: crlNow.Add(-time.Hour)}), u, nil, RevocationUnknown, "stale"},
-		{"from the future", ca.crl(t, crlOpts{thisUpdate: crlNow.Add(time.Hour), nextUpdate: crlNow.Add(48 * time.Hour)}), u, nil, RevocationUnknown, "in the future"},
-		{"same name, another key", ca.crl(t, crlOpts{signer: other}), u, nil, RevocationUnknown, "signature does not verify"},
-		{"another issuer", ca.crl(t, crlOpts{signer: stranger}), u, nil, RevocationUnknown, "is not the certificate's issuer"},
-		{"no issuer among the candidates", ca.crl(t, crlOpts{}), u, []*x509.Certificate{other.cert, stranger.cert}, RevocationUnknown, "no certificate in the chain"},
-		{"not a CRL", []byte("not a CRL"), u, nil, RevocationUnknown, "does not parse"},
+		{"not listed", ca.crl(t, crlOpts{entries: strangers}), u, RevocationClear, "not on the CA's CRL"},
+		{"listed", ca.crl(t, crlOpts{entries: mine}), u, RevocationRevoked, "cessationOfOperation"},
+		{"listed without a reason", ca.crl(t, crlOpts{entries: []x509.RevocationListEntry{entry(0x1234, 0)}}), u, RevocationRevoked, "unspecified"},
+		{"shard names this URL", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, []int{1}, false)}}), u, RevocationClear, ""},
+		{"shard names another URL", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{"http://crl.example/91.crl"}, []int{1}, false)}}), u, RevocationUnknown, "not " + u},
+		{"shard names no URL", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, nil, []int{1}, false)}}), u, RevocationUnknown, "names no URL"},
+		{"shard names an empty list", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{}, []int{1}, false)}}), u, RevocationUnknown, "names no URL"},
+		{"indirect", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, []int{4}, false)}}), u, RevocationUnknown, "indirect"},
+		{"some reasons only", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, nil, true)}}), u, RevocationUnknown, "some revocation reasons"},
+		{"CA certificates only", ca.crl(t, crlOpts{extra: []pkix.Extension{idpExt(t, []string{u}, []int{2}, false)}}), u, RevocationUnknown, "only CA"},
+		{"relative name", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: oidIssuingDistributionPoint, Critical: true, Value: []byte{0x30, 0x04, 0xa0, 0x02, 0xa1, 0x00}}}}), u, RevocationUnknown, "relative"},
+		{"malformed shard", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: oidIssuingDistributionPoint, Critical: true, Value: []byte{0x30, 0x01}}}}), u, RevocationUnknown, "malformed"},
+		{"delta", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: oidDeltaCRLIndicator, Critical: true, Value: []byte{0x02, 0x01, 0x05}}}}), u, RevocationUnknown, "delta"},
+		{"unknown critical extension", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: []int{1, 2, 3, 4}, Critical: true, Value: []byte{0x05, 0x00}}}}), u, RevocationUnknown, "critical extension"},
+		{"unknown non-critical extension", ca.crl(t, crlOpts{extra: []pkix.Extension{{Id: []int{1, 2, 3, 4}, Value: []byte{0x05, 0x00}}}}), u, RevocationClear, ""},
+		{"stale", ca.crl(t, crlOpts{thisUpdate: crlNow.Add(-10 * 24 * time.Hour), nextUpdate: crlNow.Add(-time.Hour)}), u, RevocationUnknown, "stale"},
+		{"from the future", ca.crl(t, crlOpts{thisUpdate: crlNow.Add(time.Hour), nextUpdate: crlNow.Add(48 * time.Hour)}), u, RevocationUnknown, "in the future"},
+		{"same name, another key", ca.crl(t, crlOpts{signer: other}), u, RevocationUnknown, "signature does not verify"},
+		{"another issuer", ca.crl(t, crlOpts{signer: stranger}), u, RevocationUnknown, "is not the certificate's issuer"},
+		{"not a CRL", []byte("not a CRL"), u, RevocationUnknown, "does not parse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cands := tc.candidates
-			if cands == nil {
-				// The real issuer among decoys, and the leaf itself, which must not be
-				// taken for its own issuer.
-				cands = []*x509.Certificate{ca.leaf, stranger.cert, ca.cert}
-			}
-			got := JudgeCRL(tc.der, tc.url, ca.leaf, cands, crlNow)
+			got := JudgeCRL(tc.der, tc.url, ca.leaf, ca.cert, crlNow)
 			if got.State != tc.want || !strings.Contains(got.Detail, tc.detail) {
 				t.Fatalf("got %s (%s), want %s containing %q", got.State, got.Detail, tc.want, tc.detail)
 			}
@@ -209,28 +203,50 @@ func TestJudgeCRL(t *testing.T) {
 	}
 }
 
+// chainsOf is one source's certificates, as a record or a handshake gives them.
+func chainsOf(cs ...*x509.Certificate) [][]*x509.Certificate { return [][]*x509.Certificate{cs} }
+
+func rootsOf(cs ...*x509.Certificate) *x509.CertPool {
+	p := x509.NewCertPool()
+	for _, c := range cs {
+		p.AddCert(c)
+	}
+	return p
+}
+
+func atCRLNow() time.Time { return crlNow }
+
 func TestRevocationChecker(t *testing.T) {
 	var hits atomic.Int32
 	var body []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		if r.URL.Path != "/90.crl" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Write(body)
-	}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/90.crl", func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.Write(body) })
+	mux.HandleFunc("/moved.crl", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/90.crl", http.StatusFound) })
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	ca := newCRLCA(t, "CA", srv.URL+"/90.crl")
+	missing := newCRLCA(t, "CA 2", srv.URL+"/91.crl")
+	none := newCRLCA(t, "CA 3", "")
+	moved := newCRLCA(t, "CA 4", srv.URL+"/moved.crl")
+	untrusted := newCRLCA(t, "CA 5", srv.URL+"/90.crl")
 	body = ca.crl(t, crlOpts{entries: []x509.RevocationListEntry{{SerialNumber: big.NewInt(0x5678), RevocationTime: crlNow.Add(-time.Hour)}}})
-	check := NewRevocationChecker(srv.Client(), func() time.Time { return crlNow })
+	check := NewRevocationChecker(RevocationOptions{Client: srv.Client(), Now: atCRLNow,
+		Roots: rootsOf(ca.cert, missing.cert, none.cert, moved.cert)})
 	ctx := context.Background()
 
-	if got := check(ctx, ca.leaf, []*x509.Certificate{ca.cert}); got.State != RevocationClear || got.URL != srv.URL+"/90.crl" {
+	// A certificate no trusted CA issued names its URL itself: it must not be fetched.
+	if got := check(ctx, untrusted.leaf, chainsOf(untrusted.cert)); got.State != RevocationUnknown || !strings.Contains(got.Detail, "does not chain to a trusted CA") {
+		t.Errorf("untrusted issuer: %+v", got)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("a URL from an untrusted certificate was fetched")
+	}
+
+	if got := check(ctx, ca.leaf, chainsOf(ca.cert)); got.State != RevocationClear || got.URL != srv.URL+"/90.crl" {
 		t.Fatalf("leaf: %+v", got)
 	}
 	revoked := ca.issue(t, big.NewInt(0x5678), crlNow.Add(-48*time.Hour), crlNow.Add(30*24*time.Hour))
-	if got := check(ctx, revoked, []*x509.Certificate{ca.cert}); got.State != RevocationRevoked {
+	if got := check(ctx, revoked, chainsOf(ca.cert)); got.State != RevocationRevoked {
 		t.Fatalf("revoked leaf: %+v", got)
 	}
 	if n := hits.Load(); n != 1 {
@@ -241,22 +257,110 @@ func TestRevocationChecker(t *testing.T) {
 	if got := check(ctx, expired, nil); got.State != RevocationExpired {
 		t.Errorf("expired leaf: %+v", got)
 	}
-	if n := hits.Load(); n != 1 {
-		t.Errorf("an expired certificate's CRL was fetched")
-	}
-
-	missing := newCRLCA(t, "CA", srv.URL+"/91.crl")
-	if got := check(ctx, missing.leaf, []*x509.Certificate{missing.cert}); got.State != RevocationUnknown || !strings.Contains(got.Detail, "404") {
+	if got := check(ctx, missing.leaf, chainsOf(missing.cert)); got.State != RevocationUnknown || !strings.Contains(got.Detail, "404") {
 		t.Errorf("unreachable CRL: %+v", got)
 	}
-	none := newCRLCA(t, "CA", "")
-	if got := check(ctx, none.leaf, []*x509.Certificate{none.cert}); got.State != RevocationUnknown || !strings.Contains(got.Detail, "names no CRL") {
+	if got := check(ctx, none.leaf, chainsOf(none.cert)); got.State != RevocationUnknown || !strings.Contains(got.Detail, "names no CRL") {
 		t.Errorf("no CRL named: %+v", got)
+	}
+	if got := check(ctx, moved.leaf, chainsOf(moved.cert)); got.State != RevocationUnknown || !strings.Contains(got.Detail, "302") {
+		t.Errorf("redirected CRL: %+v", got)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("%d fetches, want 1: an expired certificate's CRL or a redirect was fetched", n)
+	}
+}
+
+// Anyone can file a record. One that puts a forged issuer beside a revoked certificate
+// (the CA's name and public key, without its CRL-signing right), or a pile of
+// certificates named like the CA, must not turn the result into unknown.
+func TestRevocationCheckerForgedIssuer(t *testing.T) {
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
+	defer srv.Close()
+	ca := newCRLCA(t, "CA", srv.URL+"/90.crl")
+	body = ca.crl(t, crlOpts{entries: []x509.RevocationListEntry{{SerialNumber: ca.leaf.SerialNumber, RevocationTime: crlNow.Add(-time.Hour)}}})
+
+	attacker := newCRLCA(t, "CA", "")
+	forge := func(pub *ecdsa.PublicKey, serial int64) *x509.Certificate {
+		tmpl := *ca.cert
+		tmpl.SerialNumber, tmpl.KeyUsage = big.NewInt(serial), x509.KeyUsageCertSign
+		der, err := x509.CreateCertificate(rand.Reader, &tmpl, attacker.cert, pub, attacker.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	forged := forge(&ca.key.PublicKey, 99)
+	if err := ca.leaf.CheckSignatureFrom(forged); err != nil {
+		t.Fatalf("the forged issuer does not verify the leaf, so this tests nothing: %v", err)
+	}
+	var pile []*x509.Certificate // more than crypto/x509 will try for one path
+	for i := range int64(150) {
+		pile = append(pile, forge(&attacker.key.PublicKey, 1000+i))
+	}
+	for name, chains := range map[string][][]*x509.Certificate{
+		"before the issuer":  chainsOf(forged, ca.cert),
+		"in its own record":  {{forged}, {ca.cert}},
+		"a pile in a record": {pile, {ca.cert}},
+	} {
+		check := NewRevocationChecker(RevocationOptions{Client: srv.Client(), Now: atCRLNow, Roots: rootsOf(ca.cert)})
+		if got := check(context.Background(), ca.leaf, chains); got.State != RevocationRevoked {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// A CA that does not answer costs a bounded part of the run, once, and leaves the
+// other CAs' certificates checked.
+func TestRevocationCheckerStalledHost(t *testing.T) {
+	release := make(chan struct{})
+	var stalls atomic.Int32
+	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stalls.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer stuck.Close()
+	defer close(release)
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
+	defer srv.Close()
+	a := newCRLCA(t, "Stuck CA", stuck.URL+"/1.crl")
+	b := newCRLCA(t, "Stuck CA 2", stuck.URL+"/2.crl")
+	ok := newCRLCA(t, "CA", srv.URL+"/90.crl")
+	body = ok.crl(t, crlOpts{})
+
+	const run = 4 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), run)
+	defer cancel()
+	check := NewRevocationChecker(RevocationOptions{Now: atCRLNow, Roots: rootsOf(a.cert, b.cert, ok.cert)})
+	start := time.Now()
+	if got := check(ctx, a.leaf, chainsOf(a.cert)); got.State != RevocationUnknown {
+		t.Errorf("stalled: %+v", got)
+	}
+	if got := check(ctx, b.leaf, chainsOf(b.cert)); got.State != RevocationUnknown || !strings.Contains(got.Detail, "did not answer in time earlier") {
+		t.Errorf("same host, another shard: %+v", got)
+	}
+	if got := check(ctx, ok.leaf, chainsOf(ok.cert)); got.State != RevocationClear {
+		t.Errorf("another CA: %+v", got)
+	}
+	if d := time.Since(start); d > run/2 {
+		t.Errorf("one stalled host took %s of a %s run", d, run)
+	}
+	if n := stalls.Load(); n != 1 {
+		t.Errorf("the stalled host was asked %d times, want once", n)
 	}
 }
 
 // A revoked certificate is `revoked` whatever its records conclude, and the issuer is
-// looked for among the certificates every record carries.
+// looked for in the chain each record carries.
 func TestVerifyArchivedCertRevoked(t *testing.T) {
 	ca := newCRLCA(t, "CA", "http://crl.example/90.crl")
 	certSum := sha256.Sum256(ca.leaf.Raw)
@@ -276,11 +380,11 @@ func TestVerifyArchivedCertRevoked(t *testing.T) {
 		dir + quoteName:                    {Data: quote},
 	}
 	var gotLeaf *x509.Certificate
-	var gotCands []*x509.Certificate
+	var gotChains [][]*x509.Certificate
 	cfg := ArchiveConfig{
 		VerifyQuote: func(raw, capture []byte, floor time.Time) (time.Time, bool, error) { return floor, true, nil },
-		Revocation: func(leaf *x509.Certificate, candidates []*x509.Certificate) RevocationCheck {
-			gotLeaf, gotCands = leaf, candidates
+		Revocation: func(leaf *x509.Certificate, chains [][]*x509.Certificate) RevocationCheck {
+			gotLeaf, gotChains = leaf, chains
 			return RevocationCheck{State: RevocationRevoked, RevokedAt: crlNow, Reason: "cessationOfOperation"}
 		},
 	}
@@ -291,12 +395,12 @@ func TestVerifyArchivedCertRevoked(t *testing.T) {
 	if res.Status != Revoked || res.Revocation == nil || res.Revocation.State != RevocationRevoked {
 		t.Fatalf("status %s, revocation %+v", res.Status, res.Revocation)
 	}
-	if !gotLeaf.Equal(ca.leaf) || len(gotCands) != 1 || !gotCands[0].Equal(ca.cert) {
-		t.Errorf("checked leaf %v with candidates %v", gotLeaf != nil, len(gotCands))
+	if !gotLeaf.Equal(ca.leaf) || len(gotChains) != 1 || len(gotChains[0]) != 1 || !gotChains[0][0].Equal(ca.cert) {
+		t.Errorf("checked leaf %v with %d chain(s)", gotLeaf != nil, len(gotChains))
 	}
 
 	// Not revoked: the records decide, as before.
-	cfg.Revocation = func(*x509.Certificate, []*x509.Certificate) RevocationCheck {
+	cfg.Revocation = func(*x509.Certificate, [][]*x509.Certificate) RevocationCheck {
 		return RevocationCheck{State: RevocationClear}
 	}
 	if res, _ = VerifyArchivedCert(fsys, "router-api.0g.ai", certHex, cfg); res.Status == Revoked || res.Revocation == nil {

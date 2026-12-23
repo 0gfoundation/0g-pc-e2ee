@@ -1116,8 +1116,7 @@ func (c *Checker) checkServedCert(ctx context.Context, sess *session, host, name
 	rep.CertMatch = compareCert(leaf, bundle)
 	rep.ChainTrustErr = verifyChainTrust(leaf, served[1:], name, c.cfg.Roots)
 	if c.cfg.Revocation != nil {
-		candidates := append(append([]*x509.Certificate(nil), served[1:]...), bundle...)
-		rc := c.cfg.Revocation(ctx, leaf, candidates)
+		rc := c.cfg.Revocation(ctx, leaf, [][]*x509.Certificate{served[1:], bundle})
 		rep.Revocation = &rc
 	}
 }

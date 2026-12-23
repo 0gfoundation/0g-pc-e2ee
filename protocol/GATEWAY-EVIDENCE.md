@@ -112,7 +112,8 @@ MUST be rejected.
 ### 3.5 Certificate file
 
 `cert-<domain>.pem` is one or more PEM `CERTIFICATE` blocks; the first is the leaf.
-The rest SHOULD be the chain the CA returned with it: §6.4 needs the leaf's issuer.
+The rest SHOULD be the chain the CA returned with it: §6.4 needs a path from the leaf
+to a root.
 The leaf's `subjectAltName` MUST contain `domain` as an exact DNS name (a wildcard
 does not satisfy it).
 
@@ -420,13 +421,12 @@ How the steps line up with the live check's
 | Status | Condition |
 |--------|-----------|
 | `revoked` | the CA has revoked the certificate (§6.4), whatever its records conclude |
-| `attested` | at least one record passes |
-| `attestation_incomplete` | records exist, none passes, at least one is incomplete |
+| `attested` | at least one record passes, and §6.4 finds `not_revoked` or `expired` |
+| `attestation_incomplete` | records exist and none passes, at least one being incomplete; or one passes, but §6.4 is `unknown` or was not run |
 | `attestation_failed` | records exist and every one fails |
 | `no_record` | no record for the certificate |
 
-Only `attested` is a positive result, and only while §6.4 does not find the
-certificate revoked. A failing record next to a passing one does not change
+Only `attested` is a positive result. A failing record next to a passing one does not change
 `attested` — anyone can write a record (§5.1) — but a verifier MUST report it.
 For the CT monitor, `attested` replaces today's `bundle_unverified`;
 `attestation_incomplete`, `attestation_failed` and `no_record` fail the run, as
@@ -450,9 +450,17 @@ certificate), once per certificate, not per record:
    certificates from their CRLs (RFC 5280 §3.3), so the CRL says nothing about them.
 2. **The CRL.** The first `http` or `https` URI among the leaf's CRL distribution
    points. A leaf that names none: `unknown`.
-3. **The issuer.** Among the certificates the records carry beside the leaf (§3.5),
-   the one whose key verifies the leaf's signature. Whoever holds that key is the CA
-   for this certificate, so neither its name nor its own chain matters. None: `unknown`.
+3. **The issuer.** The certificate above the leaf on a path to a root the verifier
+   trusts, built with what a record carries beside the leaf (§3.5) and valid at the
+   evaluation time. No path: `unknown`, and nothing is fetched. A key that verifies the
+   leaf's signature is not enough: anyone can file a record, with a certificate in it
+   that carries the CA's public key but not its right to sign CRLs. The verifier MUST
+   try each record's chain on its own, so that one record cannot spoil another's. The
+   path also decides whether to use the URI at all: an untrusted certificate names
+   whatever address its signer chose, one on the verifier's own network included. For
+   the same reason a redirect is not followed. The verifier MUST bound the size of a
+   CRL and the time it waits for one, so that a CA that does not answer leaves the
+   other certificates' checks room to run.
 4. **The CRL is the CA's, current, and complete for this certificate**, or the
    result is `unknown`:
    - its issuer name equals the leaf's issuer name, byte for byte, and its signature
@@ -461,7 +469,8 @@ certificate), once per certificate, not per record:
      tolerated), `nextUpdate` is present, and the evaluation time is before it;
    - it is not a delta CRL;
    - if it carries an issuing distribution point (RFC 5280 §5.2.5), that names the
-     URI it was fetched from as a full name, and is not indirect, not restricted to
+     URI it was fetched from as a full name (an extension that names no URI does not
+     qualify), and is not indirect, not restricted to
      some reasons, and not restricted to CA or attribute certificates. A sharded CA's
      other shards are validly signed too: without this, a shard that does not list
      the certificate could stand in for the one that does;
@@ -470,11 +479,12 @@ certificate), once per certificate, not per record:
    entry's revocation time, with its reason (`unspecified` when it carries none).
    Otherwise `not_revoked`.
 
-`unknown` never passes silently. It does not change the status, which is about the
-records, but a verifier MUST report it, and MUST NOT present an `attested`
-certificate whose revocation is `unknown` as fully verified (`pcverify cert` exits 3,
-as for `attestation_incomplete`). An unreachable CRL is not evidence against the
-certificate. A verifier that skips the check by request reports that it did not run.
+`unknown` never passes silently: a certificate that would be `attested` is
+`attestation_incomplete` instead (§6.3), and the verifier MUST report why. An
+unreachable CRL is not evidence against the certificate, so it fails nothing. A
+verifier that skips the check by request treats a certificate that has not expired the
+same way (`not_checked`): a reader of the status alone must not take it for one whose
+revocation was looked up.
 
 What this does not cover:
 
@@ -793,7 +803,7 @@ directory says how the set is generated.
 | `app-compose/` files named by their SHA-256 (§5.1) | by construction | recomputes (§4) |
 | `index.json` lists every record (§5.3) | SHOULD | MUST NOT rely on it for completeness; takes only paths from it |
 | every remaining step (V2–V6) | MAY, for early warning | **MUST** |
-| the CA has not revoked the certificate (§6.4) | — | **MUST**, except by request, which it reports |
+| the CA has not revoked the certificate (§6.4) | — | **MUST**; skipped by request, the certificate is at best `attestation_incomplete` |
 
 ## 11. Open questions
 

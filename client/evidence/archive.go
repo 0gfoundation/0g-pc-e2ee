@@ -111,9 +111,10 @@ type ArchiveConfig struct {
 	// when the stand-in decides.
 	OSImages []OSImage
 	// Revocation, when set, checks the certificate against its CA's CRL (§6.4): leaf,
-	// and the certificates its records carry, one of which should be its issuer. Nil:
-	// not checked (tests, offline runs); CertResult.Revocation is then nil.
-	Revocation func(leaf *x509.Certificate, candidates []*x509.Certificate) RevocationCheck
+	// and the rest of each record's certificate file. Nil: the status is the records'
+	// alone and CertResult.Revocation is nil (the §9 vectors). A run asked to skip the
+	// check sets SkipRevocation instead, so that the result says so.
+	Revocation func(leaf *x509.Certificate, chains [][]*x509.Certificate) RevocationCheck
 	// Registry, when set, checks a record against the registry (§8) for a certificate
 	// issued at issued (zero: the leaf embeds no SCT). It decides V4 and V6 for every
 	// certificate it covers; the stand-in decides the rest. Nil: the stand-in decides
@@ -157,7 +158,7 @@ type RecordResult struct {
 	OSImageApproval *registry.Verdict
 
 	// chain is the record's certificate file, leaf first, once V1 has found that it
-	// holds the certificate under test: where §6.4 looks for the issuer.
+	// holds the certificate under test: what §6.4 builds the path to the CA from.
 	chain []*x509.Certificate
 }
 
@@ -199,24 +200,29 @@ func VerifyArchivedCert(fsys fs.FS, domain, certSHA256 string, cfg ArchiveConfig
 	}
 	res.Status = certStatus(res.Records)
 	if cfg.Revocation != nil {
-		if leaf, candidates := revocationInput(res.Records); leaf != nil {
-			rc := cfg.Revocation(leaf, candidates)
+		if leaf, chains := revocationInput(res.Records); leaf != nil {
+			rc := cfg.Revocation(leaf, chains)
 			res.Revocation = &rc
-			if rc.State == RevocationRevoked {
+			switch {
+			case rc.State == RevocationRevoked:
 				res.Status = Revoked
+			case rc.State.Undecided() && res.Status == Attested:
+				// The status is what readers of a result act on, so it must not say
+				// attested for a certificate that may be revoked.
+				res.Status = AttestationIncomplete
 			}
 		}
 	}
 	return res, nil
 }
 
-// revocationInput is the certificate under test and every other certificate its
-// records carry, from the records whose V1 found the certificate. Anyone can file a
-// record, so a record's chain is only a list of candidates: §6.4 takes as issuer the
-// one whose key verifies the leaf.
-func revocationInput(recs []RecordResult) (*x509.Certificate, []*x509.Certificate) {
+// revocationInput is the certificate under test and the chain each record carries
+// beside it, from the records whose V1 found the certificate. Anyone can file a record,
+// so the chains are kept apart: §6.4 needs one of them to lead to a trusted CA, and
+// what another holds must not get in its way.
+func revocationInput(recs []RecordResult) (*x509.Certificate, [][]*x509.Certificate) {
 	var leaf *x509.Certificate
-	var candidates []*x509.Certificate
+	var chains [][]*x509.Certificate
 	for _, r := range recs {
 		if len(r.chain) == 0 {
 			continue
@@ -224,9 +230,9 @@ func revocationInput(recs []RecordResult) (*x509.Certificate, []*x509.Certificat
 		if leaf == nil {
 			leaf = r.chain[0]
 		}
-		candidates = append(candidates, r.chain[1:]...)
+		chains = append(chains, r.chain[1:])
 	}
-	return leaf, candidates
+	return leaf, chains
 }
 
 // certStatus aggregates record outcomes (§6.3).

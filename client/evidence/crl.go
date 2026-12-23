@@ -2,7 +2,7 @@ package evidence
 
 // crl.go is the certificate-revocation check of protocol/GATEWAY-EVIDENCE.md §6.4:
 // has the CA revoked the certificate under test, read from the CRL the certificate
-// names and verified with the key that signed the certificate.
+// names and verified with the CA that issued the certificate.
 
 import (
 	"bytes"
@@ -30,17 +30,28 @@ const (
 	// RevocationRevoked: the CA's current CRL lists the certificate. It fails from RevokedAt.
 	RevocationRevoked RevocationState = "revoked"
 	// RevocationUnknown: the certificate has not expired and the check could not
-	// decide (no CRL named, unreachable, stale, not verifiable, not covering it).
+	// decide (no CRL named, no path to a trusted CA, or a CRL that is
+	// unreachable, stale, not verifiable or not covering it).
 	RevocationUnknown RevocationState = "unknown"
 	// RevocationExpired: the certificate is past notAfter. CAs drop expired
 	// certificates from their CRLs, so the CRL no longer says anything about it.
 	RevocationExpired RevocationState = "expired"
+	// RevocationSkipped: the certificate has not expired and the caller asked not to
+	// check it (SkipRevocation). Like RevocationUnknown, not a pass.
+	RevocationSkipped RevocationState = "not_checked"
 )
+
+// Undecided reports whether the check left open if the certificate is revoked: it
+// could not decide, or was skipped. Neither is evidence against the certificate, and
+// neither lets it count as fully verified.
+func (s RevocationState) Undecided() bool {
+	return s == RevocationUnknown || s == RevocationSkipped
+}
 
 // RevocationCheck is the result of checking one certificate against its CA's CRL.
 type RevocationCheck struct {
 	State RevocationState
-	// URL is the CRL that was read, when the certificate names one.
+	// URL is the CRL the certificate names, when the check got as far as reading it off.
 	URL string
 	// RevokedAt and Reason are the CRL entry's, when State is RevocationRevoked. Reason is the
 	// RFC 5280 CRLReason name; "unspecified" when the entry carries none.
@@ -52,9 +63,18 @@ type RevocationCheck struct {
 	Detail string
 }
 
-// maxCRLBytes bounds a CRL download. Let's Encrypt shards its CRLs (a few hundred
-// kilobytes each); a mass revocation can make one much larger, so the bound is generous.
-const maxCRLBytes = 64 << 20
+const (
+	// maxCRLBytes bounds one CRL download. Let's Encrypt shards its CRLs (a few hundred
+	// kilobytes each); a mass revocation can make one much larger.
+	maxCRLBytes = 16 << 20
+	// maxCRLCache bounds what one checker keeps for reuse. A CRL past it is still
+	// judged, and fetched again if another certificate names it.
+	maxCRLCache = 64 << 20
+	// crlFetchTimeout bounds one CRL download, which also never takes more than a
+	// quarter of the time the run has left: a CA that does not answer must not use up
+	// the time the other certificates' checks need.
+	crlFetchTimeout = 10 * time.Second
+)
 
 // crlClockSkew tolerates a verifier clock slightly behind the CA's.
 const crlClockSkew = 5 * time.Minute
@@ -92,30 +112,51 @@ func CRLURL(leaf *x509.Certificate) (string, error) {
 	return "", errors.New("the certificate names no CRL distribution point")
 }
 
-// issuerOf is the certificate in candidates whose key signed leaf. Whoever holds that
-// key is the CA for this certificate, so the CRL must verify with it; nothing else
-// about the candidate (its name, its own chain) matters here.
-func issuerOf(leaf *x509.Certificate, candidates []*x509.Certificate) *x509.Certificate {
-	for _, c := range candidates {
-		if c != nil && !c.Equal(leaf) && leaf.CheckSignatureFrom(c) == nil {
-			return c
+// issuingCA is the CA certificate that signed leaf: the second certificate of a path
+// from leaf to one of roots (the system's when nil), valid at now. chains are the
+// certificate lists that may complete that path, one per source.
+//
+// Verifying the leaf's signature is not enough to name the issuer. Anyone can file a
+// record, so anyone can put beside the leaf a certificate that carries the CA's public
+// key but not its CRL-signing right, or another key the same signature verifies under;
+// taking it for the issuer would turn a revoked certificate's result into unknown. A
+// path to a root holds only certificates a CA issued. Each chain is tried on its own,
+// so what one record carries cannot spoil another's.
+func issuingCA(leaf *x509.Certificate, chains [][]*x509.Certificate, roots *x509.CertPool, now time.Time) (*x509.Certificate, error) {
+	err := errors.New("no certificate chain was given")
+	for _, chain := range chains {
+		pool := x509.NewCertPool()
+		for _, c := range chain {
+			if c != nil {
+				pool.AddCert(c)
+			}
 		}
+		paths, verr := leaf.Verify(x509.VerifyOptions{
+			Roots: roots, Intermediates: pool, CurrentTime: now,
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		})
+		if verr != nil {
+			err = verr
+			continue
+		}
+		for _, path := range paths {
+			if len(path) > 1 {
+				return path[1], nil
+			}
+		}
+		err = errors.New("the certificate is itself a root")
 	}
-	return nil
+	return nil, err
 }
 
-// JudgeCRL decides §6.4 for leaf from der, the CRL read from crlURL. candidates are
-// certificates that may include leaf's issuer (the chain a record or a handshake
-// carried). now is the evaluation time.
-func JudgeCRL(der []byte, crlURL string, leaf *x509.Certificate, candidates []*x509.Certificate, now time.Time) RevocationCheck {
+// JudgeCRL decides §6.4 for leaf from der, the CRL read from crlURL. issuer is the CA
+// certificate that signed leaf, already verified to a trusted root (issuingCA). now is
+// the evaluation time.
+func JudgeCRL(der []byte, crlURL string, leaf, issuer *x509.Certificate, now time.Time) RevocationCheck {
 	rc := RevocationCheck{State: RevocationUnknown, URL: crlURL}
 	unknown := func(format string, a ...any) RevocationCheck {
 		rc.State, rc.Detail = RevocationUnknown, fmt.Sprintf(format, a...)
 		return rc
-	}
-	issuer := issuerOf(leaf, candidates)
-	if issuer == nil {
-		return unknown("no certificate in the chain verifies the leaf's signature, so the CRL cannot be verified")
 	}
 	crl, err := x509.ParseRevocationList(der)
 	if err != nil {
@@ -179,7 +220,12 @@ func crlCovers(crl *x509.RevocationList, crlURL string) error {
 			case idp.relativeName:
 				return errors.New("CRL names its distribution point relative to its issuer, which this verifier does not resolve")
 			}
-			if len(idp.uris) > 0 && !contains(idp.uris, crlURL) {
+			// An extension that names no URL says the CRL is partial without saying
+			// which part it is, so it does not match either.
+			if len(idp.uris) == 0 {
+				return errors.New("CRL has an issuing distribution point that names no URL, so what it covers is not known")
+			}
+			if !contains(idp.uris, crlURL) {
 				return fmt.Errorf("CRL is for %v, not %s", idp.uris, crlURL)
 			}
 		case ext.Id.Equal(oidAuthorityKeyID), ext.Id.Equal(oidCRLNumber):
@@ -266,18 +312,55 @@ func parseIssuingDistributionPoint(v []byte) (idp issuingDistributionPoint, err 
 	return idp, nil
 }
 
-// RevocationChecker runs §6.4 for one certificate: leaf, and certificates that may
-// include its issuer.
-type RevocationChecker func(ctx context.Context, leaf *x509.Certificate, candidates []*x509.Certificate) RevocationCheck
+// RevocationChecker runs §6.4 for one certificate: leaf, and certificate lists that may
+// link it to a root, one per source (a record's certificate file, a handshake).
+type RevocationChecker func(ctx context.Context, leaf *x509.Certificate, chains [][]*x509.Certificate) RevocationCheck
 
-// NewRevocationChecker fetches CRLs with client (http.DefaultClient when nil) and
-// judges them at now() (time.Now when nil). Each CRL is fetched once per checker, so
-// a run over many certificates of one shard reads it once; the bytes are judged again
-// for every certificate.
-func NewRevocationChecker(client *http.Client, now func() time.Time) RevocationChecker {
-	if client == nil {
-		client = http.DefaultClient
+// RevocationOptions are NewRevocationChecker's settings. The zero value is the default.
+type RevocationOptions struct {
+	// Client fetches the CRLs. Its timeout and redirect policy are not used: each
+	// download has its own bound, and a redirect is not followed. Nil: http.DefaultClient.
+	Client *http.Client
+	// Roots are the CAs a certificate must chain to. Nil: the system's.
+	Roots *x509.CertPool
+	// Now is the evaluation time. Nil: time.Now.
+	Now func() time.Time
+}
+
+func expiredCheck(leaf *x509.Certificate, now time.Time) (RevocationCheck, bool) {
+	if now.Before(leaf.NotAfter) {
+		return RevocationCheck{}, false
 	}
+	return RevocationCheck{State: RevocationExpired, Detail: fmt.Sprintf(
+		"expired %s; CAs drop expired certificates from their CRLs", leaf.NotAfter.UTC().Format(time.RFC3339))}, true
+}
+
+// SkipRevocation is the checker of a run asked not to check: it fetches nothing and
+// says so, so that a skipped check is reported as one rather than left out.
+func SkipRevocation(_ context.Context, leaf *x509.Certificate, _ [][]*x509.Certificate) RevocationCheck {
+	if rc, expired := expiredCheck(leaf, time.Now()); expired {
+		return rc
+	}
+	return RevocationCheck{State: RevocationSkipped, Detail: "not checked, as asked"}
+}
+
+// NewRevocationChecker fetches each CRL once per checker, so a run over many
+// certificates of one shard reads it once; the bytes are judged again for every
+// certificate.
+//
+// A CRL is fetched only for a certificate that chains to a trusted root. The archive
+// is open to anyone's records, and a certificate's CRL URL is whatever its signer
+// wrote: without that rule a self-signed certificate could send the verifier to any
+// address, one on its own network included. For the same reason redirects are not
+// followed. A host that let a download time out is not asked again.
+func NewRevocationChecker(o RevocationOptions) RevocationChecker {
+	client := http.Client{}
+	if o.Client != nil {
+		client = *o.Client
+	}
+	client.Timeout = 0 // fetchCRL's context bounds it
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	now := o.Now
 	if now == nil {
 		now = time.Now
 	}
@@ -286,31 +369,58 @@ func NewRevocationChecker(client *http.Client, now func() time.Time) RevocationC
 		err error
 	}
 	var mu sync.Mutex
-	cache := map[string]*fetched{}
-	return func(ctx context.Context, leaf *x509.Certificate, candidates []*x509.Certificate) RevocationCheck {
+	cache := map[string]fetched{}
+	cached := 0
+	stalled := map[string]error{} // by host
+	get := func(ctx context.Context, u string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if f, ok := cache[u]; ok {
+			return f.der, f.err
+		}
+		p, err := url.Parse(u)
+		if err != nil {
+			return nil, err
+		}
+		if err := stalled[p.Host]; err != nil {
+			return nil, fmt.Errorf("%s did not answer in time earlier in this run (%w)", p.Host, err)
+		}
+		limit := crlFetchTimeout
+		if d, ok := ctx.Deadline(); ok {
+			limit = min(limit, time.Until(d)/4)
+		}
+		fctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		der, err := fetchCRL(fctx, &client, u)
+		switch {
+		case err != nil && ctx.Err() != nil: // the run ended, which says nothing about the CA
+		case err != nil && fctx.Err() != nil:
+			stalled[p.Host] = err
+		case cached+len(der) <= maxCRLCache:
+			cache[u] = fetched{der, err}
+			cached += len(der)
+		}
+		return der, err
+	}
+	return func(ctx context.Context, leaf *x509.Certificate, chains [][]*x509.Certificate) RevocationCheck {
 		t := now()
-		if !t.Before(leaf.NotAfter) {
-			return RevocationCheck{State: RevocationExpired, Detail: fmt.Sprintf(
-				"expired %s; CAs drop expired certificates from their CRLs", leaf.NotAfter.UTC().Format(time.RFC3339))}
+		if rc, expired := expiredCheck(leaf, t); expired {
+			return rc
 		}
 		u, err := CRLURL(leaf)
 		if err != nil {
 			return RevocationCheck{State: RevocationUnknown, Detail: err.Error()}
 		}
-		mu.Lock()
-		f, ok := cache[u]
-		if !ok {
-			f = &fetched{}
-			f.der, f.err = fetchCRL(ctx, client, u)
-			if f.err == nil || ctx.Err() == nil {
-				cache[u] = f
-			}
+		issuer, err := issuingCA(leaf, chains, o.Roots, t)
+		if err != nil {
+			return RevocationCheck{State: RevocationUnknown, URL: u, Detail: fmt.Sprintf(
+				"CRL not fetched: the certificate does not chain to a trusted CA: %v", err)}
 		}
-		mu.Unlock()
-		if f.err != nil {
-			return RevocationCheck{State: RevocationUnknown, URL: u, Detail: fmt.Sprintf("CRL not obtained: %v", f.err)}
+		der, err := get(ctx, u)
+		if err != nil {
+			return RevocationCheck{State: RevocationUnknown, URL: u, Detail: fmt.Sprintf("CRL not obtained: %v", err)}
 		}
-		return JudgeCRL(f.der, u, leaf, candidates, t)
+		return JudgeCRL(der, u, leaf, issuer, t)
 	}
 }
 

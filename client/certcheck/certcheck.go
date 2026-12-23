@@ -43,11 +43,12 @@ type Options struct {
 	// OSImages are the stand-in's approved OS images. Nil: the embedded allowlist.
 	OSImages []evidence.OSImage
 	// NoRevocation skips the check of each certificate against its CA's CRL (§6.4),
-	// which otherwise runs for every certificate that has a record.
+	// which otherwise runs for every certificate that has a record. A certificate that
+	// has not expired is then at best attestation_incomplete.
 	NoRevocation bool
-	// Timeout bounds each request to GitHub, to Sigstore's TUF repository and to a CA's
-	// CRL. The
-	// registry reads share the deadline of the context given to Config.
+	// Timeout bounds each request to GitHub and to Sigstore's TUF repository. The
+	// registry reads share the deadline of the context given to Config; a CRL download
+	// has a shorter bound of its own (evidence.NewRevocationChecker).
 	Timeout time.Duration
 	// Log receives one line per approval source, as pcverify prints them. Nil: none.
 	Log io.Writer
@@ -115,13 +116,14 @@ func Config(ctx context.Context, o Options) (evidence.ArchiveConfig, error) {
 		}
 	}
 
+	// The CA's CRL, named by the certificate (§6.4). Fetched once per URL per run;
+	// a run over many certificates of one CRL shard reads it once.
+	check := evidence.RevocationChecker(evidence.SkipRevocation)
 	if !o.NoRevocation {
-		// The CA's CRL, named by the certificate (§6.4). Fetched once per URL per run;
-		// a run over many certificates of one CRL shard reads it once.
-		check := evidence.NewRevocationChecker(release.NewHTTPClient(o.Timeout), nil)
-		cfg.Revocation = func(leaf *x509.Certificate, candidates []*x509.Certificate) evidence.RevocationCheck {
-			return check(ctx, leaf, candidates)
-		}
+		check = evidence.NewRevocationChecker(evidence.RevocationOptions{})
+	}
+	cfg.Revocation = func(leaf *x509.Certificate, chains [][]*x509.Certificate) evidence.RevocationCheck {
+		return check(ctx, leaf, chains)
 	}
 
 	reg, err := newRegistry(o)

@@ -21,8 +21,8 @@ type Report struct {
 	CertSHA256 string         `json:"cert_sha256"`
 	Status     string         `json:"status"`  // attested, attestation_incomplete, attestation_failed, no_record, revoked
 	Records    []RecordReport `json:"records"` // passing records first: the status rests on them
-	// Revocation is the check against the CA's CRL (§6.4), when it ran: it needs a
-	// record holding the certificate, and is skipped by -no-revocation.
+	// Revocation is the check against the CA's CRL (§6.4). Absent when no record holds
+	// the certificate; its state is not_checked under -no-revocation.
 	Revocation *RevocationReport `json:"revocation,omitempty"`
 }
 
