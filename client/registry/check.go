@@ -42,6 +42,36 @@ type Verdict struct {
 	Backfilled bool
 }
 
+// State refines the outcome into what someone deploying or retiring the record acts on.
+// Of the rejections, only "absent" is a record to propose: the others are a record that
+// exists and is either on its way ("pending": published, not in force at the finalized
+// block yet) or never to be approved again ("revoked", "compromised", "retired";
+// proposing the same digest again would publish nothing).
+//
+//	approved | not_covered | unknown   the outcome itself
+//	absent                              no record for this digest
+//	pending                             a record that takes effect after the finalized block
+//	compromised | revoked | retired     a record that will not approve again
+//	rejected                            any other rejection
+func (v Verdict) State() string {
+	switch {
+	case v.Outcome != Rejected:
+		return string(v.Outcome)
+	case v.Record == nil:
+		return "absent"
+	case v.Record.CompromisedFrom != 0:
+		return "compromised"
+	case v.Record.Rev != 0:
+		return "revoked"
+	case v.Record.Eff > v.Finalized.Number:
+		return "pending"
+	case v.Record.Ret != 0:
+		return "retired"
+	default:
+		return string(Rejected)
+	}
+}
+
 // Registry checks records in one environment's registry.
 type Registry struct {
 	Env         string

@@ -598,6 +598,8 @@ repository admin:
 2. **Two environments** (Settings → Environments), `dns-staging` and `dns-mainnet`,
    each with:
    - secret `CF_API_TOKEN` — the token above;
+   - secret `ACME_REVOKE_KEY`, for **Certificate revoke** only
+     ([Revoking a retired release's certificates](#revoking-a-retired-releases-certificates));
    - *Deployment branches and tags*: `main` only;
    - *Required reviewers*, and *Allow administrators to bypass* cleared. Every run —
      `status` and dry runs included — then waits for an approval before it is
@@ -877,6 +879,82 @@ the platform built something other than what was asked for.
 The previous release's record stays until no CVM runs it: retire it (delete its
 line, label `registry-retire`) in a later pull request, after the old side is
 deleted and the rollback window has passed.
+Then revoke its certificates, below.
+
+### Revoking a retired release's certificates
+
+A certificate stays valid for up to 90 days, long after its CVM is deleted and its
+record retired. Its key was made in that CVM and is gone with it, but nothing public
+says so until the CA revokes the certificate: then its CRL does, `pcverify cert`
+reports it as `revoked`
+([GATEWAY-EVIDENCE.md §6.4](../../protocol/GATEWAY-EVIDENCE.md)), and browsers that
+check stop accepting it.
+
+[`.github/workflows/cert-revoke.yml`](../../.github/workflows/cert-revoke.yml) does
+it: Actions → **Certificate revoke** → *Run workflow*. In this order:
+
+1. the old side's CVM is deleted, and the rollback window has passed;
+2. its GATEWAY record is retired, and the retirement is final on chain;
+3. **Certificate revoke** with the release's compose hash in `composes`, as a dry run
+   (the default): the summary lists each certificate and what would happen to it;
+4. the same with `dry_run` cleared.
+
+With neither `composes` nor `certs` a dry run reports on every unexpired certificate
+the records have for the domain, which is how to see what is left to revoke.
+
+**What it refuses.** One certificate it must not revoke stops the whole run before
+anything is changed:
+
+- one being served now, at the public name or by any side, the standby included. The
+  live side must answer; another side that does not is reported and passed over, since
+  that is what a deleted one looks like. With several instances on a side
+  ([below](#scaling-one-side-replicas)) only the one that answered is seen, so do not
+  rely on this check for them;
+- one whose release has a record in force, or on its way, or cannot be looked up;
+- one with no evidence on file of its release (certificates from before the records
+  began), or for a deployment whose registry is not deployed, which is mainnet today.
+  `accept_undecided` revokes those all the same: check yourself that no CVM holds them.
+  It lifts neither of the refusals above;
+- one that covers other names (a wildcard over the domain) or comes from another CA;
+- any, while the issuance switch is not on the live side: a deployment is using it.
+
+**How it is allowed to.** Each side's certificate belongs to an ACME account that only
+existed in its CVM. A CA also takes a revocation from any other account that proves it
+controls the domain, so [`certrevoke`](../../client/cmd/certrevoke) orders a certificate,
+answers the order's dns-01 challenge, and stops there: the order is never finalized, so
+nothing is issued and no issuance limit is touched. For the challenge it lends the
+issuance switch to a record of its own, `_acme-challenge.<DOMAIN>.ops.<DZ>`, for about
+two minutes, and puts it back before it revokes anything. A side that tries to renew in
+those minutes fails and retries later. Before it exits it deactivates the
+authorization, which could otherwise be used to issue.
+
+If a run is killed the workflow's last step puts the switch back. If `switch.sh status`
+ever shows the issuance switch on an `.ops.` name with no run in progress,
+`./switch.sh acme live` does.
+
+**One-time setup**, by whoever manages the `dns-staging` and `dns-mainnet`
+environments: an ACME account is a key pair, so make one, and store the private key in
+both as the secret `ACME_REVOKE_KEY`. No email or registration is needed; the first run
+registers it.
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out acme-revoke.pem
+gh secret set ACME_REVOKE_KEY --repo 0gfoundation/0g-pc-e2ee --env dns-staging < acme-revoke.pem
+gh secret set ACME_REVOKE_KEY --repo 0gfoundation/0g-pc-e2ee --env dns-mainnet < acme-revoke.pem
+rm acme-revoke.pem
+```
+
+Losing it costs nothing: make another. By itself the key can do nothing to the domain;
+it also takes the Cloudflare token. If the domain ever gets a CAA record that names
+accounts (`accounturi`), this account has to be on it, or its challenge is refused.
+
+Locally, with a checkout of 0g-pc-records' `evidence` branch:
+
+```sh
+cd client
+CF_API_TOKEN=… go run ./cmd/certrevoke -env-file ../deploy/phala/env/staging.env \
+  -archive ../../0g-pc-records -compose <hash>        # add -apply, with ACME_REVOKE_KEY="$(cat key.pem)"
+```
 
 ### Running it locally
 

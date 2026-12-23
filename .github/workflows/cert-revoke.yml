@@ -1,0 +1,161 @@
+name: Certificate revoke
+
+# Runs client/cmd/certrevoke: revokes, at Let's Encrypt, the certificates of gateway
+# releases that are retired. blue-green.md, "Revoking a retired release's
+# certificates", says when to run it and has the one-time setup.
+#
+# It is guarded the way dns-switch.yml is, whose header explains each of these: admins
+# only, checked before anything else; the Environment dns-<target>, whose reviewers
+# approve every run; and that workflow's concurrency group, because this one moves the
+# issuance switch too, for the few minutes a challenge takes. The command itself
+# refuses a certificate that is being served or whose release is still approved.
+#
+# Two secrets of that environment: CF_API_TOKEN, which DNS switch uses, and
+# ACME_REVOKE_KEY, the private key of the ACME account that revokes. The second is
+# handed out only to a run that applies.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Deployment"
+        required: true
+        type: choice
+        options: [staging, mainnet]
+      composes:
+        description: "Compose hashes of the retired releases (comma-separated): every unexpired certificate of theirs"
+        required: false
+        type: string
+      certs:
+        description: "SHA-256 of single certificates (comma-separated). With neither: report on every certificate on file"
+        required: false
+        type: string
+      accept_undecided:
+        description: "Also revoke named certificates whose release is unproven, or whose registry is not deployed yet"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Report what would be revoked, and change nothing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One run at a time with the DNS switch. Never cancelled for a newer one.
+concurrency:
+  group: dns-switch-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.plan.outputs.environment }}
+    steps:
+      - id: plan
+        env:
+          TARGET: ${{ inputs.target }}
+          COMPOSES: ${{ inputs.composes }}
+          CERTS: ${{ inputs.certs }}
+          ACCEPT_UNDECIDED: ${{ inputs.accept_undecided }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          permission="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq .permission)" \
+            || fail "could not read ${ACTOR}'s permission on ${REPO}; refusing"
+          [ "$permission" = admin ] \
+            || fail "${ACTOR} has '${permission}' on ${REPO}; only an admin may revoke certificates"
+          case "$TARGET" in staging|mainnet) ;; *) fail "unknown target: $TARGET" ;; esac
+          for v in "$COMPOSES" "$CERTS"; do
+            [[ "$v" =~ ^[0-9A-Fa-f:,\ ]*$ ]] || fail "composes and certs are SHA-256 digests in hex, separated by commas"
+          done
+          [ "$DRY_RUN" = true ] || [ -n "${COMPOSES}${CERTS}" ] || fail "name what to revoke: composes or certs"
+          echo "environment=dns-${TARGET}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Certificate revoke on $TARGET"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| releases | \`${COMPOSES:--}\` |"
+            echo "| certificates | \`${CERTS:--}\` |"
+            echo "| accept undecided | $ACCEPT_UNDECIDED |"
+            echo "| dry run | $DRY_RUN |"
+            echo "| triggered by | @$ACTOR |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ needs.plan.outputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The archive: each certificate's evidence, and those CT showed.
+      - uses: actions/checkout@v4
+        with:
+          repository: 0gfoundation/0g-pc-records
+          ref: evidence
+          path: records
+          persist-credentials: false
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+
+      - name: Build certrevoke
+        run: cd client && go build -o "${RUNNER_TEMP}/certrevoke" ./cmd/certrevoke
+
+      - name: certrevoke
+        env:
+          # Secrets: only this step and the next see them. Config: env/<target>.env.
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          ACME_REVOKE_KEY: ${{ !inputs.dry_run && secrets.ACME_REVOKE_KEY || '' }}
+          TARGET: ${{ inputs.target }}
+          COMPOSES: ${{ inputs.composes }}
+          CERTS: ${{ inputs.certs }}
+          ACCEPT_UNDECIDED: ${{ inputs.accept_undecided }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(-env-file "deploy/phala/env/${TARGET}.env" -archive records -out revocations.json
+            -compose "$COMPOSES" -cert "$CERTS")
+          [ "$ACCEPT_UNDECIDED" = false ] || args+=(-accept-undecided)
+          [ "$DRY_RUN" = true ] || args+=(-apply)
+          rc=0
+          "${RUNNER_TEMP}/certrevoke" "${args[@]}" 2>&1 | tee revoke.log || rc=$?
+          {
+            echo '```'
+            cat revoke.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      # The command gives the issuance switch back itself, on failure too. This is for a
+      # run that was cancelled or killed before it could; otherwise it does nothing.
+      - name: Give the issuance switch back
+        if: ${{ always() && !inputs.dry_run }}
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ ! -x "${RUNNER_TEMP}/certrevoke" ]; then echo "never ran"; exit 0; fi
+          "${RUNNER_TEMP}/certrevoke" -env-file "deploy/phala/env/${TARGET}.env" -restore
+
+      - name: Upload the run's record
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: revocations-${{ inputs.target }}
+          path: revocations.json
+          if-no-files-found: ignore
