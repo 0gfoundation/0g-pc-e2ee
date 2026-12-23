@@ -32,6 +32,7 @@ const maxSubmitResponseBytes = 64 << 10
 // that accepted it elsewhere has a job no other enclave can open, so the answer
 // is refused rather than handed back as an id that can only ever fail.
 func (c *Client) SubmitAsync(ctx context.Context, req wire.Request) (wire.Response, int, error) {
+	resetAnswer(ctx)
 	if !c.ep.Async {
 		return nil, 0, stageErr(StageInternal, fmt.Errorf("endpoint %s is not an async surface", c.ep.Path))
 	}
@@ -113,6 +114,7 @@ func (c *Client) submitOnce(parent context.Context, provider Provider, req wire.
 	if err != nil {
 		return nil, 0, false, stageErr(StageRequest, fmt.Errorf("seal request: %w", err))
 	}
+	notifySending(ctx, provider)
 
 	start := time.Now()
 	outcome := UpstreamOK

@@ -2,7 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
+
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
 // responseMetaKey is the unexported context key under which a *ResponseMeta sink
@@ -56,6 +60,11 @@ type ResponseMeta struct {
 	// A caller treats empty as "no address to report" and omits it rather than
 	// substituting anything else.
 	Provider string
+	// RouterProviderIdentity is the router's provider_identity of the candidate
+	// this request was pinned to (Provider.RouterProviderIdentity), the other
+	// half of the routing pin; nil when the router named none. Not
+	// route.ProviderIdentity, what this gateway verified about an enclave.
+	RouterProviderIdentity *string
 
 	// Header is a clone of the upstream response's header block — the router's
 	// response, since the sealed request goes through the router for auth/billing.
@@ -74,6 +83,24 @@ type ResponseMeta struct {
 	// the chain a failed request got. Zero when no candidate was attempted (the
 	// route preview offered none, or none could be materialized).
 	Attempts int
+
+	// AnswerHeader is the response header of the attempt whose result the call
+	// returned: on success the delivered response's (as Header); on failure the
+	// header of the answer the error is — the attempt the walk's error choice
+	// (walkErr) picked, not simply the last one — or nil when that failure had
+	// no answer (nothing sent, a transport failure). A non-2xx answer and a 200
+	// that could not be used (Error.Unusable) both have one. Unlike
+	// Error.Header, which a front end passes on to its caller, this is read only
+	// by a caller holding the ResponseMeta (the gateway's tool loop, which names
+	// the router's request id of a call it reports).
+	AnswerHeader http.Header
+
+	// Trace is the router's x_0g_trace on the delivered response: the opened
+	// response's for Complete, the last delivered frame's that carries one for
+	// CompleteStream. Nil when there was none. The router writes it beside the
+	// sealed fields, so nothing authenticates it; it is recorded, not removed:
+	// the response or frame keeps it as before.
+	Trace json.RawMessage
 
 	// LastProvider is the address the most recent attempt was sealed to, kept on
 	// failure too. On success it equals Provider. Like Provider it is the client's
@@ -109,9 +136,58 @@ func recordMeta(ctx context.Context, provider Provider, header http.Header) {
 	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
 		m.ResKey = header.Get(headerResKey)
 		m.Provider = provider.Address
+		m.RouterProviderIdentity = provider.RouterProviderIdentity
 		m.Header = header.Clone()
+		m.AnswerHeader = header.Clone()
 	}
 }
+
+// recordProvider stores only the provider this attempt was sealed and pinned
+// to, Provider and RouterProviderIdentity: under WithoutRetryAfterAnswer, as
+// a 200 arrives (Complete and CompleteStream alike). Such a call is not sent to
+// another candidate after a 200, so the value cannot go stale; Header and
+// ResKey wait for the response or the stream's commit (recordMeta).
+func recordProvider(ctx context.Context, provider Provider) {
+	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
+		m.Provider = provider.Address
+		m.RouterProviderIdentity = provider.RouterProviderIdentity
+	}
+}
+
+// resetAnswer clears every field of the ResponseMeta ctx carries as a
+// Complete, CompleteStream or SubmitAsync call starts, so one reused across
+// calls (a tool loop's, one per round) shows only the latest call's: its
+// Attempts and LastProvider count from zero, and its Provider,
+// RouterProviderIdentity, Header, ResKey, AnswerHeader and Trace are unset
+// until it records its own. A ResponseMeta used for one call, as every front
+// end's is, reads as it did without the reset.
+func resetAnswer(ctx context.Context) {
+	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
+		*m = ResponseMeta{}
+	}
+}
+
+// recordAnswerHeader stores h as the call's AnswerHeader.
+func recordAnswerHeader(ctx context.Context, h http.Header) {
+	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
+		m.AnswerHeader = h
+	}
+}
+
+// recordTrace stores resp's x_0g_trace, when it has one.
+func recordTrace(ctx context.Context, resp wire.Response) {
+	t, ok := resp[traceField]
+	if !ok {
+		return
+	}
+	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
+		m.Trace = slices.Clone(t)
+	}
+}
+
+// traceField is the router's trace of a response, a cleartext field beside
+// the sealed ones (ResponseMeta.Trace).
+const traceField = "x_0g_trace"
 
 // recordAttempt notes one attempt against provider in the sink carried by ctx,
 // if one is attached. Called at the start of every attempt, so a request that
@@ -121,4 +197,28 @@ func recordAttempt(ctx context.Context, provider Provider) {
 		m.Attempts++
 		m.LastProvider = provider.Address
 	}
+}
+
+// notifySending calls WithAttemptNotify's f, if ctx carries one: the request
+// to provider is sealed and about to be sent.
+func notifySending(ctx context.Context, provider Provider) {
+	if ctx.Err() != nil {
+		return // the caller is gone: this request will not be sent
+	}
+	if f, ok := ctx.Value(attemptNotifyKey{}).(func(Provider)); ok {
+		f(provider)
+	}
+}
+
+type attemptNotifyKey struct{}
+
+// WithAttemptNotify returns ctx carrying f, which every Complete,
+// CompleteStream or SubmitAsync under it calls as an attempt's request is sealed, with the provider chosen:
+// it is about to be sent. An inner WithAttemptNotify replaces an outer: a
+// caller that sets one under another must call the outer itself if it needs
+// it. Nothing is called for a request that is never sent (no provider, nothing
+// to seal to, a seal that fails, the caller gone before the seal was done).
+// f must be quick and safe for concurrent use.
+func WithAttemptNotify(ctx context.Context, f func(Provider)) context.Context {
+	return context.WithValue(ctx, attemptNotifyKey{}, f)
 }

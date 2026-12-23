@@ -27,6 +27,32 @@ func WithForwardedHeaders(ctx context.Context, h http.Header) context.Context {
 	return context.WithValue(ctx, forwardHeadersKey{}, h.Clone())
 }
 
+type noRetryAfterAnswerKey struct{}
+
+// WithoutRetryAfterAnswer marks ctx so a call under it is not sent again to
+// another candidate once the router may have charged for it: for a caller that
+// must not have one request charged twice (the tool loop's model rounds,
+// contract v2 §5.8). Then:
+//
+//   - a 200 that cannot be used (Error.Unusable) ends the call, as on a tool
+//     row, in Complete and in CompleteStream (committed to a frame or not);
+//   - in Complete, a 5xx whose body is not JSON with an "error" object ends it
+//     too (modelRowMayFallBack); a 429, and a 5xx in the router's error shape,
+//     still fall back;
+//   - Complete and CompleteStream both record the provider
+//     (ResponseMeta.Provider and ResponseMeta.RouterProviderIdentity) as its
+//     200 arrives, before the body is read or a frame is delivered.
+//
+// A stream's non-2xx falls back as without it. Unset, nothing changes.
+func WithoutRetryAfterAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRetryAfterAnswerKey{}, true)
+}
+
+func noRetryAfterAnswer(ctx context.Context) bool {
+	v, _ := ctx.Value(noRetryAfterAnswerKey{}).(bool)
+	return v
+}
+
 // ForwardedHeadersFrom returns the headers carried by ctx, or nil if none. It
 // is exported so a Resolver (route mode) can forward the same X-0G-* routing
 // directives on its control-plane call to the router. The context key stays
