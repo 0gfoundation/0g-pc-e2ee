@@ -44,11 +44,12 @@ func (s *server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request carries no readable _e2ee metadata")
 		return
 	}
-	opened, err := wire.OpenRequestFor(wire.ProfileEmbedding, s.encPriv, env)
+	opened, err := s.open(wire.ProfileEmbedding, env)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "sealed embedding request did not open: "+err.Error())
 		return
 	}
+	r = s.noteSealed(r, env, opened)
 	inputs, err := embeddingInputs(opened["input"])
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -106,6 +107,7 @@ func (s *server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		"usage":   usageRaw,
 		"data":    dataRaw,
 	}
+	addSealedEcho(r, frame)
 	sealed, err := wire.SealResponseFor(wire.ProfileEmbedding, crypto.PublicKey(ephPub), frame, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "seal embedding response: "+err.Error())
