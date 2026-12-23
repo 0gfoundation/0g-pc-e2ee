@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
@@ -102,13 +103,16 @@ func TestSealable_PastSPML(t *testing.T) {
 		previews int
 	}{
 		"no SPML":                        {tee, tee, 1},
-		"among others":                   {[]string{tee[0], slAddr("5", 0), tee[1]}, tee, 1},
+		"among others":                   {[]string{tee[0], slAddr("5", 0), tee[1]}, tee, 2},
+		"ahead of all but one":           {append(slAddrs("5", 3), tee...), tee, 2},
 		"the first 4":                    {append(slAddrs("5", 4), tee...), tee, 2},
-		"the first 9":                    {append(slAddrs("5", 9), tee...), tee, 3},
+		"the first 9":                    {append(slAddrs("5", 9), tee...), tee, 4},
 		"then supply lines":              {slices.Concat(slAddrs("5", 4), line, tee), tee, 3},
 		"nobody else":                    {slAddrs("5", 2), nil, 2},
 		"more than it goes past":         {append(slAddrs("5", 16), tee...), nil, 4},
-		"supply lines alone, as before":  {line, nil, 1},
+		"supply lines alone":             {line, nil, 2},
+		"supply lines first":             {append(line, tee...), tee, 2},
+		"a supply line among others":     {[]string{line[0], tee[0], tee[1]}, tee, 1},
 		"a supply line and an SPML only": {[]string{line[0], slAddr("5", 0)}, nil, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -125,6 +129,57 @@ func TestSealable_PastSPML(t *testing.T) {
 				t.Errorf("candidates %v after %d previews, want %v after %d", got, len(s.blocks), tc.want, tc.previews)
 			}
 		})
+	}
+}
+
+// SPML providers already known are left out of the first preview, so they neither take a
+// candidate's place nor cost another preview. A model only they serve still counts as one
+// nobody can be sealed to for, and an error the request itself causes stays that error.
+func TestSealable_KnownSPML(t *testing.T) {
+	tee, spml := slAddrs("7", 5), slAddrs("5", 3)
+	s := &slRouter{ranked: append(slices.Clone(spml), tee...)}
+	r := slNew(t, s)
+	for _, a := range spml {
+		r.warmProvider(context.Background(), a, chain.ServiceInfo{URL: "https://x.example", Verifiability: chain.VerifiabilitySPML})
+	}
+	resolve := func(want, previews int) {
+		t.Helper()
+		s.blocks = nil
+		cands, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{})
+		if err != nil || cands.Len() != want || len(s.blocks) != previews {
+			t.Fatalf("Resolve = %v, %v after %d previews; want %d candidates after %d", cands, err, len(s.blocks), want, previews)
+		}
+	}
+	resolve(4, 1)
+	if s.blocks[0] != strings.Join(spml, ",") {
+		t.Errorf("block list %q, want %v", s.blocks[0], spml)
+	}
+	s.ranked = spml
+	resolve(0, 2)
+
+	s.ranked = nil
+	var ce *core.Error
+	if _, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{}); !errors.As(err, &ce) || ce.Status != http.StatusForbidden {
+		t.Errorf("err = %v, want the router's 403", err)
+	}
+
+	// Not for good: one that moved its GPU into a TEE must come back.
+	for key := range r.spml.at {
+		r.spml.at[key] = time.Now().Add(-spmlTTL)
+	}
+	s.ranked = tee
+	resolve(4, 1)
+	if s.blocks[0] != "" {
+		t.Errorf("block list %q after spmlTTL, want none", s.blocks[0])
+	}
+}
+
+// A second preview that fails does not lose what the first one offered.
+func TestSealable_KeepsTheFirstAnswer(t *testing.T) {
+	s := &slRouter{ranked: []string{slAddr("5", 0), slAddr("7", 0)}, again: slError(429, "rate_limit_exceeded")}
+	cands, err := slNew(t, s).Resolve(context.Background(), endpoint.Chat, wire.Request{})
+	if err != nil || cands.Len() != 1 {
+		t.Errorf("Resolve = %v, %v; want the TEE provider", cands, err)
 	}
 }
 

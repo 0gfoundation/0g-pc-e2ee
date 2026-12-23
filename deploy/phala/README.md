@@ -1828,8 +1828,8 @@ and warmer liveness).
   counted apart because they need different responses — `mismatch`/`not_acknowledged`
   are verdicts about the provider and are what enforce is for, while `lookup_failed` is
   our own chain RPC. `gpu_outside_tee` is an SPML provider, skipped by design: nothing
-  is wrong with it, but the router offers it for a model this gateway seals. When it offers
-  nobody else, the request asks again with those excluded, which costs it another preview;
+  is wrong with it, but the router offers it for a model this gateway seals. It is
+  excluded from the previews that follow, so that it does not take a TEE provider's place;
   a model with SPML providers only counts as one without encryption, so a caller that sent
   `X-0G-Encrypted-Transit: preferred` is served in the clear. A 30s cooldown after a failed lookup keeps an ongoing outage from
   costing every request the retry budget, so watch `lookup_failed` together with

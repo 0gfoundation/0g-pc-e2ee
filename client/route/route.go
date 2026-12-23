@@ -289,6 +289,8 @@ type Router struct {
 	// cleartext applies the same checks to requests that are not sealed (cleartext.go).
 	// nil: off.
 	cleartext *cleartextGate
+	// spml is the providers known to run their GPU outside the TEE (sealable.go).
+	spml spmlProviders
 	// respBind, when non-nil, is which providers the warmer saw advertise the
 	// response binding (respbind.go); requests to them carry it. Nil leaves every
 	// request unbound.
@@ -1134,11 +1136,7 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 	if err != nil {
 		return nil, err
 	}
-	providers, transit, err := r.previewTransit(ctx, ep, req)
-	if err != nil {
-		return nil, err
-	}
-	providers, transit, err = r.sealable(ctx, ep, req, providers, transit)
+	providers, transit, err := r.previewSealable(ctx, ep, req)
 	if err != nil {
 		return nil, err
 	}
