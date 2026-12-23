@@ -728,6 +728,10 @@ func TestSealingFor(t *testing.T) {
 		`{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"tool_result","content":[{"type":"document","source":{}}]}]}]}]}`: "any",
 		// A file part in a tool call's arguments is not one.
 		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"type":"file"}}]}]}`: "any",
+		// A list with an element that is not an object is read as on main:
+		// none of its parts counts.
+		`{"messages":["x",{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]}]}`: "any",
+		`{"messages":[{"role":"user","content":["x",{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]}]}`: "any",
 	} {
 		var req wire.Request
 		_ = json.Unmarshal([]byte(body), &req)

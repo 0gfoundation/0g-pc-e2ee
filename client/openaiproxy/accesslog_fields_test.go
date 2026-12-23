@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -197,5 +198,42 @@ func TestAccessLog_TransitStatus(t *testing.T) {
 	line, _ := logOne(t, h, chatRequest(`{"model":"glm-5","messages":[]}`))
 	if line["transit"] != openaiproxy.TransitStatusEncrypted {
 		t.Errorf("transit = %v, want %s", line["transit"], openaiproxy.TransitStatusEncrypted)
+	}
+}
+
+// A refused request in the tools namespace is logged as main logs any request:
+// its path as sent (a job path's key aside, RedactJobPath) and no route field.
+// The line is the one a handler that only answered 404, as the router did for
+// the path on main, would get, but for the refusal's own code and source.
+func TestAccessLog_ToolsPathAsOnMain(t *testing.T) {
+	refuse := http.HandlerFunc(openaiproxy.RefuseToolsPath)
+	plain404 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	for _, target := range []string{"/v1/tools/run", "/V1/Tools/x"} {
+		got, rec := logOne(t, refuse, httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{}`)))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: status %d, want 404", target, rec.Code)
+		}
+		want, _ := logOne(t, plain404, httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{}`)))
+		if got["path"] != target {
+			t.Errorf("%s: path %v, want it as sent", target, got["path"])
+		}
+		if _, ok := got["route"]; ok {
+			t.Errorf("%s: the line has a route field: %v", target, got)
+		}
+		if got["code"] != "not_found" || got["error_source"] != "gateway" {
+			t.Errorf("%s: code %v source %v, want not_found from the gateway", target, got["code"], got["error_source"])
+		}
+		delete(got, "code")
+		delete(got, "error_source")
+		for _, l := range []map[string]any{got, want} {
+			for _, k := range []string{"time", "request_id", "duration_ms", "bytes_out"} {
+				delete(l, k)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: line %v, want %v", target, got, want)
+		}
 	}
 }

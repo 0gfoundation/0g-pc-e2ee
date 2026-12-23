@@ -437,6 +437,17 @@ services:
       # both. Matching is also EXACT, so the separate canonical model
       # 0gm-1.0-35b-a3b-sia is deliberately NOT included; add it by name if it
       # gains E2EE support.
+      #
+      # ⚠️ In this build ANY tool: entry fails startup: the tool loop is not in it
+      # yet, so do not add one here.
+      #
+      # Server tools are to be turned on HERE and nowhere else, by name: an entry
+      # tool:web_search, tool:web_fetch or tool:file_parse (tool:* for all three),
+      # beside the chat models it is for, will run that tool in the gateway's tool
+      # loop for sealed chat and messages requests. "*" turns on no tool, nor does
+      # any other setting (the ZG_GATEWAY_TOOL_LOOP_* and ZG_GATEWAY_FILE_CACHE_*
+      # below only size the loop). A tool the build cannot run fails startup, as
+      # does a tool: entry beside no chat or messages model (cloud-gateway.md §5.5).
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
       # "true" sends an "0g/auto" request its model refused (too long, or a
       # parameter it does not take) once more, to another model: also one that is
@@ -550,6 +561,19 @@ services:
       # quiet: README "CVM shape — and the one setting that depends on it".
       - "GOMEMLIMIT=${GOMEMLIMIT:-24GiB}"
       - "ZG_GATEWAY_MAX_INFLIGHT=${ZG_GATEWAY_MAX_INFLIGHT:-}"
+      # The server-tool loop's sizing (docs/design/cloud-gateway.md §5.5): how many
+      # sealed requests may run it at once (0: no cap beyond the one above), how
+      # many may parse a PDF at once (0: no cap), and how long and how much parsed
+      # PDF text it keeps in memory (either at 0 turns the cache off; it counts
+      # against GOMEMLIMIT above). They decide availability and memory only, like
+      # the two above, so they take a value; a negative one fails startup. The
+      # defaults are the binary's own, spelled out (a test keeps them equal). They
+      # turn no tool on and do nothing until a tool: entry of
+      # ZG_GATEWAY_SEAL_MODELS does. deploy/tapp's compose passes the same set.
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-8}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT:-4}"
+      - "ZG_GATEWAY_FILE_CACHE_TTL=${ZG_GATEWAY_FILE_CACHE_TTL:-1h0m0s}"
+      - "ZG_GATEWAY_FILE_CACHE_BYTES=${ZG_GATEWAY_FILE_CACHE_BYTES:-268435456}"
       # Read this CVM's identity from the file cvm-identity wrote, NOT the
       # guest-agent socket. The empty ZG_GATEWAY_DSTACK_SOCKET is load-bearing: unset
       # it and the binary's default would reinstate the socket path as a fallback,

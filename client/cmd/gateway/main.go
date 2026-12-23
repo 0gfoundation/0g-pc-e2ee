@@ -187,9 +187,13 @@ func main() {
 		"which models to seal: \""+sealModelsAll+"\" (the default) seals every model; a comma-separated "+
 			"list of model ids seals only those and proxies every other model to the router in the "+
 			"clear, marked "+openaiproxy.HeaderE2EE+": "+openaiproxy.E2EEValueNone+"; EMPTY seals nothing, "+
-			"which makes this gateway behave as the plain router. An entry '<service type>:*' (e.g. "+
+			"which makes this gateway behave as the plain router (except that the /v1/tools namespace other than "+
+			"GET and HEAD /v1/tools, which are forwarded, is 404 whatever this says). An entry '<service type>:*' (e.g. "+
 			"'embedding:*') seals every model on that service type's surfaces; \""+sealModelsAll+"\" "+
-			"mixed with other entries is refused. GET /v1/models marks a listed id e2ee \"required\"; a "+
+			"mixed with other entries but 'tool:' ones is refused. An entry 'tool:web_search', 'tool:web_fetch' or "+
+			"'tool:file_parse' ('tool:*': all three) turns that server tool on for sealed chat and messages "+
+			"requests, beside the models it is for; \""+sealModelsAll+"\" turns on none, and a tool this build "+
+			"cannot run, or 'tool:' entries beside neither a model id nor 'chatbot:*', are refused. GET /v1/models marks a listed id e2ee \"required\"; a "+
 			"'<service type>:*' entry marks no model, so name a model to have the catalog say it is sealed "+
 			"(env ZG_GATEWAY_SEAL_MODELS)")
 	// The model that classifies a "0g/auto" conversation (autoroute.go).
@@ -240,6 +244,23 @@ func main() {
 	maxInFlight := flag.Int("max-inflight", proxycli.EnvIntOr("ZG_GATEWAY_MAX_INFLIGHT", defaultMaxInFlight()),
 		"max concurrent sealed inference requests; excess is refused with 503 + Retry-After rather than queued. "+
 			"0 disables the cap (load-test rigs measuring the unbounded knee) (env ZG_GATEWAY_MAX_INFLIGHT)")
+	// The tool loop's own ceilings and its cache of parsed PDF text (design v3
+	// K20). None turns a tool on (only a `tool:` entry of -seal-models does), and
+	// with no tool on none is used. 0 means no cap (the cache: off), as for
+	// -max-inflight; a negative value fails startup.
+	toolLoopMaxInFlight := flag.Int("tool-loop-max-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT", defaultToolLoopMaxInFlight),
+		"configures the tool loop (0G server tools, files), which this build does not run yet: "+
+			"max concurrent sealed requests it serves; excess is refused with 503 + Retry-After. "+
+			"0: no cap beyond -max-inflight (env ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT)")
+	toolLoopMaxPDF := flag.Int("tool-loop-max-pdf-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT", defaultToolLoopMaxPDF),
+		"configures the tool loop, which this build does not run yet: max PDFs it parses at once across requests; "+
+			"0: no cap (env ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT)")
+	fileCacheTTL := flag.String("file-cache-ttl", envOrNonEmpty("ZG_GATEWAY_FILE_CACHE_TTL", defaultFileCacheTTL.String()),
+		"configures the tool loop, which this build does not run yet: how long it keeps a parsed PDF's text, "+
+			"as a Go duration (1h, 30m); 0 turns the cache off (env ZG_GATEWAY_FILE_CACHE_TTL)")
+	fileCacheBytes := flag.Int64("file-cache-bytes", int64(proxycli.EnvIntOr("ZG_GATEWAY_FILE_CACHE_BYTES", defaultFileCacheBytes)),
+		"configures the tool loop, which this build does not run yet: how much parsed PDF text it keeps in all, "+
+			"in bytes; 0 turns the cache off (env ZG_GATEWAY_FILE_CACHE_BYTES)")
 	// Mount the Go runtime profiler on the metrics listener. OFF by default and
 	// deliberately not a production knob: it is the fastest way to find where a
 	// load test's throughput is going (`go tool pprof
@@ -357,7 +378,29 @@ func main() {
 			"app_name", info.AppName, "compose_hash", info.ComposeHash)
 	}
 
-	built := f.Build("gateway", logger, proxycli.Serves(endpoint.All...))
+	// A -seal-models value this cannot read decides whether prompts are encrypted at
+	// all, so it fails the deploy rather than guessing: falling back to sealing every
+	// model would turn a deployment that meant to be transparent into a silent release
+	// of default encryption, and falling back to sealing nothing would silently stop
+	// encrypting for everyone already relying on it. The same goes for a
+	// `<service type>:*` entry naming no surface, which would leave that surface in
+	// the clear while reading as configured. See parseSealModels for what is refused.
+	// Read before Build: which tool rows to build follows from it.
+	sealModelsList, err := parseSealModels(*sealModelsCSV)
+	if err != nil {
+		logger.Error("invalid -seal-models", "value", *sealModelsCSV, "err", err)
+		exit(1)
+	}
+	if _, err := parseToolLoopLimits(*toolLoopMaxInFlight, *toolLoopMaxPDF); err != nil {
+		logger.Error("invalid tool loop limit", "err", err)
+		exit(1)
+	}
+	if _, err := parseFileCacheConfig(*fileCacheTTL, *fileCacheBytes); err != nil {
+		logger.Error("invalid file cache setting", "err", err)
+		exit(1)
+	}
+
+	built := f.Build("gateway", logger, gatewayBuildOptions(sealModelsList, f.VerifiesResponses())...)
 
 	// Parse the router base URL once, up front, so a malformed -router-url fails
 	// loud at startup (like Build's other validation) instead of surfacing as a
@@ -422,19 +465,6 @@ func main() {
 				"allowed_origins", origins)
 			break
 		}
-	}
-
-	// A -seal-models value this cannot read decides whether prompts are encrypted at
-	// all, so it fails the deploy rather than guessing: falling back to sealing every
-	// model would turn a deployment that meant to be transparent into a silent release
-	// of default encryption, and falling back to sealing nothing would silently stop
-	// encrypting for everyone already relying on it. The same goes for a
-	// `<service type>:*` entry naming no surface, which would leave that surface in
-	// the clear while reading as configured. See parseSealModels for what is refused.
-	sealModelsList, err := parseSealModels(*sealModelsCSV)
-	if err != nil {
-		logger.Error("invalid -seal-models", "value", *sealModelsCSV, "err", err)
-		exit(1)
 	}
 
 	// Same stance for the evidence bundle's directory: a mount this process cannot
@@ -1332,6 +1362,10 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// carries prompts, so it gets the uncached `passthrough`: keeping them separate
 	// means that path's safety rests on the cache not being there at all, rather than
 	// on the allowlist being right.
+	//
+	// The router's tool catalog, GET (and HEAD) /v1/tools, reaches the router
+	// through this catch-all as on main; toolsGuard, outside the mux, refuses the
+	// rest of that namespace before it gets here.
 	mux.Handle("/", cachedPassthrough)
 	// CORS wraps the whole mux, INSIDE the access log: a preflight must be answered
 	// here — before the mux would hand it to the credential gate (which 401s a
@@ -1352,7 +1386,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 			evidenceRoute(evidenceDir,
 				freshEvidenceRoute(cfg.quoterURL,
 					openaiproxy.CORS(allowedOrigins, policy.credentialsAllowed(),
-						sealedNamespaceGuard(surfaces, mux))))))
+						toolsGuard(sealedNamespaceGuard(surfaces, mux)))))))
 }
 
 // withClientIP records each request's client address for clientip.Stamp, when the
