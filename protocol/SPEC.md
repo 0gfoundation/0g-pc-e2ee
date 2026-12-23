@@ -1618,12 +1618,28 @@ on the tool profile a party MUST NOT compute a request's or frame's binding
 hash (or verify a signature over it) before that message has passed a bounded
 check run by that same party: for a message it built itself, its sealer
 (`SealRequestFor`, `ResponseSealer.SealFrame`); for a message it received, its
-own check — `OpenRequestFor` at the enclave, `OpenResponseFor` or
+own check — `OpenRequestFor` at the enclave (or `OpenRequestForWithBinding`,
+which returns the request's binding hash from that open), `OpenResponseFor` or
 `ResponseOpener.OpenFrame` at the client, `CheckToolRequest` and
 `MatchToolResponse` at a router. A receiver never counts another party's
 sealer: it cannot know one ran. The count is over the bytes of each value as received (whitespace
 included), so a party that re-serializes a message may count differently near
 the bound; conforming messages are far from it.
+
+**Members are bounded before decoding.** A party that receives a sealed tool
+request or response frame as bytes MUST, before it decodes them, refuse a message
+that is not a JSON object or that has more than 16384 top-level members,
+counted on the bytes (`CheckToolMembers`). A repeated name counts each time it
+appears. The cleartext bound above is counted after decoding, where a repeated
+name is kept once: without this count, a message repeating one name thousands of
+times passes that bound at one party and fails at another that counts the bytes,
+and decoding millions of small members costs many times the message's size
+before any bound runs. A message without repeated names is not affected: each
+member it keeps counts at least one byte toward the 16 KiB and at most one name
+is empty, so more than 16384 distinct members never pass the cleartext bound.
+`CheckToolRequest`, `MatchToolResponse` and `OpenRequestFor` take a decoded
+message and cannot apply this count; a party runs it on the bytes it decoded
+from.
 
 A router that checks a frame and then adds `x_0g_trace` SHOULD add it only when
 the frame's `unbound_fields` lists it: added to a frame that binds it, the trace
@@ -1898,6 +1914,7 @@ other, that party's column is the load-bearing one.
 | tool: a request the enclave would refuse for its form, without needing its key (§7.8) | yes | **router** (`CheckToolRequest`) before it forwards; the enclave refuses it anyway |
 | tool: a request is answerable — `key_id`, `signer_addr` and `client_eph_pub` well formed (§7.8) | yes | **yes — enclave** (`OpenRequestFor`), before running the tool; the router too (`CheckToolRequest`) |
 | tool: at most 16 KiB of a sealed message outside its ciphertext (and an unbound trace) (§7.8) | yes | **yes — every party** (both sealers, both openers, `CheckToolRequest`, `MatchToolResponse`), before the AAD is computed |
+| tool: a sealed message received as bytes is a JSON object with at most 16384 top-level members, repeated names counted (§7.8) | yes (a sealer repeats no name) | **yes — every receiver** (`CheckToolMembers`), before it decodes the message |
 | where a billable cleartext has ALTERNATIVE locators, a frame carrying both states the same value — speech (§7.3) | **yes — sealer**, the only side that can compare both against the audio it measured | client (it can detect the disagreement, but not which locator is honest). The sealer's column is load-bearing because the two readers differ: a client opening one locator while a router bills the other would silently transact on different numbers for one response |
 | a conditionally sealed RESPONSE field is sealed when the frame carries it — speech: `segments` / `words` / `language` (§7.3) | yes | **yes — client**. A field still in the received cleartext was never sealed, and that is the receiver's only evidence: a router forwards such a frame unremarkably and the transcript rides through it in the clear. Same shape as the request side's conditional payload field, direction reversed |
 | a required quantity's LOCATOR field is neither sealed nor `unbound` — speech's `duration` as well as its `usage` (§5.2 table) | yes | **yes — client**, on every frame. The floor list is the name `usage`, so nothing else in this document reaches a top-level `duration`: derive the rule from the profile's locators rather than from names. The SEALED half is not redundant with the presence check once a quantity has alternatives — see §5.2 |

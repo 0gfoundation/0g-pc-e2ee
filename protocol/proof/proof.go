@@ -68,7 +68,9 @@ func BindingHash(aad, ct []byte) [32]byte {
 // signing time: the broker replaces the sealed request with its plaintext before
 // forwarding, so it must compute reqH here at unseal time and stash the 32 bytes,
 // then combine it with the response hash later via SignedTextE2EEFromHashes /
-// NewStreamBinderFromReqHash.
+// NewStreamBinderFromReqHash. wire.OpenRequestForWithBinding returns the same
+// hash from the open itself, reusing its AAD and ciphertext rather than
+// decoding the envelope again.
 //
 // It computes the AAD and does not know the profile, so it applies no size
 // bound: on the tool profile, call it only on a message that has passed a

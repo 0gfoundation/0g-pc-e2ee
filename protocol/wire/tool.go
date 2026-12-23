@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,7 +28,8 @@ func ToolName(msg map[string]json.RawMessage) (string, error) {
 
 // MatchToolResponse checks that a tool-profile response names the tool its
 // request did (SPEC §7.8). Run it wherever both are in hand: a router before it
-// bills, a gateway after it opens.
+// bills, a gateway after it opens. A party that decodes either message from
+// bytes runs CheckToolMembers on those bytes first.
 //
 // It is key-free, so either message may be sealed or opened. In both, no field
 // name the profile defines may appear a second time in another case. For a
@@ -438,7 +440,8 @@ func validateNoCaseVariants(p Profile, what string, msg map[string]json.RawMessa
 // CheckToolRequest checks a sealed tool-profile request without a key: it
 // refuses every request the enclave's OpenRequestFor would refuse for its form
 // and that can be told without the enclave's private key (SPEC §7.8). A router
-// runs it on the envelope it is about to forward; MatchToolResponse runs it on
+// runs it on the envelope it is about to forward, after CheckToolMembers on the
+// bytes it decoded that envelope from; MatchToolResponse runs it on
 // the sealed request it is given, so a request that passes here is never
 // refused there for its own form.
 //
@@ -493,7 +496,7 @@ func CheckToolRequest(req Request) error {
 	if err := validatePayloadSealedFor(p, e.SealedFields, req); err != nil {
 		return err
 	}
-	if err := validatePinnedFor(p, req); err != nil {
+	if err := validatePinnedFor(p, req, e.SealedFields, e.UnboundFields); err != nil {
 		return err
 	}
 	if err := validateRequestBoundPresent(p, spec, req); err != nil {
@@ -645,6 +648,81 @@ func (r *rawRef) UnmarshalJSON(b []byte) error {
 // the AAD is computed, so they keep agreeing on what they refuse and none of
 // them canonicalizes an unbounded object.
 const maxToolCleartext = 16 << 10
+
+// maxToolMembers bounds the top-level members of a tool-profile message as
+// received, before it is decoded (CheckToolMembers). Every member a message
+// keeps after decoding counts at least one byte toward maxToolCleartext (its
+// value), and at most one name is empty, so a message with more distinct
+// members than this never passes the cleartext bound; this bound refuses only
+// what that one would, or a message that repeats names.
+const maxToolMembers = 16 << 10
+
+// CheckToolMembers refuses a raw tool-profile message — a sealed request or a
+// response frame, as received — that is not a JSON object, or that has more
+// than 16384 top-level members (SPEC §7.8). It counts on the bytes, without
+// decoding, so a repeated name counts each time it appears, though decoding
+// keeps only the last. A party runs it before it decodes the message:
+// decoding into a map merges repeated names, so CheckToolRequest,
+// MatchToolResponse and OpenRequestFor, which take a decoded message, cannot
+// tell them apart, and decoding millions of small members costs many times
+// the message's size in memory.
+//
+// A body that does not start with '{' after whitespace, or that is not valid
+// JSON, is refused with an error matching ErrNotJSONObject (errors.Is). The
+// count runs first and stops at the limit, so a body starting with '{' that
+// reaches it is refused for too many members, with another error, whether or
+// not the rest is valid JSON.
+//
+// It allocates nothing that grows with body and takes time linear in it.
+func CheckToolMembers(body []byte) error {
+	i := 0
+	for i < len(body) && isJSONSpace(body[i]) {
+		i++
+	}
+	if i == len(body) || body[i] != '{' {
+		return fmt.Errorf("%s message: %w", ProfileTool, ErrNotJSONObject)
+	}
+	// Commas one level deep, outside strings, separate top-level members.
+	// The count assumes valid JSON; json.Valid below refuses the rest.
+	depth, commas := 0, 0
+	inString, escaped := false, false
+	for _, b := range body[i:] {
+		switch {
+		case inString:
+			switch {
+			case escaped:
+				escaped = false
+			case b == '\\':
+				escaped = true
+			case b == '"':
+				inString = false
+			}
+		case b == '"':
+			inString = true
+		case b == '{' || b == '[':
+			depth++
+		case b == '}' || b == ']':
+			depth--
+		case b == ',' && depth == 1:
+			if commas++; commas >= maxToolMembers {
+				return fmt.Errorf("%s message has more than %d top-level members", ProfileTool, maxToolMembers)
+			}
+		}
+	}
+	if !json.Valid(body) {
+		return fmt.Errorf("%s message: %w", ProfileTool, ErrNotJSONObject)
+	}
+	return nil
+}
+
+// ErrNotJSONObject is what CheckToolMembers refuses a body with when it is not
+// a valid JSON object and has not already been refused for too many members.
+var ErrNotJSONObject = errors.New("not a valid JSON object")
+
+// isJSONSpace reports whether b is JSON whitespace (RFC 8259 §2).
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
 
 // ciphertextSpan records the length of a raw JSON value without keeping it.
 type ciphertextSpan struct{ n int }

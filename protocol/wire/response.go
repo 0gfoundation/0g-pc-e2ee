@@ -1104,6 +1104,25 @@ func NewResponseOpenerFor(profile Profile, clientEphPriv crypto.PrivateKey, firs
 	return newResponseOpener(profile, clientEphPriv, firstFrame, nil)
 }
 
+// checkResponseFrameFirst runs, on a profile with exactNames (tool), the checks
+// that bound a response frame and its `_e2ee` member names, before anything
+// decodes `_e2ee`: decoded first, a frame carrying millions of entries in a
+// list such as `sealed_fields` costs tens of times its size before the bound
+// refuses it. Every opener entry point runs it first.
+func checkResponseFrameFirst(p Profile, frame Response) error {
+	spec, err := p.spec()
+	if err != nil {
+		return err
+	}
+	if !spec.exactNames {
+		return nil
+	}
+	if err := validateToolCleartextSize(p, "response frame", frame, fieldTrace); err != nil {
+		return err
+	}
+	return validateE2EEKeysExact(frame)
+}
+
 // newResponseOpener sets up the receive context in base mode, or in mode_psk
 // keyed by psk when psk is non-nil (the response binding, §7.6).
 func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFrame Response, psk []byte) (*ResponseOpener, error) {
@@ -1115,6 +1134,9 @@ func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFr
 	// opener would accept a result anyone holding client_eph_pub sealed.
 	if psk == nil && spec.requiresBind() {
 		return nil, fmt.Errorf("%s-profile responses are always bound (§7.6): open with the request's binding value", profile)
+	}
+	if err := checkResponseFrameFirst(profile, firstFrame); err != nil {
+		return nil, err
 	}
 	e2ee, err := firstFrame.E2EE()
 	if err != nil {
@@ -1146,15 +1168,8 @@ func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFr
 // decrypted). Frames MUST be opened in seal order — the underlying AEAD sequence
 // increments per frame, so an out-of-order or missing frame fails.
 func (ro *ResponseOpener) OpenFrame(frame Response) (Response, error) {
-	if spec, err := ro.profile.spec(); err != nil {
+	if err := checkResponseFrameFirst(ro.profile, frame); err != nil {
 		return nil, err
-	} else if spec.exactNames {
-		if err := validateToolCleartextSize(ro.profile, "response frame", frame, fieldTrace); err != nil {
-			return nil, err
-		}
-		if err := validateE2EEKeysExact(frame); err != nil {
-			return nil, err
-		}
 	}
 	e2ee, err := frame.E2EE()
 	if err != nil {
@@ -1276,6 +1291,9 @@ func OpenResponse(clientEphPriv crypto.PrivateKey, resp Response) (Response, err
 // is not a lesser response; it is a stream fragment presented as a whole
 // response, which is a truncation whether or not it was meant as one.
 func OpenResponseFor(profile Profile, clientEphPriv crypto.PrivateKey, resp Response) (Response, error) {
+	if err := checkResponseFrameFirst(profile, resp); err != nil {
+		return nil, err
+	}
 	e2ee, err := resp.E2EE()
 	if err != nil {
 		return nil, err
