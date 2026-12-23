@@ -298,7 +298,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			if binder != nil {
 				if vo, verr := c.verifyStream(ctx, provider, resp.Header, binder); verr != nil {
 					outcome = verifyOutcome(parent, ctx, vo)
-					return false, unusable(verr)
+					return false, unfinishedIf(outcome == UpstreamCanceled, unusable(verr))
 				}
 			}
 			return false, nil
@@ -329,7 +329,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			if binder != nil {
 				if vo, verr := c.verifyStream(ctx, provider, resp.Header, binder); verr != nil {
 					outcome = verifyOutcome(parent, ctx, vo)
-					return false, unusable(verr)
+					return false, unfinishedIf(outcome == UpstreamCanceled, unusable(verr))
 				}
 			}
 			return false, nil
