@@ -411,14 +411,10 @@ write_env() { # path
     printf "%s='%s'\n" "$1" "$2" >>"$f"
     case "$1" in
       ZG_GATEWAY_TEETLS_POLICY_SHA256) die "TeeTLS digest must be literal in the release compose" ;;
-      ZG_GATEWAY_TEETLS_POLICY_B64|TEETLS_PROOF_TOKEN)
-        [ "${TEETLS_STAGING:-0}" = 1 ] || die "TeeTLS credentials require explicit staging opt-in"
-        if [ "$1" = TEETLS_PROOF_TOKEN ]; then
-          [[ "${#2}" -ge 32 && ! "$2" =~ [[:space:]] ]] || die "invalid TeeTLS proof credential"
-        else
-          policy_hash="$(printf '%s' "$2" | base64 -d | sha256sum | cut -d' ' -f1)" || die "invalid TeeTLS policy encoding"
-          grep -Fqx "      - \"ZG_GATEWAY_TEETLS_POLICY_SHA256=$policy_hash\"" "$COMPOSE" || die "TeeTLS policy differs from release pin"
-        fi ;;
+      ZG_GATEWAY_TEETLS_POLICY_B64)
+        [ "${TEETLS_STAGING:-0}" = 1 ] || die "TeeTLS policy requires explicit staging opt-in"
+        policy_hash="$(printf '%s' "$2" | base64 -d | sha256sum | cut -d' ' -f1)" || die "invalid TeeTLS policy encoding"
+        grep -Fqx "      - \"ZG_GATEWAY_TEETLS_POLICY_SHA256=$policy_hash\"" "$COMPOSE" || die "TeeTLS policy differs from release pin" ;;
     esac
     ENV_KEYS+=("$1")
     if [ -n "$2" ]; then SET_KEYS+=("$1"); fi
@@ -668,7 +664,7 @@ case "${TEETLS_STAGING:-0}" in
       die "missing staging seal lists"
     fi
     CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
-    CVM_REQUIRED_KEYS="${CVM_REQUIRED_KEYS:-} ZG_GATEWAY_TEETLS_POLICY_B64 TEETLS_PROOF_TOKEN"
+    CVM_REQUIRED_KEYS="${CVM_REQUIRED_KEYS:-} ZG_GATEWAY_TEETLS_POLICY_B64"
     ;;
   *) die "TEETLS_STAGING must be 0 or 1" ;;
 esac

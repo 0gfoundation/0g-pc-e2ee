@@ -570,29 +570,23 @@ tee_compose="$WORK/teetls.yml"
 cp "$COMPOSE" "$tee_compose"
 printf '      - "ZG_GATEWAY_TEETLS_POLICY_SHA256=%s"\n' "$(printf '[]' | sha256sum | cut -d' ' -f1)" >>"$tee_compose"
 tee_env=(TEETLS_STAGING=1 "TEETLS_SEAL_MODELS=test-a,test-b" CVM_ENV_ZG_GATEWAY_SEAL_MODELS=existing)
-tee_secret=$'ZG_GATEWAY_TEETLS_POLICY_B64=W10=\nTEETLS_PROOF_TOKEN=synthetic-credential-for-offline-tests-only'
+tee_secret='ZG_GATEWAY_TEETLS_POLICY_B64=W10='
 fresh; EXTRA_ENV=("${tee_env[@]}")
 run b --compose "$tee_compose" --dry-run
 expect_err "TeeTLS refuses mainnet" "restricted to staging"
 fresh; EXTRA_ENV=(CVM_SECRET_ENV="$tee_secret")
 run b --compose "$tee_compose" --dry-run
 expect_err "secrets alone do not enable TeeTLS" "explicit staging opt-in"
-fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging CVM_SECRET_ENV=ZG_GATEWAY_TEETLS_POLICY_B64=W10=)
-run b --compose "$tee_compose" --dry-run
-expect_err "TeeTLS needs proof token" "TEETLS_PROOF_TOKEN is required"
 fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging CVM_SECRET_ENV="$tee_secret")
 run b --compose "$COMPOSE" --dry-run
 expect_err "release must pin the supplied policy" "policy differs from release pin"
 run b --compose "$tee_compose" --yes
 expect_rc "TeeTLS staging opt-in" 0
 check "TeeTLS preserves existing models" grep -qx "ZG_GATEWAY_SEAL_MODELS='existing,test-a,test-b'" "$S/deploy.env"
-check_not "no proof credential in logs" err_has synthetic-credential
+check_not "no proof token needed" grep -q TEETLS_PROOF_TOKEN "$S/deploy.env"
 fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging CVM_SECRET_ENV="$tee_secret" CVM_ENV_ZG_GATEWAY_TEETLS_POLICY_SHA256=override)
 run b --compose "$tee_compose" --dry-run
 expect_err "injected policy cannot supply its own trust pin" "digest must be literal"
-fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging CVM_SECRET_ENV=TEETLS_PROOF_TOKEN=short)
-run b --compose "$tee_compose" --dry-run
-expect_err "short proof credential fails preflight" "invalid TeeTLS proof credential"
 
 fresh; EXTRA_ENV=(PHALA_INSTANCE_TYPE=CHANGEME CVM_ENV_ZG_GATEWAY_ROUTER_URL=CHANGEME)
 run b --compose "$COMPOSE" --dry-run
@@ -812,7 +806,7 @@ expect_err "fails when matched_release never settles" "matched_release not repor
 # Public files: a secret's key in one is a secret about to be committed. And every
 # key must be one the scripts read, so a typo does not silently fall back to a
 # default.
-SECRET_KEYS=" CVM_ENV_ZG_GATEWAY_TEETLS_POLICY_B64 CVM_ENV_TEETLS_PROOF_TOKEN CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_LOG_PUSH_URL CVM_ENV_ZG_LOG_PUSH_TOKEN "
+SECRET_KEYS=" CVM_ENV_ZG_GATEWAY_TEETLS_POLICY_B64 CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_LOG_PUSH_URL CVM_ENV_ZG_LOG_PUSH_TOKEN "
 KNOWN_KEYS=" TEETLS_STAGING TEETLS_SEAL_MODELS CVM_REQUIRED_KEYS REGISTRY_ENV DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
 for f in "$HERE"/env/*.env; do
   name="env/$(basename "$f")"

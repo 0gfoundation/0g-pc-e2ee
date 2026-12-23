@@ -30,19 +30,17 @@ import (
 )
 
 // TeeLines is an operator-owned trust root. A preview can select a configured
-// line, but cannot supply its verification policy or credential destination.
+// line, but cannot supply its verification policy.
 type TeeLines map[string]*teeLine
 type teeLine struct {
 	Address       string              `json:"address"`
 	Endpoint      string              `json:"endpoint"`
-	ProofEnv      string              `json:"proof_env"`
 	MRTD          string              `json:"mrtd"`
 	RTMR1         string              `json:"rtmr1"`
 	RTMR2         string              `json:"rtmr2"`
 	Compose       string              `json:"compose_sha256"`
 	Vendors       map[string][]string `json:"vendors"`
 	DefaultVendor string              `json:"default_vendor"`
-	token         string
 	verifier      *Router
 }
 
@@ -53,27 +51,27 @@ func validDigest(s string, n int) bool {
 	return err == nil && len(b) == n && s == strings.ToLower(s)
 }
 
-// LoadTeeLines validates the entire policy before any credential is used.
+// LoadTeeLines validates the entire policy at startup.
 // Each endpoint is an origin, never a path or a redirect target.
 func LoadTeeLines(path string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return parseTeeLines(raw, "", cfg, logger)
+	return parseTeeLines(raw, cfg, logger)
 }
 
 // LoadPinnedTeeLines verifies the exact policy bytes against a literal digest in
-// the measured compose. The injected policy cannot select another secret.
+// the measured compose.
 func LoadPinnedTeeLines(encoded, digest string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
 	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil || !validDigest(digest, 32) || fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
 		return nil, errors.New("invalid TeeTLS policy encoding or digest")
 	}
-	return parseTeeLines(raw, "TEETLS_PROOF_TOKEN", cfg, logger)
+	return parseTeeLines(raw, cfg, logger)
 }
 
-func parseTeeLines(raw []byte, requiredEnv string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
+func parseTeeLines(raw []byte, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var list []teeLine
@@ -86,18 +84,11 @@ func parseTeeLines(raw []byte, requiredEnv string, cfg dcap.Config, logger *slog
 		l := &list[i]
 		u, e := url.Parse(l.Endpoint)
 		addr := strings.ToLower(l.Address)
-		if !isAddress(addr) || !strings.HasPrefix(addr, supplyLineAddressPrefix) || lines[addr] != nil {
+		if !isAddress(addr) || !isTeeLineAddress(addr) || lines[addr] != nil {
 			return nil, fmt.Errorf("invalid or duplicate TeeTLS identity at index %d", i)
 		}
 		if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || l.Endpoint != "https://"+u.Host {
 			return nil, fmt.Errorf("invalid TeeTLS origin at index %d", i)
-		}
-		if requiredEnv != "" && l.ProofEnv != requiredEnv {
-			return nil, errors.New("unexpected TeeTLS proof credential name")
-		}
-		l.token = os.Getenv(l.ProofEnv)
-		if len(l.token) < 32 || strings.ContainsAny(l.token, " \t\n\r") {
-			return nil, fmt.Errorf("missing or invalid TeeTLS proof credential at index %d", i)
 		}
 		if len(l.Vendors) == 0 || (l.DefaultVendor != "" && (len(l.Vendors) != 1 || len(l.Vendors[l.DefaultVendor]) == 0)) || !validDigest(l.Compose, 32) {
 			return nil, fmt.Errorf("missing or invalid TeeTLS vendor or compose pin at index %d", i)
@@ -144,17 +135,20 @@ func (l *teeLine) vendor(id *string) string {
 }
 
 // Keep ordinary brokers in order. Standard lines and untrusted TEE claims
-// must never trigger a quote fetch or a credentialed signature lookup.
+// must never trigger a quote fetch or a signature lookup.
 func (lines TeeLines) candidates(ps []previewProvider) []previewProvider {
 	out := ps[:0:0]
 	for _, p := range ps {
 		addr := strings.ToLower(p.Address)
-		if !strings.HasPrefix(addr, supplyLineAddressPrefix) && !p.TEEEnabled {
+		if strings.HasPrefix(addr, supplyLineAddressPrefix) {
+			continue
+		}
+		if !isTeeLineAddress(addr) {
 			out = append(out, p)
 			continue
 		}
 		l := lines[addr]
-		if l != nil && p.TEEEnabled && p.Endpoint == l.Endpoint && len(l.Vendors[l.vendor(p.ProviderIdentity)]) != 0 {
+		if l != nil && p.Endpoint == l.Endpoint && len(l.Vendors[l.vendor(p.ProviderIdentity)]) != 0 {
 			out = append(out, p)
 		}
 	}

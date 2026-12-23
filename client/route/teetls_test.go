@@ -33,8 +33,7 @@ import (
 
 func testLine(t *testing.T) teeLine {
 	t.Helper()
-	t.Setenv("TEST_LINE_KEY", strings.Repeat("k", 32))
-	return teeLine{Address: "0x00000000" + strings.Repeat("1", 32), Endpoint: "https://line.example", ProofEnv: "TEST_LINE_KEY",
+	return teeLine{Address: "0x000000019ca703412a4823a3892cfaa63b20f9c9", Endpoint: "https://line.example",
 		MRTD: strings.Repeat("1", 96), RTMR1: strings.Repeat("2", 96), RTMR2: strings.Repeat("3", 96), Compose: strings.Repeat("4", 64), Vendors: map[string][]string{"alpha": {strings.Repeat("5", 64)}}}
 }
 func loadTestLines(t *testing.T, ls ...teeLine) (TeeLines, error) {
@@ -56,16 +55,18 @@ func TestTeeLinePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := "alpha"
-	p := previewProvider{Address: l.Address, Endpoint: l.Endpoint, ProviderIdentity: &id, TEEEnabled: true}
+	p := previewProvider{Address: l.Address, Endpoint: l.Endpoint, ProviderIdentity: &id}
 	for _, tc := range []struct {
 		label  string
 		mutate func(*previewProvider)
 		n      int
 	}{
 		{"match", func(*previewProvider) {}, 1},
-		{"standard", func(p *previewProvider) { p.TEEEnabled = false }, 0},
+		{"uppercase", func(p *previewProvider) { p.Address = strings.ToUpper(p.Address) }, 1},
+		{"ordinary", func(p *previewProvider) { p.Address = "0x" + strings.Repeat("2", 40) }, 1},
+		{"standard", func(p *previewProvider) { p.Address = supplyLineAddressPrefix + strings.Repeat("1", 32) }, 0},
 		{"wrong origin", func(p *previewProvider) { p.Endpoint += "/other" }, 0},
-		{"unknown", func(p *previewProvider) { p.Address = "0x" + strings.Repeat("2", 40) }, 0},
+		{"unknown", func(p *previewProvider) { p.Address = teeLineAddressPrefix + strings.Repeat("2", 32) }, 0},
 		{"no default", func(p *previewProvider) { p.ProviderIdentity = nil }, 0},
 		{"unknown vendor", func(p *previewProvider) { other := "beta"; p.ProviderIdentity = &other }, 0},
 	} {
@@ -89,7 +90,7 @@ func TestTeeLinePolicy(t *testing.T) {
 			l.DefaultVendor = "alpha"
 			l.Vendors = map[string][]string{"alpha": l.Vendors["alpha"], "beta": l.Vendors["alpha"]}
 		},
-		func(l *teeLine) { l.ProofEnv = "" },
+		func(l *teeLine) { l.Address = supplyLineAddressPrefix + strings.Repeat("1", 32) },
 		func(l *teeLine) { l.RTMR2 = "" },
 		func(l *teeLine) { l.MRTD = strings.Repeat("A", 96) },
 		func(l *teeLine) { l.RTMR1 += " " },
@@ -165,7 +166,7 @@ func TestTeeLineSignatures(t *testing.T) {
 	signer, rs := teeSign(t, 1, text)
 	proof := fmt.Sprintf(`{"text":%q,"signature":%q,"signing_address":%q,"signing_algo":"ecdsa","routing_proof":{"text":%q,"signature":%q,"provider_identity":"alpha","provider_type":"centralized","tls_cert_fingerprint":%q}}`, signed, primary, signer, text, rs, leaf)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/signature/abc" || r.Header.Get("Authorization") != "Bearer "+os.Getenv(l.ProofEnv) {
+		if r.URL.Path != "/v1/signature/abc" || r.Header.Get("Authorization") != "" {
 			t.Error("incorrect destination or credential")
 		}
 		fmt.Fprint(w, proof)
@@ -179,6 +180,11 @@ func TestTeeLineSignatures(t *testing.T) {
 	p := core.Provider{Address: l.Address, Endpoint: l.Endpoint, SignerAddr: signer, RouterProviderIdentity: &id}
 	lines[l.Address].verifier.http.Transport = srv.Client().Transport
 	f := lines.SignatureFetcher()
+	untrusted := p
+	untrusted.Address = teeLineAddressPrefix + strings.Repeat("2", 32)
+	if _, err := f.FetchSignature(t.Context(), untrusted, "abc"); err == nil || !strings.Contains(err.Error(), "TeeTLS proof destination") {
+		t.Fatal("unconfigured TeeTLS address reached fallback", err)
+	}
 	if s, e := f.FetchSignature(t.Context(), p, "abc"); e != nil || s.Text != signed {
 		t.Fatal(s, e)
 	} else if err := s.VerifyE2EE(req, resp, signer, sig.Recover); err != nil {
@@ -376,7 +382,7 @@ func TestTeeLineImageCandidates(t *testing.T) {
 		t.Fatal(e)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "text-to-image", Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "image", TEEEnabled: true}}})
+		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "text-to-image", Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "image"}}})
 	}))
 	defer srv.Close()
 	strict := New(srv.URL, WithTeeLines(lines), WithProviderEnforce(true))
@@ -410,7 +416,7 @@ func TestTeeExtraProfiles(t *testing.T) {
 	for _, ep := range []endpoint.Endpoint{endpoint.Chat, endpoint.Anthropic, endpoint.AsyncImage, endpoint.Speech, endpoint.Embedding, endpoint.Decisions} {
 		t.Run(ep.ServiceType, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: ep.ServiceType, Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "m", TEEEnabled: true, TEEAsyncImages: ep.Async}}})
+				json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: ep.ServiceType, Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, CanonicalID: "m", TEEAsyncImages: ep.Async}}})
 			}))
 			defer srv.Close()
 			for _, allowed := range []bool{false, true} {
@@ -500,7 +506,7 @@ func TestTeeWarmerMixedSources(t *testing.T) {
 func testTeeLineRekey(t *testing.T, lines TeeLines, line *teeLine, priv crypto.PrivateKey, stream bool) {
 	t.Helper()
 	vendor := "alpha"
-	candidate := previewProvider{Address: line.Address, Endpoint: line.Endpoint, TEEEnabled: true, ProviderIdentity: &vendor, CanonicalID: "gpt-4o@alpha"}
+	candidate := previewProvider{Address: line.Address, Endpoint: line.Endpoint, ProviderIdentity: &vendor, CanonicalID: "gpt-4o@alpha"}
 	var attempts atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/routing/preview", func(w http.ResponseWriter, r *http.Request) {

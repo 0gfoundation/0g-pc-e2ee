@@ -1143,7 +1143,7 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 	if ep.Path == endpoint.AsyncImage.Path {
 		ready := providers[:0]
 		for _, p := range providers {
-			if !p.TEEEnabled || p.TEEAsyncImages {
+			if !isTeeLineAddress(p.Address) || p.TEEAsyncImages {
 				ready = append(ready, p)
 			}
 		}
@@ -1260,8 +1260,12 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 	if prov.CanonicalID == "" {
 		return core.Provider{}, upstream(0, fmt.Errorf("route preview candidate has no canonical_id"))
 	}
-	if prov.TEEEnabled {
-		return c.router.lines[strings.ToLower(prov.Address)].materialize(ctx, prov, c.upstreamURL, stale)
+	if isTeeLineAddress(prov.Address) {
+		line := c.router.lines[strings.ToLower(prov.Address)]
+		if line == nil || prov.Endpoint != line.Endpoint {
+			return core.Provider{}, upstream(0, fmt.Errorf("untrusted TeeTLS endpoint"))
+		}
+		return line.materialize(ctx, prov, c.upstreamURL, stale)
 	}
 	// Obtain the enc key + signer this candidate will be sealed to. With quote
 	// verification configured, they come from a DCAP-verified attestation quote
@@ -2122,7 +2126,6 @@ func (r previewResult) callOutcome() string {
 // previewProvider is one candidate in the route-preview reply.
 type previewProvider struct {
 	TEEAsyncImages bool   `json:"tee_async_images"`
-	TEEEnabled     bool   `json:"tee_enabled"`
 	Address        string `json:"address"`
 	// ProviderIdentity names the upstream this provider forwards to — the other
 	// half of the routing pin, so two candidates in THIS list can share an address
@@ -2139,9 +2142,14 @@ type previewProvider struct {
 	ModelID          string  `json:"model_id"`
 }
 
-// This prefix can only exclude a candidate. Admission requires an exact local
-// policy match, as real on-chain addresses can also have this prefix.
+// Reserved prefixes classify candidates. A TeeTLS address still requires an
+// exact local policy match, as real on-chain addresses can share the prefix.
 const supplyLineAddressPrefix = "0x00000000"
+const teeLineAddressPrefix = "0x00000001"
+
+func isTeeLineAddress(address string) bool {
+	return strings.HasPrefix(strings.ToLower(address), teeLineAddressPrefix)
+}
 
 // previewResponse is the route-preview reply. ServiceType echoes the requested
 // service_type; there is no top-level model because the candidate list is

@@ -107,8 +107,8 @@ func (f *SignatureFetcher) FetchSignature(ctx context.Context, provider core.Pro
 	}
 
 	line := f.lines[strings.ToLower(provider.Address)]
-	if line != nil {
-		if provider.Endpoint != line.Endpoint || !isAddress(provider.SignerAddr) {
+	if isTeeLineAddress(provider.Address) {
+		if line == nil || provider.Endpoint != line.Endpoint || !isAddress(provider.SignerAddr) {
 			return proof.ChatSignature{}, errors.New("TeeTLS proof destination or signer mismatch")
 		}
 		u = line.Endpoint + "/v1/signature/" + chatKey
@@ -175,7 +175,6 @@ func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string, line *teeL
 	hc := f.http
 	if line != nil {
 		hc = line.verifier.http
-		req.Header.Set("Authorization", "Bearer "+line.token)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

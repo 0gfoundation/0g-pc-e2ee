@@ -467,7 +467,6 @@ services:
       # file. Empty rejects any injected policy. See teetls-staging.md.
       - "ZG_GATEWAY_TEETLS_POLICY_SHA256="
       - "ZG_GATEWAY_TEETLS_POLICY_B64=${ZG_GATEWAY_TEETLS_POLICY_B64:-}"
-      - "TEETLS_PROOF_TOKEN=${TEETLS_PROOF_TOKEN:-}"
       # Reject a provider whose measurement is not in the allowlist instead of only
       # warning. ON, so hop 3 is a gate rather than an observation: a provider whose
       # MRTD/RTMR1/RTMR2 is not one of the listed images is refused before anything is

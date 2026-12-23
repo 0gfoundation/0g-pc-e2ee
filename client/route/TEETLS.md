@@ -2,16 +2,15 @@
 
 ## 配置
 
-Router server 和 worker 共用同一份 Supply Line 配置。在目标线路中添加 `"tee_enabled": true`，并用 TeeTLS Shell 的根地址作为 `base_url`。当前 TeeTLS 只开放同步业务（包括流式输出）。Gateway 可密封 Chat、Messages、同步图片生成、语音转写、Embedding 和 Decisions，实际可用范围以线路发布的模型和接口为准。当前八渠道预览配置仅提供 Chat Completions。图片编辑、视频和 TTS 不参与密封候选。Embedding 和 Decisions 还需要 Router 开启对应接口并配置可用渠道。等待 worker 同步完成，在路由预览中确认候选包含 `tee_enabled`、线路地址、端点和预期的厂商标识。该字段仅表示路由能力。
+Router server 和 worker 共用同一份 Supply Line 配置。将线路命名为 `teetls` 或 `teetls-<非空后缀>`，并用 TeeTLS Shell 的根地址作为 `base_url`。当前 TeeTLS 只开放同步业务（包括流式输出）。Gateway 可密封 Chat、Messages、同步图片生成、语音转写、Embedding 和 Decisions，实际可用范围以线路发布的模型和接口为准。当前八渠道预览配置仅提供 Chat Completions。图片编辑、视频和 TTS 不参与密封候选。Embedding 和 Decisions 还需要 Router 开启对应接口并配置可用渠道。等待 worker 同步完成，在路由预览中确认候选包含以 `0x00000001` 开头的线路地址、端点和预期的厂商标识。前缀只用于分类，Gateway 还需匹配完整策略。
 
 Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_VERIFY_RESPONSES=true`。将 `ZG_GATEWAY_TEETLS_LINES_FILE` 指向只读 JSON 文件。未配置时 Gateway 的密封候选仍排除 Supply Line。示例中的占位符必须替换为独立核准的值。
 
 ```json
 [
   {
-    "address": "0x00000000<32 hex>",
+    "address": "0x00000001<32 hex>",
     "endpoint": "https://line.example.com",
-    "proof_env": "TEETLS_PROOF_TOKEN",
     "mrtd": "<96 hex>",
     "rtmr1": "<96 hex>",
     "rtmr2": "<96 hex>",
@@ -25,8 +24,8 @@ Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_V
 ```
 
 - `address` 取 Router 对线路名称生成的合成地址。端点必须完全一致，不含路径或末尾斜线。Router 和 Gateway 访问 Shell 都必须使用 HTTPS。禁止跟随重定向。
-- `proof_env` 是 Gateway 读取凭据的环境变量名。对应 Shell 的 `Line.ProofEnv` 指定的只读令牌，至少 32 字节。推理和账单令牌由 Router 单独持有。
-- 升级前删除旧配置中的 `signer` 字段。Gateway 会拒绝含有未知字段的配置。符合线路和度量策略的新实例可以使用自己的签名密钥，无需更新地址白名单。
+- Gateway 匿名查询 /v1/signature/{ZG-Res-Key}，仍校验签名和厂商证明。避免记录或公开查询地址。推理和账单令牌由 Router 单独持有。
+- 升级前删除旧配置中的 `signer` 和 `proof_env` 字段，按新地址更新策略并重新计算策略摘要。Gateway 会拒绝含有未知字段的配置。符合线路和度量策略的新实例可以使用自己的签名密钥，无需更新地址白名单。
 - 度量、启动清单及叶证书的 SHA-256 指纹使用小写十六进制，无前缀。按实际厂商标识配置指纹，换证时先加入新指纹，再移除旧值。配置变动需要重启 Gateway。
 - `default_vendor` 默认留空。只在单厂商线路使用裸模型名时填写。多厂商线路必须省略该字段，并为密封模型配置 `模型@厂商` 别名。缺少厂商身份的候选会在请求发出前被过滤。
 - TeeTLS 采用本地信任配置，无需链上服务注册。保留其他 Broker 原有链上验证设置。强制注册表审批的 `PROVIDER_ENFORCE=true` 与链下线路不兼容，同时配置会导致启动失败。要求密封的调用传入 `X-0G-Encrypted-Transit: required`，不要为此类请求允许明文回退。

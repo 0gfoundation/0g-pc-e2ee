@@ -1,8 +1,7 @@
 [
   {
-    "address": "0x000000009ca703412a4823a3892cfaa63b20f9c9",
+    "address": "0x000000019ca703412a4823a3892cfaa63b20f9c9",
     "endpoint": "https://<approved-staging-shell-host>",
-    "proof_env": "TEETLS_PROOF_TOKEN",
     "mrtd": "<approved-mrtd>",
     "rtmr1": "<approved-rtmr1>",
     "rtmr2": "<approved-rtmr2>",
