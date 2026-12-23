@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -126,8 +125,9 @@ func newEvidenceChecker(ctx context.Context, out io.Writer, g gatewayConfig) (*e
 		NoEndpointCompose: g.noEndpointCompose,
 		NoDNSDiscovery:    g.noDNSDiscovery,
 	}
+	cfg.Revocation = evidence.SkipRevocation
 	if !g.noRevocation {
-		cfg.Revocation = evidence.NewRevocationChecker(&http.Client{Timeout: g.timeout}, nil)
+		cfg.Revocation = evidence.NewRevocationChecker(evidence.RevocationOptions{})
 	}
 	if p := strings.TrimSpace(g.osImagesPath); p != "" {
 		b, err := os.ReadFile(p)
@@ -211,17 +211,20 @@ func newEvidenceChecker(ctx context.Context, out io.Writer, g gatewayConfig) (*e
 //
 // This is the distinction exit code 3 exists to carry: "nothing I checked was wrong"
 // is a weaker claim than "I checked everything", and a gate that reads only
-// zero/non-zero cannot tell them apart. Deliberate skips count — -releases 0 and
-// -no-dns-discovery are choices to check less, not reasons to call a run complete.
+// zero/non-zero cannot tell them apart. Deliberate skips count — -releases 0,
+// -no-dns-discovery and -no-revocation are choices to check less, not reasons to call a run complete.
 func incompleteReason(rep evidence.Report, expect expectSource) string {
 	// The OS image grounds step 7: without it, compose_hash is a register the
 	// untrusted host wrote. An empty allowlist reports "not pinned" and passes.
 	if !rep.OSImage.Configured {
 		return "the OS image was not pinned"
 	}
-	// A revoked certificate fails Pass; one whose status could not be decided is a
-	// check that did not run.
-	if rc := rep.Revocation; rc != nil && rc.State == evidence.RevocationUnknown {
+	// A revoked certificate fails Pass; one whose status could not be decided, or was
+	// not looked up, is a check that did not run.
+	switch rc := rep.Revocation; {
+	case rc == nil || rc.State == evidence.RevocationSkipped:
+		return "the served certificate was not checked for revocation by its CA"
+	case rc.State == evidence.RevocationUnknown:
 		return "whether the CA revoked the served certificate could not be decided"
 	}
 	// Mirrors reportCodeIdentity's branches, in its order.
@@ -347,8 +350,6 @@ func reportGateway(ctx context.Context, out io.Writer, ec evidenceChecker, domai
 	// The served certificate against its CA's CRL (GATEWAY-EVIDENCE §6.4): a release
 	// that has been retired has its certificates revoked, so a revoked one is a fail.
 	switch rc := rep.Revocation; {
-	case rc == nil && rep.CertErr == nil:
-		fmt.Fprintf(out, "- revocation         not checked (-no-revocation)\n")
 	case rc == nil:
 	case rc.State == evidence.RevocationRevoked:
 		fmt.Fprintf(out, "%s revocation         %s\n", mark(false), rc.Detail)

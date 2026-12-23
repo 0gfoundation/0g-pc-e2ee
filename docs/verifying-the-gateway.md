@@ -257,7 +257,7 @@ by the CA that issued it ([GATEWAY-EVIDENCE §6.4](../protocol/GATEWAY-EVIDENCE.
 When a gateway release is retired, its certificates are revoked at the CA, so a revoked
 certificate fails the run even if every attestation check passes. A CRL that cannot be
 read or verified leaves the run incomplete (exit 3), not failed. `-no-revocation` skips
-the check.
+the check, which leaves the run incomplete too.
 
 **6. OS image.** `mr_config_id` is supplied by the (untrusted) host when the enclave is
 built, so code identity (step 7) needs one more thing to stand up: the guest OS reads its own quote at

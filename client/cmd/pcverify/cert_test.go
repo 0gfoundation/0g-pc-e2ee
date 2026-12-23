@@ -103,24 +103,14 @@ func TestCertJSONKeepsStdoutClean(t *testing.T) {
 	}
 }
 
-// A revoked certificate fails the run; an attested one whose revocation could not be
-// decided makes it incomplete; an expired one, which no CRL covers, does not.
-func TestCertCode(t *testing.T) {
-	rc := func(s evidence.RevocationState) *evidence.RevocationCheck { return &evidence.RevocationCheck{State: s} }
-	for _, tc := range []struct {
-		res  evidence.CertResult
-		want int
-	}{
-		{evidence.CertResult{Status: evidence.Attested}, 0},
-		{evidence.CertResult{Status: evidence.Attested, Revocation: rc(evidence.RevocationClear)}, 0},
-		{evidence.CertResult{Status: evidence.Attested, Revocation: rc(evidence.RevocationExpired)}, 0},
-		{evidence.CertResult{Status: evidence.Attested, Revocation: rc(evidence.RevocationUnknown)}, 3},
-		{evidence.CertResult{Status: evidence.Revoked, Revocation: rc(evidence.RevocationRevoked)}, 1},
-		{evidence.CertResult{Status: evidence.AttestationFailed, Revocation: rc(evidence.RevocationUnknown)}, 1},
-		{evidence.CertResult{Status: evidence.AttestationIncomplete, Revocation: rc(evidence.RevocationClear)}, 3},
+// The exit code follows the status alone: §6.4 is already in it (VerifyArchivedCert).
+func TestStatusCode(t *testing.T) {
+	for s, want := range map[evidence.Status]int{
+		evidence.Attested: 0, evidence.AttestationIncomplete: 3,
+		evidence.Revoked: 1, evidence.AttestationFailed: 1, evidence.NoRecord: 1,
 	} {
-		if got := certCode(tc.res); got != tc.want {
-			t.Errorf("%s with %+v: %d, want %d", tc.res.Status, tc.res.Revocation, got, tc.want)
+		if got := statusCode(s); got != want {
+			t.Errorf("%s: %d, want %d", s, got, want)
 		}
 	}
 	if got := worstStatus([]certcheck.Report{{Status: "attestation_incomplete"}, {Status: "revoked"}}); got != "revoked" {
