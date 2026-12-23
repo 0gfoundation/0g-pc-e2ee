@@ -34,6 +34,7 @@ func TestGatewayRefusalsDoNotWaitForTheBody(t *testing.T) {
 		status     int
 	}{
 		{"unserved sealed surface", endpoint.All[0].Path, http.StatusNotImplemented},
+		{"the tools namespace", endpoint.ToolsPath + "/web-search", http.StatusNotFound},
 		{"keyed job id off the poll route", openaiproxy.AsyncJobsPrefix + "job.key", http.StatusBadRequest},
 	}
 	for _, tc := range cases {
