@@ -458,10 +458,13 @@ var (
 	// warn mode this counter is the baseline that says whether enforce can be
 	// turned on at all; after that, a nonzero mismatch rate is the alert-worthy
 	// signal, since it means a quote-bound signer disagreed with the chain.
+	// gpu_outside_tee is neither: the chain says the provider's model does not run in a
+	// TEE (SPML), and it is skipped in both modes. A steady rate means the router offers
+	// such providers for models this gateway seals.
 	onchainGrounding = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "onchain_grounding_total",
 		Help: "On-chain signer grounding attempts by outcome " +
-			"(ok|ok_stale|mismatch|not_acknowledged|lookup_failed).",
+			"(ok|ok_stale|mismatch|not_acknowledged|lookup_failed|gpu_outside_tee).",
 	}, []string{"outcome"})
 	onchainRevalidations = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "onchain_revalidations_total",
@@ -500,7 +503,7 @@ var (
 	}, []string{"result"})
 	warmerProviderRefresh = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_provider_refreshes_total",
-		Help: "Per-provider warmer refreshes by result (ok|endpoint_failed|verify_failed).",
+		Help: "Per-provider warmer refreshes by result (ok|endpoint_failed|verify_failed|gpu_outside_tee).",
 	}, []string{"result"})
 	warmerSignerRefresh = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_signer_refreshes_total",
@@ -757,7 +760,7 @@ func ProviderOSRecord(verdict, list string) { providerOSRecord.WithLabelValues(v
 
 // OnChainGrounding records the outcome of one on-chain signer-grounding attempt.
 // outcome is a fixed low-cardinality label: ok, ok_stale, mismatch,
-// not_acknowledged, or lookup_failed.
+// not_acknowledged, lookup_failed, or gpu_outside_tee.
 func OnChainGrounding(outcome string) { onchainGrounding.WithLabelValues(outcome).Inc() }
 
 // ProxyHeader counts one connection to the listen port by its PROXY protocol

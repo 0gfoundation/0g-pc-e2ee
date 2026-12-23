@@ -112,6 +112,23 @@ type Signer struct {
 	// provider. So a caller that would reject on a disagreement should re-read live
 	// whenever this is set, not only when Stale is.
 	Cached bool
+	// Verifiability is Service.verifiability as the chain states it: how the provider's
+	// answers can be checked. See GPUOutsideTEE for the value a sealing caller acts on.
+	Verifiability string
+}
+
+// VerifiabilitySPML marks a provider whose answers are checked by sampled audit (SPML)
+// rather than by where they were computed. Its broker runs in a TEE and has a quote like
+// any other, but the GPU behind the broker does not: the prompt leaves the enclave in the
+// clear.
+const VerifiabilitySPML = "SPML"
+
+// GPUOutsideTEE reports whether a Service.verifiability says the model runs outside a TEE,
+// so that sealing a prompt to the provider would not keep it from the machine that
+// computes on it. Nothing in the quote says this — it covers the broker alone — so the
+// chain is where it can be read.
+func GPUOutsideTEE(verifiability string) bool {
+	return strings.EqualFold(strings.TrimSpace(verifiability), VerifiabilitySPML)
 }
 
 // ProviderKey canonicalizes a provider address for use as a MAP KEY — caches,
@@ -203,7 +220,7 @@ func NewOnChainRegistry(cfg Config) (*OnChainRegistry, error) {
 }
 
 // AcknowledgedSigner reads getService(providerAddr) and returns its
-// teeSignerAddress and teeSignerAcknowledged. The reading is always live — this
+// teeSignerAddress, teeSignerAcknowledged and verifiability. The reading is always live — this
 // type holds no cache — so the returned Signer is never Stale.
 func (r *OnChainRegistry) AcknowledgedSigner(ctx context.Context, providerAddr string) (Signer, error) {
 	raw, err := r.getServiceRaw(ctx, providerAddr)
@@ -214,7 +231,13 @@ func (r *OnChainRegistry) AcknowledgedSigner(ctx context.Context, providerAddr s
 	if err != nil {
 		return Signer{}, err
 	}
-	return Signer{Address: signer, Acknowledged: acknowledged}, nil
+	// An error here fails the lookup, unlike the URL's below: a caller that cannot tell
+	// whether the GPU is in a TEE must not be handed a signer as if it could.
+	verifiability, err := decodeServiceString(raw, slotVerifiability)
+	if err != nil {
+		return Signer{}, fmt.Errorf("read verifiability: %w", err)
+	}
+	return Signer{Address: signer, Acknowledged: acknowledged, Verifiability: verifiability}, nil
 }
 
 // RefreshSigner is AcknowledgedSigner: this registry reads through to the chain
@@ -227,16 +250,18 @@ func (r *OnChainRegistry) RefreshSigner(ctx context.Context, providerAddr string
 
 // ServiceInfo is the subset of a provider's on-chain Service a caller needs to
 // both locate it (URL — the serving endpoint, e.g. where its /quote lives) and
-// trust its signer (Signer + Acknowledged, the hop-5 fields).
+// trust its signer (Signer + Acknowledged, the hop-5 fields), and Verifiability, which
+// says whether that is enough to seal to it (GPUOutsideTEE).
 type ServiceInfo struct {
-	URL          string
-	Signer       string
-	Acknowledged bool
+	URL           string
+	Signer        string
+	Acknowledged  bool
+	Verifiability string
 }
 
 // ServiceInfo reads getService(providerAddr) and returns the provider's serving
-// URL alongside its teeSignerAddress and teeSignerAcknowledged, from one call.
-// The signer fields decode from fixed static offsets (same as AcknowledgedSigner,
+// URL alongside its teeSignerAddress, teeSignerAcknowledged and verifiability, from one
+// call. The signer fields and verifiability are fail-closed; the signer fields decode from fixed static offsets (same as AcknowledgedSigner,
 // fail-closed); the URL is a best-effort read of a dynamic string and is left
 // empty rather than erroring, since it is informational, not security-critical.
 func (r *OnChainRegistry) ServiceInfo(ctx context.Context, providerAddr string) (ServiceInfo, error) {
@@ -248,8 +273,12 @@ func (r *OnChainRegistry) ServiceInfo(ctx context.Context, providerAddr string) 
 	if err != nil {
 		return ServiceInfo{}, err
 	}
+	verifiability, err := decodeServiceString(raw, slotVerifiability)
+	if err != nil {
+		return ServiceInfo{}, fmt.Errorf("read verifiability: %w", err)
+	}
 	url, _ := decodeServiceURL(raw) // best-effort; informational only
-	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged}, nil
+	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged, Verifiability: verifiability}, nil
 }
 
 // getServiceRaw builds and sends the getService(provider) eth_call, returning the
@@ -432,31 +461,41 @@ func decodeService(raw []byte) (string, bool, error) {
 	return signer, acknowledged, nil
 }
 
-// decodeServiceURL extracts Service.url (field index 2, a dynamic string) from a
-// getService return. Unlike decodeService this reads a dynamic field, so it must
-// follow the head-slot offset to the string tail: head slot 2 holds the string's
-// offset relative to the struct base, and there sit a length word then the UTF-8
-// bytes. It is informational only (it tells a caller where to fetch a quote), so
-// callers treat any error as "no URL on chain" rather than a hard failure.
-func decodeServiceURL(raw []byte) (string, error) {
+// Head slots of the Service struct's string fields this package reads (see
+// decodeService for the whole layout).
+const (
+	slotURL           = 2
+	slotVerifiability = 7
+)
+
+// decodeServiceURL extracts Service.url from a getService return. It is informational
+// only (it tells a caller where to fetch a quote), so callers treat any error as "no URL
+// on chain" rather than a hard failure.
+func decodeServiceURL(raw []byte) (string, error) { return decodeServiceString(raw, slotURL) }
+
+// decodeServiceString extracts one of Service's dynamic string fields, by its head slot,
+// from a getService return. Unlike decodeService this reads a dynamic field, so it must
+// follow the head-slot offset to the string tail: the slot holds the string's offset
+// relative to the struct base, and there sit a length word then the UTF-8 bytes.
+func decodeServiceString(raw []byte, slot uint64) (string, error) {
 	const word = 32
 	base, ok := readWordUint(raw, 0)
 	if !ok {
 		return "", errors.New("chain: getService return too short for offset")
 	}
-	rel, ok := readWordUint(raw, base+2*word) // head slot 2 = url offset
+	rel, ok := readWordUint(raw, base+slot*word)
 	if !ok {
-		return "", errors.New("chain: getService return too short for url slot")
+		return "", fmt.Errorf("chain: getService return too short for string slot %d", slot)
 	}
 	strStart := base + rel
 	n, ok := readWordUint(raw, strStart) // string length
 	if !ok {
-		return "", errors.New("chain: getService url length out of range")
+		return "", fmt.Errorf("chain: getService string slot %d length out of range", slot)
 	}
 	dataStart := strStart + word
 	end := dataStart + n
 	if end < dataStart || uint64(len(raw)) < end {
-		return "", errors.New("chain: getService url data truncated")
+		return "", fmt.Errorf("chain: getService string slot %d data truncated", slot)
 	}
 	return string(raw[dataStart:end]), nil
 }

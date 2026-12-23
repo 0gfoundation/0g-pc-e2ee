@@ -64,9 +64,17 @@ func Cached(inner SignerRegistry, ttl, grace time.Duration) SignerRegistry {
 const FailureCooldown = 30 * time.Second
 
 type cacheEntry struct {
-	signer       string
-	acknowledged bool
-	expires      time.Time
+	// signer is the reading as the chain gave it, never marked Cached or Stale: hit
+	// marks the copy it hands out.
+	signer  Signer
+	expires time.Time
+}
+
+// hit is e's reading as a cache answer.
+func (e cacheEntry) hit(stale bool) Signer {
+	s := e.signer
+	s.Cached, s.Stale = true, stale
+	return s
 }
 
 // failure remembers the last failed lookup for a provider, so the cooldown can
@@ -99,7 +107,7 @@ func (c *cachedRegistry) AcknowledgedSigner(ctx context.Context, providerAddr st
 	now := c.now()
 
 	if e, ok := c.load(key); ok && now.Before(e.expires) {
-		return Signer{Address: e.signer, Acknowledged: e.acknowledged, Cached: true}, nil
+		return e.hit(false), nil
 	}
 
 	if f, ok := c.recentFailure(key, now); ok {
@@ -247,11 +255,9 @@ func (c *cachedRegistry) refresh(ctx context.Context, providerAddr string) (Sign
 		if err != nil {
 			return Signer{}, err
 		}
-		c.store(key, cacheEntry{
-			signer:       got.Address,
-			acknowledged: got.Acknowledged,
-			expires:      c.now().Add(c.ttl),
-		})
+		// Read live, so whatever the inner registry said about its own caching is dropped.
+		got.Cached, got.Stale = false, false
+		c.store(key, cacheEntry{signer: got, expires: c.now().Add(c.ttl)})
 		// A success ends the outage as far as this provider is concerned; drop the mark
 		// so the next expiry goes straight to a live read rather than waiting out a
 		// cooldown that no longer describes reality.
@@ -267,8 +273,7 @@ func (c *cachedRegistry) refresh(ctx context.Context, providerAddr string) (Sign
 		}
 		// A shared result is neither Stale nor Cached: it came from a live read, and
 		// every caller coalesced onto it gets the same live evidence.
-		got := res.Val.(Signer)
-		return Signer{Address: got.Address, Acknowledged: got.Acknowledged}, nil
+		return res.Val.(Signer), nil
 	}
 }
 
@@ -282,7 +287,7 @@ func (c *cachedRegistry) staleWithinGrace(key string, now time.Time) (Signer, bo
 	if !ok || !now.Before(e.expires.Add(c.grace)) {
 		return Signer{}, false
 	}
-	return Signer{Address: e.signer, Acknowledged: e.acknowledged, Stale: true, Cached: true}, true
+	return e.hit(true), true
 }
 
 func (c *cachedRegistry) load(key string) (cacheEntry, bool) {
