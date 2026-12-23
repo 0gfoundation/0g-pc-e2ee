@@ -30,6 +30,9 @@ const (
 	// Usually the signer cache answers. A candidate not read in time stays a candidate:
 	// materialize asks again before anything is sealed to it.
 	gpuLookupTimeout = 3 * time.Second
+	// morePreviewTimeout bounds one more preview when what the router already answered is
+	// enough to go on, so a slow one holds the request up no longer than this.
+	morePreviewTimeout = 3 * time.Second
 	// spmlTTL is how long a provider read as SPML is left out of the first preview without
 	// being read again. The warmer reads the ones it knows more often than that.
 	spmlTTL = 5 * time.Minute
@@ -85,6 +88,12 @@ func (s *spmlProviders) list() []string {
 // again without the ones dropped. If it then has nobody left the list is empty, which core
 // ends as a request nobody could be sealed for: refused, or sent in the clear if the caller
 // permits that.
+//
+// Asking again may only improve on an answer that stands without it: one with a provider
+// that can be sealed to, or one of supply lines alone. If that preview fails or is slow, the
+// answer stands. One with SPML providers and nobody that can be sealed to does not: a
+// provider that can be may rank behind them, and the prompt must not go out in the clear
+// because the router failed to say so.
 func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req wire.Request) ([]previewProvider, string, error) {
 	exclude := r.spml.list()
 	offered, transit, err := r.previewExcluding(ctx, ep, req, exclude)
@@ -97,6 +106,7 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 		return nil, "", err
 	}
 	out, lines, spml := r.dropUnsealable(ctx, offered)
+	sawSPML := len(spml) > 0
 	for range maxMorePreviews {
 		more := notIn(spml, exclude)
 		if len(out) == 0 {
@@ -106,10 +116,16 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 			break // nobody new to get past, or the router does not honour the header
 		}
 		exclude = append(exclude, more...)
+		stands := len(out) > 0 || !sawSPML
+		pctx, cancel := ctx, context.CancelFunc(func() {})
+		if stands {
+			pctx, cancel = context.WithTimeout(ctx, morePreviewTimeout)
+		}
 		var t string
-		offered, t, err = r.previewExcluding(ctx, ep, req, exclude)
+		offered, t, err = r.previewExcluding(pctx, ep, req, exclude)
+		cancel()
 		if err != nil {
-			if len(out) > 0 || noOtherProvider(err) {
+			if stands || noOtherProvider(err) {
 				break
 			}
 			return nil, "", err
@@ -121,6 +137,7 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 		if next, lines, spml = r.dropUnsealable(ctx, offered); len(next) > 0 {
 			out = next
 		}
+		sawSPML = sawSPML || len(spml) > 0
 	}
 	return out, transit, nil
 }
