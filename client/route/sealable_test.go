@@ -153,7 +153,7 @@ func TestSealable_KnownSPML(t *testing.T) {
 	s := &slRouter{ranked: append(slices.Clone(spml), tee...)}
 	r := slNew(t, s)
 	for _, a := range spml {
-		r.warmProvider(context.Background(), a, chain.ServiceInfo{URL: "https://x.example", Verifiability: chain.VerifiabilitySPML})
+		r.warmProvider(context.Background(), a, chain.ServiceInfo{URL: "https://x.example", Verifiability: chain.VerifiabilitySPML}, true)
 	}
 	resolve := func(want, previews int) {
 		t.Helper()

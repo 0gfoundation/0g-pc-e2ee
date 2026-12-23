@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -120,6 +121,7 @@ func TestRefreshProvider_IsThrottled(t *testing.T) {
 func TestRefreshProvider_PubkeyPath(t *testing.T) {
 	broker := newMockBroker(t)
 	router := newMockRouter(t, broker)
+	router.previewIdentity = strptr("identity-from-the-preview")
 	r := New(router.srv.URL)
 
 	cands, err := r.Resolve(context.Background(), endpoint.Chat, chatReq())
@@ -230,5 +232,54 @@ func TestRefreshProvider_ConcurrentRejectionsShareOneVerification(t *testing.T) 
 	}
 	if got := atomic.LoadInt32(&quoteHits); got != 1 {
 		t.Errorf("quote fetches = %d, want 1", got)
+	}
+}
+
+// Preview (core.CandidatePreviewer) says what the route preview gave for a
+// candidate, fetching nothing: the same Address, RouterProviderIdentity and
+// Model the prepared candidate carries. So a caller's filter refuses a
+// candidate before its key is fetched.
+func TestPreviewFetchesNothing(t *testing.T) {
+	broker := newMockBroker(t)
+	router := newMockRouter(t, broker)
+	router.previewIdentity = strptr("identity-from-the-preview")
+	r := New(router.srv.URL)
+
+	cands, err := r.Resolve(context.Background(), endpoint.Chat, chatReq())
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	pv, ok := cands.(core.CandidatePreviewer)
+	if !ok {
+		t.Fatal("route candidates do not implement core.CandidatePreviewer")
+	}
+	seen := pv.Preview(0)
+	if hits := atomic.LoadInt32(&broker.pubkeyHits); hits != 0 {
+		t.Fatalf("Preview fetched the key (%d)", hits)
+	}
+	got, err := cands.Provider(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("Provider: %v", err)
+	}
+	if seen.Address == "" || seen.Address != got.Address || seen.Model != got.Model {
+		t.Errorf("Preview = %+v, prepared = %+v", seen, got)
+	}
+	// The router's provider_identity, as it sent it, on both.
+	for name, p := range map[string]core.Provider{"preview": seen, "prepared": got} {
+		if p.RouterProviderIdentity == nil || *p.RouterProviderIdentity != "identity-from-the-preview" {
+			t.Errorf("%s RouterProviderIdentity = %v, want the preview's", name, p.RouterProviderIdentity)
+		}
+	}
+
+	// Through core: refused on the preview, never fetched.
+	fresh := New(router.srv.URL)
+	before := atomic.LoadInt32(&broker.pubkeyHits)
+	c := core.NewWithResolver(fresh)
+	ctx := core.WithCandidateFilter(context.Background(), func(p core.Provider) bool { return p.Address != seen.Address })
+	if _, err := c.Complete(ctx, chatReq()); !errors.Is(err, core.ErrCandidatesFiltered) {
+		t.Errorf("Complete: %v, want ErrCandidatesFiltered", err)
+	}
+	if hits := atomic.LoadInt32(&broker.pubkeyHits) - before; hits != 0 {
+		t.Errorf("the refused candidate's key was fetched %d times", hits)
 	}
 }
