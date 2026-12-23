@@ -246,20 +246,21 @@ func main() {
 			"0 disables the cap (load-test rigs measuring the unbounded knee) (env ZG_GATEWAY_MAX_INFLIGHT)")
 	// The tool loop's own ceilings and its cache of parsed PDF text (design v3
 	// K20). None turns a tool on (only a `tool:` entry of -seal-models does), and
-	// with no tool on none is used. 0 means no cap (the cache: off), as for
-	// -max-inflight; a negative value fails startup.
+	// with no tool on none is used. For the two caps 0 means no cap of the
+	// loop's own (-max-inflight still bounds every sealed request); for the
+	// cache's TTL or size, 0 turns it off. A negative cap fails startup.
 	toolLoopMaxInFlight := flag.Int("tool-loop-max-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT", defaultToolLoopMaxInFlight),
-		"configures the tool loop (0G server tools, files), which this build does not run yet: "+
+		"configures the tool loop (0G server tools; this build runs Web Search): "+
 			"max concurrent sealed requests it serves; excess is refused with 503 + Retry-After. "+
 			"0: no cap beyond -max-inflight (env ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT)")
 	toolLoopMaxPDF := flag.Int("tool-loop-max-pdf-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT", defaultToolLoopMaxPDF),
-		"configures the tool loop, which this build does not run yet: max PDFs it parses at once across requests; "+
+		"configures the tool loop's file parsing, which this build does not run yet: max PDFs it parses at once across requests; "+
 			"0: no cap (env ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT)")
 	fileCacheTTL := flag.String("file-cache-ttl", envOrNonEmpty("ZG_GATEWAY_FILE_CACHE_TTL", defaultFileCacheTTL.String()),
-		"configures the tool loop, which this build does not run yet: how long it keeps a parsed PDF's text, "+
+		"configures the tool loop's file parsing, which this build does not run yet: how long it keeps a parsed PDF's text, "+
 			"as a Go duration (1h, 30m); 0 turns the cache off (env ZG_GATEWAY_FILE_CACHE_TTL)")
 	fileCacheBytes := flag.Int64("file-cache-bytes", int64(proxycli.EnvIntOr("ZG_GATEWAY_FILE_CACHE_BYTES", defaultFileCacheBytes)),
-		"configures the tool loop, which this build does not run yet: how much parsed PDF text it keeps in all, "+
+		"configures the tool loop's file parsing, which this build does not run yet: how much parsed PDF text it keeps in all, "+
 			"in bytes; 0 turns the cache off (env ZG_GATEWAY_FILE_CACHE_BYTES)")
 	// Mount the Go runtime profiler on the metrics listener. OFF by default and
 	// deliberately not a production knob: it is the fastest way to find where a
@@ -391,7 +392,8 @@ func main() {
 		logger.Error("invalid -seal-models", "value", *sealModelsCSV, "err", err)
 		exit(1)
 	}
-	if _, err := parseToolLoopLimits(*toolLoopMaxInFlight, *toolLoopMaxPDF); err != nil {
+	toolLimits, err := parseToolLoopLimits(*toolLoopMaxInFlight, *toolLoopMaxPDF)
+	if err != nil {
 		logger.Error("invalid tool loop limit", "err", err)
 		exit(1)
 	}
@@ -401,6 +403,17 @@ func main() {
 	}
 
 	built := f.Build("gateway", logger, gatewayBuildOptions(sealModelsList, f.VerifiesResponses())...)
+	// The tool loop (design v3 K19, K4): which tools are on, by name only, for
+	// checking after a deploy; and, when it cannot run, what is missing.
+	toolLoop, toolsUnavailable := toolLoopFor(sealModelsList, f.VerifiesResponses(), built.VerifiesQuotes(), built.RouterMode(),
+		built.ToolClients, toolLimits)
+	if toolLoop != nil {
+		logger.Info("tool loop: tools on", "tools", toolLoopNames(toolLoop))
+		if toolsUnavailable != "" {
+			logger.Warn("tool loop: cannot run; a sealed chat or messages request listing a tool that is on, with no file part, is refused with 501 tools_not_enabled",
+				"missing", toolsUnavailable)
+		}
+	}
 
 	// Parse the router base URL once, up front, so a malformed -router-url fails
 	// loud at startup (like Build's other validation) instead of surfacing as a
@@ -580,7 +593,7 @@ func main() {
 				providers:      cleartextProviders,
 				noneSealable:   built.NoneSealable(),
 			}),
-			withQuoter(quoter)))),
+			withQuoter(quoter), withToolLoop(toolLoop)))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
 		// Backstop for every route: see serverReadTimeout. The sealed inference
 		// routes are bounded tighter, from admission, by defaultBodyReadTimeout.
@@ -980,6 +993,8 @@ type handlerConfig struct {
 	policy entryPolicy
 	// quoterURL, when set, mounts GET /evidence (freshEvidenceRoute).
 	quoterURL *url.URL
+	// toolLoop, when set, serves the tools it turns on (openaiproxy.WithToolLoop).
+	toolLoop *openaiproxy.ToolLoop
 }
 
 // withEntryPolicy sets the whole policy in one call, which is how main passes it:
@@ -991,6 +1006,11 @@ func withEntryPolicy(p entryPolicy) handlerOption {
 // withQuoter mounts GET /evidence, served by the quoter at u.
 func withQuoter(u *url.URL) handlerOption {
 	return func(dst *handlerConfig) { dst.quoterURL = u }
+}
+
+// withToolLoop serves l on the chat and messages surfaces; nil changes nothing.
+func withToolLoop(l *openaiproxy.ToolLoop) handlerOption {
+	return func(dst *handlerConfig) { dst.toolLoop = l }
 }
 
 // newHandler mounts the shared OpenAI proxy, the gateway-only operational routes
@@ -1222,7 +1242,8 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 			// router in the clear rather than being refused (see the option).
 			// The file-part refusal rests on this gateway's seal lists, which
 			// TestSealedModelsReadNoFiles pins; the sidecar does not take it.
-			opts := []openaiproxy.Option{openaiproxy.WithCleartext(passthrough), openaiproxy.WithSealedFilePartRefusal()}
+			opts := []openaiproxy.Option{openaiproxy.WithCleartext(passthrough), openaiproxy.WithSealedFilePartRefusal(),
+				openaiproxy.WithToolLoop(cfg.toolLoop)}
 			if auto != nil {
 				// Only then may a refusal suggest "0g/auto": with every model
 				// sealed, the name reaches the sealed path like any other.

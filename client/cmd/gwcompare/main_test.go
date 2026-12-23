@@ -1,8 +1,11 @@
 package main
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -276,5 +279,124 @@ func TestNormalizeKeepsStructure(t *testing.T) {
 	}
 	if d := compare(js(`{"choices":[{"tool_calls":[{"id":"a"}]}]}`), js(`{"choices":[{"tool_calls":[{"id":"b"}]}]}`)); len(d) == 0 {
 		t.Error("a tool call id was masked")
+	}
+}
+
+// Where tools cannot run (K3, K6, K19), a sealed request listing a server
+// tool must be the gateway's 501 tools_not_enabled, retry off; where the loop
+// runs, only one listing a tool not on.
+func TestNotEnabled(t *testing.T) {
+	ws, wf, or := tcase{serverTool: "0g:web_search"}, tcase{serverTool: "0g:web_fetch"}, tcase{serverTool: "openrouter:web_fetch"}
+	tools := map[string]bool{"web_search": true}
+	for _, tc := range []struct {
+		c               tcase
+		on, unavailable bool
+		want            bool
+	}{
+		{ws, true, false, false}, {wf, true, false, true}, {or, true, false, true},
+		{ws, false, true, true}, {wf, false, true, true},
+		{tcase{}, false, true, false}, {ws, false, false, false},
+	} {
+		if got := notEnabledFor(tc.c, tc.on, tc.unavailable, tools); got != tc.want {
+			t.Errorf("%+v on=%v unavailable=%v: %v", tc.c.serverTool, tc.on, tc.unavailable, got)
+		}
+	}
+	if notEnabledFor(tcase{serverTool: "openrouter:web_search"}, false, true, tools) {
+		t.Error("openrouter:web_search is not a tool of the loop")
+	}
+	no := http.Header{"X-Should-Retry": {"false"}}
+	body := `{"error":{"message":"m","type":"gateway_error","code":"tools_not_enabled"}}`
+	for _, tc := range []struct {
+		r    record
+		want bool
+	}{
+		{rec(501, no, body), true},
+		{rec(501, http.Header{}, body), false},
+		{rec(400, no, body), false},
+		{rec(501, no, `{"error":{"code":"other"}}`), false},
+	} {
+		if got := checkNotEnabled(tc.r) == ""; got != tc.want {
+			t.Errorf("%+v: %v (%s)", tc.r, got, checkNotEnabled(tc.r))
+		}
+	}
+}
+
+// A loop case that dropped, or answered a 2xx other than 200 or a 3xx, fails.
+func TestCheckLoopStatuses(t *testing.T) {
+	for _, st := range []int{0, 201, 204, 302} {
+		if checkLoop(record{Status: st}, nil) == "" {
+			t.Errorf("status %d passed", st)
+		}
+	}
+}
+
+// checkLoop names a dropped connection as such, not as a status.
+func TestCheckLoopDropped(t *testing.T) {
+	if why := checkLoop(record{}, nil); why != "dropped the connection" {
+		t.Errorf("status 0: %q", why)
+	}
+}
+
+// A sealed server-tool case lists its tool (serverTool, for the 501s it must
+// answer where the tool is off) and is a loop case; one in the clear is
+// neither, unless every model is sealed (-all-sealed).
+func TestServerToolCases(t *testing.T) {
+	for _, allSealed := range []bool{false, true} {
+		n := 0
+		for _, c := range buildCases("s", "p", "s", true, true, allSealed) {
+			sealed := strings.HasPrefix(c.name, "chat/sealed/") || strings.HasPrefix(c.name, "messages/sealed/") || allSealed
+			spelling, isServerTool := strings.CutPrefix(c.name[strings.LastIndex(c.name, "/server-tool/")+1:], "server-tool/")
+			if !strings.Contains(c.name, "/server-tool/") {
+				if c.serverTool != "" {
+					t.Errorf("%s lists %q", c.name, c.serverTool)
+				}
+				continue
+			}
+			n++
+			want := ""
+			if sealed && isServerTool {
+				want = spelling
+			}
+			if c.serverTool != want || c.loop != sealed {
+				t.Errorf("all-sealed %v, %s: serverTool %q loop %v", allSealed, c.name, c.serverTool, c.loop)
+			}
+		}
+		if n != 12 {
+			t.Errorf("all-sealed %v: %d server-tool cases", allSealed, n)
+		}
+	}
+}
+
+// -tools takes the -seal-models names of the tools it has cases for.
+func TestCheckTools(t *testing.T) {
+	for in, ok := range map[string]bool{"web_search": true, "web_search, web_fetch": true, "": true, "web-search": false, "file_parse": false} {
+		if _, err := checkTools(in); (err == nil) != ok {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+	var out, errOut strings.Builder
+	if code := run([]string{"-gateway", "a=http://127.0.0.1:1", "-gateway", "b=http://127.0.0.1:1", "-tools-on", "b", "-tools", "web-search", "-no-scripted"}, &out, &errOut, ""); code != exitUsage ||
+		!strings.Contains(errOut.String(), "web-search") {
+		t.Errorf("exit %d: %s", code, errOut.String())
+	}
+}
+
+// A gateway cannot both run the loop and be one that cannot: naming it in
+// -tools-on and -tools-unavailable is a usage error, found before any
+// request is sent.
+func TestToolsOnAndUnavailableExclude(t *testing.T) {
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sent.Add(1) }))
+	defer srv.Close()
+	base := []string{"-gateway", "main=" + srv.URL, "-gateway", "new=" + srv.URL, "-gateway", "other=" + srv.URL, "-no-scripted"}
+	var stderr strings.Builder
+	if code := run(append(base, "-tools-on", "new", "-tools-unavailable", "other,new"), io.Discard, &stderr, ""); code != exitUsage ||
+		!strings.Contains(stderr.String(), "-tools-on and -tools-unavailable both name new") || sent.Load() != 0 {
+		t.Errorf("exit %d, %d sent: %s", code, sent.Load(), stderr.String())
+	}
+	stderr.Reset()
+	if code := run(append(base, "-tools-unavailable", "nwe"), io.Discard, &stderr, ""); code != exitUsage ||
+		!strings.Contains(stderr.String(), "names no -gateway") || sent.Load() != 0 {
+		t.Errorf("an unknown -tools-unavailable name: exit %d: %s", code, stderr.String())
 	}
 }

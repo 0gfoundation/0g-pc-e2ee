@@ -31,14 +31,26 @@
 //	gwcompare -gateway main=http://127.0.0.1:9001 -gateway new=http://127.0.0.1:9002 \
 //	    -sealed-model mock-model -plain-model plain-model
 //
-// -tools-on names a gateway running with server tools on. It, checkLoop and
-// loopTally are for PR2 on: every tool: entry fails startup in this build
-// (design v3 K1a), so no gateway of it can be named here. A case marked loop
-// runs the tool loop there and may differ from the baseline; its answer is
-// still checked (checkLoop): a 500, a 200 that lists no calls or an error with
-// no code fails it, and so does a run in which every loop case of that
-// gateway answered 501 tools_not_enabled, which ran no loop at all. Every
-// other case must match.
+// -tools-on names a gateway running with server tools on, and -tools which
+// (by -seal-models name: web_search, web_fetch). A case marked loop (a sealed
+// request listing a server tool) runs the tool loop there and may differ from
+// the baseline, but its answer is still checked (checkLoop): a 500, a 200 that
+// lists no calls or an error with no code fails it, and so does a run in
+// which every loop case of that gateway answered 501 tools_not_enabled, which
+// ran no loop at all. A request with a file and no server tool is no loop
+// case: it is served as main there too (design v3 K7: no file_parse in this
+// build) and compared as any other. A sealed request listing a
+// tool that is not on must answer 501 tools_not_enabled (design v3 K6).
+// Every other case must match. That needs a gateway that can run the loop
+// (-verify-responses, -attest): a real broker's.
+//
+// -tools-unavailable names a gateway with tools on (-tools) that cannot run
+// the loop (design v3 K19: no -verify-responses or -attest, as against
+// mockupstream, which has no quote). It refuses only the requests the loop
+// would serve: there every sealed request listing a server tool, and no file
+// part, must answer 501 tools_not_enabled with X-Should-Retry: false (K3,
+// K6), and every other case, one with a file part or listing no 0G tool, must
+// match, served as before.
 //
 // Exit status: 0 no unexplained difference; 1 some, or a scripted case whose
 // script did not fire; 2 a usage or transport error, or a gateway not healthy
@@ -101,6 +113,9 @@ type tcase struct {
 	// -mock, the answer must carry the fixture's X-0G-Mock-Echo naming its
 	// method and path (forwardedBy).
 	forwarded bool
+	// serverTool is the server tool a sealed request lists, as spelled
+	// ("0g:web_fetch"), "" for none (notEnabledFor).
+	serverTool string
 }
 
 // record is one gateway's answer, normalized.
@@ -229,14 +244,29 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 	noSealedMedia := fs.Bool("no-sealed-media", false, "skip sealed images, speech and embeddings, for an upstream that cannot seal them")
 	noScripted := fs.Bool("no-scripted", false, "skip the cases that script the upstream (X-0G-Mock-*), for an upstream that is not mockupstream")
 	mock := fs.String("mock", "", "URL of the cmd/mockupstream fixture the gateways reach, asked whether each scripted case's script fired (needed unless -no-scripted)")
-	allSealed := fs.Bool("all-sealed", false, "the gateways seal every model (-seal-models '*'), -plain-model too: its server-tool and file cases are loop cases")
+	allSealed := fs.Bool("all-sealed", false, "the gateways seal every model (-seal-models '*'), -plain-model too: its server-tool cases are loop cases")
 	toolsOn := fs.String("tools-on", "", "comma-separated names of gateways with server tools on")
+	toolsUnavailable := fs.String("tools-unavailable", "", "comma-separated names of gateways with server tools on that cannot run the loop (no -verify-responses or -attest)")
+	toolNames := fs.String("tools", "web_search", "with -tools-on or -tools-unavailable: the tools on there, by -seal-models name, comma-separated")
 	only := fs.String("run", "", "only cases whose name matches this regexp")
 	out := fs.String("out", "", "write every answer, normalized, to this JSON file")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
 	on, filter, err := checkFlags(gws, *toolsOn, *only)
+	var unavailable map[string]bool
+	if err == nil {
+		unavailable, _, err = checkFlags(gws, *toolsUnavailable, "")
+		for n := range unavailable {
+			if on[n] && err == nil {
+				err = fmt.Errorf("-tools-on and -tools-unavailable both name %s", n)
+			}
+		}
+	}
+	toolsSet, terr := checkTools(*toolNames)
+	if err == nil {
+		err = terr
+	}
 	if err == nil && !*noScripted && *mock == "" {
 		err = errors.New("give -mock, the fixture's URL, to check that each scripted case's script fired (or -no-scripted)")
 	}
@@ -323,6 +353,16 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 		}
 		for _, g := range gws[1:] {
 			diffs := compare(base, recs[g.name])
+			if notEnabledFor(c, on[g.name], unavailable[g.name], toolsSet) {
+				if why := checkNotEnabled(recs[g.name]); why != "" {
+					failed++
+					fmt.Fprintf(stdout, "DIFFERS   %-40s %s: lists %s, which cannot run there, and %s\n", c.name, g.name, c.serverTool, why)
+				} else {
+					explained++
+					fmt.Fprintf(stdout, "explained %-40s %s: 501 tools_not_enabled\n            because it lists %s, which cannot run there (design v3 K3, K6, K19)\n", c.name, g.name, c.serverTool)
+				}
+				continue
+			}
 			if c.loop && on[g.name] {
 				if loops[g.name] == nil {
 					loops[g.name] = &loopTally{}
@@ -493,11 +533,70 @@ func checkBaseline(c tcase, base record) string {
 	return ""
 }
 
+// notEnabledFor reports whether c must be answered 501 tools_not_enabled by a
+// gateway with tools on (on) or with tools on that cannot run the loop
+// (unavailable), tools being those on: a sealed request that lists a server
+// tool there, when the loop cannot run or the tool is not on (design v3 K3,
+// K6, K19).
+func notEnabledFor(c tcase, on, unavailable bool, tools map[string]bool) bool {
+	name, ok := serverToolNames[c.serverTool]
+	if !ok {
+		return false
+	}
+	return unavailable || (on && !tools[name])
+}
+
+// checkTools reads -tools: -seal-models names of server tools, each one this
+// command has cases for (serverToolNames), so a misspelt one ("web-search")
+// is a usage error, not a run that expects the wrong 501s.
+func checkTools(s string) (map[string]bool, error) {
+	known := map[string]bool{}
+	for _, n := range serverToolNames {
+		known[n] = true
+	}
+	out := map[string]bool{}
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n == "" {
+			continue
+		}
+		if !known[n] {
+			return nil, fmt.Errorf("-tools: %q is no server tool (web_search, web_fetch)", n)
+		}
+		out[n] = true
+	}
+	return out, nil
+}
+
+// serverToolNames maps each spelling of a server tool the gateway's loop
+// takes to the tool's -seal-models name (toolloop.ListedTools).
+var serverToolNames = map[string]string{
+	"0g:web_search":        "web_search",
+	"0g:web_fetch":         "web_fetch",
+	"openrouter:web_fetch": "web_fetch",
+}
+
+// checkNotEnabled says what is wrong with an answer that must be the
+// gateway's 501 tools_not_enabled with X-Should-Retry: false, or "".
+func checkNotEnabled(r record) string {
+	body, _ := r.Body.(map[string]any)
+	e, _ := body["error"].(map[string]any)
+	switch {
+	case r.Status != http.StatusNotImplemented || e["code"] != "tools_not_enabled":
+		return fmt.Sprintf("answered %d %v, want 501 tools_not_enabled", r.Status, e["code"])
+	case len(r.Header["X-Should-Retry"]) != 1 || r.Header["X-Should-Retry"][0] != "false":
+		return fmt.Sprintf("X-Should-Retry is %v, want false", r.Header["X-Should-Retry"])
+	}
+	return ""
+}
+
 // checkLoop says what is wrong with a tool loop's answer, or "": it is never
-// a 500, a 200 lists its calls (x_0g_tools), and an error is a coded one. For
-// PR2 on (-tools-on): every tool: entry fails startup in this build.
+// a 500, a 200 lists its calls (x_0g_tools), and an error is a coded one.
 func checkLoop(r record, raw []byte) string {
 	switch {
+	case r.Status == 0:
+		return "dropped the connection"
+	case r.Status != http.StatusOK && r.Status < 400:
+		return fmt.Sprintf("answered %d, neither 200 nor an error", r.Status)
 	case r.Status == http.StatusInternalServerError:
 		return "answered 500"
 	case r.Status == http.StatusOK && !bytes.Contains(raw, []byte(`x_0g_tools`)):
@@ -600,8 +699,7 @@ func healthy(client *http.Client, url string) error {
 }
 
 // loopTally counts one gateway's loop cases, and those answered 501
-// tools_not_enabled. For PR2 on (-tools-on): every tool: entry fails startup
-// in this build.
+// tools_not_enabled.
 type loopTally struct{ cases, notEnabled int }
 
 func (t *loopTally) note(r record, raw []byte) {

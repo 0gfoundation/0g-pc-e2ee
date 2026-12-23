@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,13 +16,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/cmd/internal/proxycli"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 )
 
 // withImplementedTools has the build implement the named tool rows for the
@@ -37,13 +42,19 @@ func withImplementedTools(t *testing.T, rows ...string) {
 
 var allToolRows = []string{endpoint.WebSearch.Tool, endpoint.WebFetch.Tool, endpoint.FileParse.Tool}
 
-// In this build no tool runs, so every `tool:` entry fails startup, whatever
-// stands beside it (design v3 K1a), and a name no tool has is refused as
-// unknown rather than taken for a model (K1).
+// This build runs Web Search only: `tool:web_search` turns it on beside a
+// model or `chatbot:*`, and every other `tool:` entry fails startup, `tool:*`
+// included, whatever stands beside it (design v3 K1a); a name no tool has is
+// refused as unknown rather than taken for a model (K1).
 func TestSealModelsToolEntriesThisBuild(t *testing.T) {
+	for _, csv := range []string{"*,tool:web_search", "glm-5,tool:web_search", "chatbot:*, TOOL:Web_Search"} {
+		s, err := parseSealModels(csv)
+		if err != nil || !slices.Equal(s.toolNames(), []string{endpoint.WebSearch.Tool}) {
+			t.Errorf("parseSealModels(%q) = %v, %v, want Web Search on", csv, s.toolNames(), err)
+		}
+	}
 	for _, csv := range []string{
-		"tool:web_search", "*,tool:web_search", "glm-5,tool:web_fetch", "glm-5, TOOL:File_Parse",
-		"tool:*", "*,tool:*", "chatbot:*,tool:web_search",
+		"glm-5,tool:web_fetch", "glm-5, TOOL:File_Parse", "tool:*", "*,tool:*", "*,tool:web_search,tool:web_fetch",
 	} {
 		_, err := parseSealModels(csv)
 		if err == nil || !strings.Contains(err.Error(), "cannot run") {
@@ -56,6 +67,58 @@ func TestSealModelsToolEntriesThisBuild(t *testing.T) {
 			t.Errorf("parseSealModels(%q) = %v, want refused as an unknown tool", csv, err)
 		}
 	}
+}
+
+// K3, K19: the loop is configured only when a tool is on, and says what keeps
+// it from running: responses or quotes not verified, no router, a client
+// missing.
+func TestToolLoopFor(t *testing.T) {
+	on := sealModels{tools: map[string]bool{endpoint.WebSearch.Tool: true}}
+	clients := map[string]*core.Client{endpoint.WebSearch.Tool: core.New(core.Provider{}, core.WithEndpoint(endpoint.WebSearch),
+		core.WithResponseVerification(noSignatures{}, func(string, []byte) (string, error) { return "", errors.New("none") }))}
+	limits := toolLoopLimits{requests: 3}
+	if l, why := toolLoopFor(sealModels{}, true, true, true, clients, limits); l != nil || why != "" {
+		t.Errorf("no tool on: %+v %q", l, why)
+	}
+	for _, tc := range []struct {
+		name                       string
+		verify, attest, routerMode bool
+		clients                    map[string]*core.Client
+		want                       string
+	}{
+		{"ok", true, true, true, clients, ""},
+		{"no verify", false, true, true, clients, "-verify-responses"},
+		{"no attest", true, false, true, clients, "-attest"},
+		{"direct broker", true, true, false, nil, "direct-broker"},
+		{"no client", true, true, true, nil, "no client for tool:web_search"},
+	} {
+		l, why := toolLoopFor(on, tc.verify, tc.attest, tc.routerMode, tc.clients, limits)
+		if l == nil || !l.On["web_search"] || len(l.On) != 1 || l.MaxInFlight != 3 || l.Unavailable != why ||
+			(tc.want == "") != (why == "") || !strings.Contains(why, tc.want) {
+			t.Errorf("%s: %+v %q", tc.name, l, why)
+		}
+	}
+	// A reason only the loop checks is the one named too (M-d): a negative
+	// cap, which parseToolLoopLimits refuses before this.
+	if l, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: -1}); l == nil || !strings.Contains(why, "negative") {
+		t.Errorf("negative cap: %+v %q", l, why)
+	}
+	// And so is one only the loop sees: a tool client that does not verify
+	// responses (main's are built to, with -verify-responses).
+	unverified := map[string]*core.Client{endpoint.WebSearch.Tool: core.New(core.Provider{}, core.WithEndpoint(endpoint.WebSearch))}
+	if _, why := toolLoopFor(on, true, true, true, unverified, limits); !strings.Contains(why, "does not verify responses") {
+		t.Errorf("unverified tool client: %q", why)
+	}
+	if got := toolLoopNames(&openaiproxy.ToolLoop{On: map[string]bool{"web_search": true, "web_fetch": false}}); !slices.Equal(got, []string{"web_search"}) {
+		t.Errorf("names %v", got)
+	}
+}
+
+// noSignatures is a signature fetcher that finds none.
+type noSignatures struct{}
+
+func (noSignatures) FetchSignature(context.Context, core.Provider, string) (proof.ChatSignature, error) {
+	return proof.ChatSignature{}, errors.New("none")
 }
 
 // Once a tool runs, a `tool:` entry turns on that tool and nothing else: it
@@ -140,8 +203,8 @@ func TestSealModelsWithoutToolEntriesTurnsNoToolOn(t *testing.T) {
 // The tool rows are built only for the tools turned on, and only when
 // responses are verified (design v3 K2, K3); with no tool on there is no tool
 // client, and in every case one client per surface (endpoint.All). The tools
-// are set on sealModels directly: in this build parseSealModels refuses every
-// tool: entry (K1a).
+// are set on sealModels directly, so rows this build does not run yet (K1a)
+// are covered too.
 func TestGatewayBuildsToolClientsWhenToolsAreOn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -393,10 +456,10 @@ func TestComposeToolLoopDefaults(t *testing.T) {
 	}
 }
 
-// No deploy target turns a tool on in this build: a `tool:` entry would fail
-// its startup (K1a), and the first one is added to Phala staging alone, by
-// the PR that builds Web Search (design v3 K4).
-func TestDeployedSealListsTurnNoToolOn(t *testing.T) {
+// The first deploy to turn a tool on is Phala staging, with Web Search alone;
+// mainnet and tapp turn none on until staging has been checked (design v3
+// K4). Every `tool:` entry of each deploy env file is listed.
+func TestDeployedSealListsTurnOnOnlyWebSearchOnStaging(t *testing.T) {
 	var envs []string
 	for _, target := range []string{"phala", "tapp"} {
 		m, _ := filepath.Glob(filepath.Join("../../../deploy", target, "env", "*.env"))
@@ -417,8 +480,18 @@ func TestDeployedSealListsTurnNoToolOn(t *testing.T) {
 			t.Errorf("%s: no seal list found", p)
 			continue
 		}
-		if strings.Contains(strings.ToLower(string(m[1])), toolPrefix) {
-			t.Errorf("%s: the seal list %q has a tool: entry", p, m[1])
+		var tools []string
+		for _, e := range strings.Split(strings.ToLower(string(m[1])), ",") {
+			if e = strings.TrimSpace(e); strings.HasPrefix(e, toolPrefix) {
+				tools = append(tools, e)
+			}
+		}
+		want := []string(nil)
+		if filepath.ToSlash(p) == "../../../deploy/phala/env/staging.env" {
+			want = []string{"tool:web_search"}
+		}
+		if !slices.Equal(tools, want) {
+			t.Errorf("%s: the seal list's tool entries are %v, want %v", p, tools, want)
 		}
 	}
 	compose, err := os.ReadFile(composePath)
@@ -477,5 +550,178 @@ func TestToolLoopSettingsFailStartup(t *testing.T) {
 				t.Errorf("output does not say %q:\n%s", tc.log, out)
 			}
 		})
+	}
+}
+
+// newHandler mounts the tool loop on chat and messages, streamed or not
+// (withToolLoop): with Web Search on and the loop unavailable (K19), a sealed
+// request listing it is the gateway's 501, sent nowhere; without the option,
+// the same request is sealed as before (here: the router, a stub answering
+// 503, is tried).
+func TestHandlerMountsTheToolLoop(t *testing.T) {
+	var hits atomic.Int32
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(router.Close)
+	clients := map[string]*core.Client{
+		endpoint.Chat.Path:      core.NewWithResolver(route.New(router.URL), core.WithEndpoint(endpoint.Chat)),
+		endpoint.Anthropic.Path: core.NewWithResolver(route.New(router.URL), core.WithEndpoint(endpoint.Anthropic)),
+	}
+	on := sealModels{tools: map[string]bool{endpoint.WebSearch.Tool: true}}
+	loop, why := toolLoopFor(on, false, false, true, nil, toolLoopLimits{})
+	if loop == nil || why == "" {
+		t.Fatalf("loop %+v %q", loop, why)
+	}
+	for _, tc := range []struct {
+		path, body string
+	}{
+		{endpoint.Chat.Path, `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"0g:web_search"}]}`},
+		{endpoint.Anthropic.Path, `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"0g:web_search"}]}`},
+		{endpoint.Chat.Path, `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"0g:web_search"}]}`},
+		{endpoint.Anthropic.Path, `{"model":"m","stream":true,"max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"0g:web_search"}]}`},
+	} {
+		for _, withLoop := range []bool{true, false} {
+			opts := []handlerOption{}
+			if withLoop {
+				opts = append(opts, withToolLoop(loop))
+			}
+			gw := httptest.NewServer(newHandler(clients, mustURL(t, router.URL), testOrigins(), "", "", noInFlightCap, nil, nil, nil,
+				discardLogger(), opts...))
+			hits.Store(0)
+			req, _ := http.NewRequest(http.MethodPost, gw.URL+tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer sk-user-key")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			gw.Close()
+			if withLoop && (resp.StatusCode != http.StatusNotImplemented || !strings.Contains(string(b), "tools_not_enabled") || hits.Load() != 0) {
+				t.Errorf("%s with the loop: %d %s, %d router calls", tc.path, resp.StatusCode, b, hits.Load())
+			}
+			if !withLoop && (resp.StatusCode == http.StatusNotImplemented || hits.Load() == 0) {
+				t.Errorf("%s without the loop: %d %s, %d router calls", tc.path, resp.StatusCode, b, hits.Load())
+			}
+		}
+	}
+}
+
+// main wires the tool loop it configures (toolLoopFor) into the handler
+// (withToolLoop): started with Web Search on and no -verify-responses, a
+// sealed request listing 0g:web_search is the loop's 501, sent nowhere, and
+// the loop's cap reports 0 whatever -tool-loop-max-inflight says, since the
+// loop cannot run (L7).
+func TestGatewayMainMountsTheToolLoop(t *testing.T) {
+	var chats atomic.Int32
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == endpoint.Chat.Path || r.URL.Path == "/v1/routing/preview" {
+			chats.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(router.Close)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsAddr := l.Addr().String()
+	l.Close()
+	gw := startGatewayMain(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:web_search",
+		"-tool-loop-max-inflight", "7", "-metrics-listen", metricsAddr})
+	req, _ := http.NewRequest(http.MethodPost, gw+endpoint.Chat.Path,
+		strings.NewReader(`{"model":"`+sealedModel+`","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"0g:web_search"}]}`))
+	req.Header.Set("Authorization", "Bearer sk-user-key")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotImplemented || !strings.Contains(string(b), "tools_not_enabled") || chats.Load() != 0 {
+		t.Errorf("%d %s, %d sent to the router", resp.StatusCode, b, chats.Load())
+	}
+	mresp, err := http.Get("http://" + metricsAddr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, _ := io.ReadAll(mresp.Body)
+	mresp.Body.Close()
+	// The loop cannot run here (no -verify-responses): no cap is reported,
+	// whatever -tool-loop-max-inflight says (L7).
+	if !regexp.MustCompile(`(?m)^zg_gateway_tool_loop_inflight_limit 0$`).Match(mb) {
+		t.Errorf("the loop's cap is not 0:\n%s", regexp.MustCompile(`(?m)^.*tool_loop_inflight.*$`).FindAll(mb, -1))
+	}
+}
+
+// main wires -tool-loop-max-inflight into the loop: with every precondition
+// main checks met (-verify-responses, -attest, router mode), the loop's cap is
+// the one given.
+func TestGatewayMainWiresTheToolLoopCap(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(router.Close)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsAddr := l.Addr().String()
+	l.Close()
+	_, logs := startGatewayMainLog(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:web_search",
+		"-attest", "-verify-responses", "-tool-loop-max-inflight", "7", "-metrics-listen", metricsAddr})
+	if out := logs(); strings.Contains(out, "tool loop: cannot run") {
+		t.Fatalf("the loop cannot run:\n%s", out)
+	}
+	mresp, err := http.Get("http://" + metricsAddr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, _ := io.ReadAll(mresp.Body)
+	mresp.Body.Close()
+	if !regexp.MustCompile(`(?m)^zg_gateway_tool_loop_inflight_limit 7$`).Match(mb) {
+		t.Errorf("the loop's cap is not 7:\n%s", regexp.MustCompile(`(?m)^.*tool_loop_inflight.*$`).FindAll(mb, -1))
+	}
+}
+
+// K19, through main: without -verify-responses the loop cannot run, and main
+// says why at startup (the tools on, then that reason, not a consequence of
+// it such as the tool's client missing); a request listing the tool is 501,
+// sent nowhere. A file part with it is served as without the loop (K7), so
+// the warning does not promise a 501 for it. (-verify-responses without
+// -attest does not start in router mode at all.)
+func TestGatewayMainSaysWhyTheLoopCannotRun(t *testing.T) {
+	var sent atomic.Int32
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == endpoint.Chat.Path || r.URL.Path == "/v1/routing/preview" || r.URL.Path == "/v1/tools/run" {
+			sent.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(router.Close)
+	gw, logs := startGatewayMainLog(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:web_search"})
+	req, _ := http.NewRequest(http.MethodPost, gw+endpoint.Chat.Path,
+		strings.NewReader(`{"model":"`+sealedModel+`","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"0g:web_search"}]}`))
+	req.Header.Set("Authorization", "Bearer sk-user-key")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotImplemented || !strings.Contains(string(b), "tools_not_enabled") || sent.Load() != 0 {
+		t.Errorf("%d %s, %d sent to the router", resp.StatusCode, b, sent.Load())
+	}
+	out := logs()
+	on := regexp.MustCompile(`(?m)^.*msg="tool loop: tools on".*$`).FindString(out)
+	warn := regexp.MustCompile(`(?m)^.*msg="tool loop: cannot run.*$`).FindString(out)
+	if !strings.Contains(on, `tools=[web_search]`) || !strings.Contains(warn, `missing="-verify-responses is off"`) ||
+		!strings.Contains(warn, "no file part") {
+		t.Errorf("startup lines:\n%s\n%s", on, warn)
 	}
 }

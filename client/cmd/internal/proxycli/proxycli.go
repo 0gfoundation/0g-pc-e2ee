@@ -333,6 +333,13 @@ type Built struct {
 // -serving-contract set them instead.
 func (b *Built) ChainRoot() chain.Network { return b.chainRoot }
 
+// RouterMode reports whether the clients route through the router: false in
+// direct-broker mode (-provider-url), where there is no tool to reach.
+func (b *Built) RouterMode() bool { return b.router != nil }
+
+// VerifiesQuotes reports whether provider quotes are DCAP-verified (-attest).
+func (b *Built) VerifiesQuotes() bool { return b.verifiesQuotes }
+
 // ProviderIdentities returns the read side of the per-provider verification records
 // the router accumulates — what this process verified about each provider it sealed
 // to (see route.ProviderIdentity) — for a caller that publishes them (the gateway's

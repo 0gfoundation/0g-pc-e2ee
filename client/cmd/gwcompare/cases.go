@@ -88,15 +88,20 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 		// sent; sealed they run the loop where tools are on.
 		for _, spelling := range []string{"0g:web_search", "0g:web_fetch", "openrouter:web_fetch"} {
 			tools := serverTools[spelling]
-			add(tcase{name: fmt.Sprintf("chat/%s/server-tool/%s", k.name, spelling), path: chatPath, body: chat(k.model, tools, false), loop: k.sealed})
-			add(tcase{name: fmt.Sprintf("messages/%s/server-tool/%s", k.name, spelling), path: messagesPath, body: messages(k.model, tools, false), loop: k.sealed})
+			lists := ""
+			if k.sealed {
+				lists = spelling
+			}
+			add(tcase{name: fmt.Sprintf("chat/%s/server-tool/%s", k.name, spelling), path: chatPath, body: chat(k.model, tools, false), loop: k.sealed, serverTool: lists})
+			add(tcase{name: fmt.Sprintf("messages/%s/server-tool/%s", k.name, spelling), path: messagesPath, body: messages(k.model, tools, false), loop: k.sealed, serverTool: lists})
 		}
-		// File parts.
-		add(tcase{name: fmt.Sprintf("chat/%s/pdf", k.name), path: chatPath, loop: k.sealed,
+		// File parts: no file_parse in this build, so with tools on too they
+		// are served as main (design v3 K7) and compared as any other case.
+		add(tcase{name: fmt.Sprintf("chat/%s/pdf", k.name), path: chatPath,
 			body: chatContent(k.model, `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
 		add(tcase{name: fmt.Sprintf("chat/%s/image", k.name), path: chatPath,
 			body: chatContent(k.model, `[{"type":"text","text":"see it"},{"type":"image_url","image_url":{"url":"data:image/png;base64,`+png+`"}}]`)})
-		add(tcase{name: fmt.Sprintf("messages/%s/pdf", k.name), path: messagesPath, loop: k.sealed,
+		add(tcase{name: fmt.Sprintf("messages/%s/pdf", k.name), path: messagesPath,
 			body: fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":"read it"},{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":%q}}]}]}`, k.model, pdf)})
 		// The caller's own "off": forwarded as sent, before the loop, tools
 		// and files included, streamed or not.
@@ -116,23 +121,22 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 	}
 	add(tcase{name: "auto/image", path: chatPath,
 		body: chatContent("0g/auto", `[{"type":"text","text":"see it"},{"type":"image_url","image_url":{"url":"data:image/png;base64,`+png+`"}}]`)})
-	// With a file, 0g/auto avoids sealed models (contract v2 §5.1): the
-	// request runs the loop only where every model is sealed.
-	add(tcase{name: "auto/pdf", path: chatPath, loop: allSealed,
+	// With a file, 0g/auto avoids sealed models (contract v2 §5.1). Files
+	// are served as main with tools on too (K7).
+	add(tcase{name: "auto/pdf", path: chatPath,
 		body: chatContent("0g/auto", `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
-	add(tcase{name: "auto/pdf/preferred", path: chatPath, loop: allSealed, header: headers("X-0G-Encrypted-Transit", "preferred"),
+	add(tcase{name: "auto/pdf/preferred", path: chatPath, header: headers("X-0G-Encrypted-Transit", "preferred"),
 		body: chatContent("0g/auto", `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
 	add(tcase{name: "auto/messages", path: messagesPath, body: messages("0g/auto", "", false)})
 	// The router's web plugin: 0g/auto avoids sealed models for it too.
 	add(tcase{name: "auto/plugin-web", path: chatPath, body: chat("0g/auto", `,"plugins":[{"id":"web"}]`, false)})
-	add(tcase{name: "auto/pdf/required", path: chatPath, loop: allSealed, mayFail: true, header: headers("X-0G-Encrypted-Transit", "required"),
+	add(tcase{name: "auto/pdf/required", path: chatPath, mayFail: true, header: headers("X-0G-Encrypted-Transit", "required"),
 		body: chatContent("0g/auto", `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
 	// A malformed message list beside a file part: main reads no file part in
 	// it (a non-object element voids the list), and that reading still decides
-	// sealing and the model choice. The loop reads the file, skipping the
-	// element as the router and the file processor do, so with tools on (and
-	// the chosen model sealed) it is the loop's.
-	add(tcase{name: "auto/pdf/malformed-list", path: chatPath, loop: true,
+	// sealing and the model choice; with tools on too, as there is no
+	// file_parse here (K7).
+	add(tcase{name: "auto/pdf/malformed-list", path: chatPath,
 		body: `{"model":"0g/auto","max_tokens":16,"messages":["x",{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,` + pdf + `"}}]}]}`})
 
 	// Images, speech and embeddings.

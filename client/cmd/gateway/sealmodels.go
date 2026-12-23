@@ -259,8 +259,9 @@ var toolEntryNames = map[string]string{
 
 // implementedTools are the tools this build can run, by row name: a `tool:`
 // entry naming another fails startup (design v3 K1a), as `tool:*` does until
-// all three are here. None yet: the tool loop is not in this build.
-var implementedTools = map[string]bool{}
+// all three are here. Web Search only: Web Fetch and file parsing are not in
+// this build.
+var implementedTools = map[string]bool{endpoint.WebSearch.Tool: true}
 
 // parseToolEntries reads the `tool:` entries (lower-cased) into the set of
 // tool rows they turn on. A name it does not know, or one this build does not

@@ -945,6 +945,14 @@ func (o *autoOutcome) Flush() {
 	}
 }
 
+// FlushError is Flush, with the wrapped writer's error: what
+// http.ResponseController.Flush calls, so the tool loop sees a flush that
+// failed through this wrapper (design v3 P2a).
+func (o *autoOutcome) FlushError() error {
+	o.wroteHeader = true
+	return openaiproxy.FlushError(o.ResponseWriter)
+}
+
 func (o *autoOutcome) Unwrap() http.ResponseWriter { return o.ResponseWriter }
 
 // isAccountRefusal reports whether the router refused the account rather
