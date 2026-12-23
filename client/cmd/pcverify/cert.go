@@ -4,7 +4,7 @@ package main
 // (protocol/GATEWAY-EVIDENCE.md §6), long after the CVM that obtained it is gone.
 //
 //	pcverify cert -domain router-api.0g.ai -archive <dir> (<cert_sha256> | <cert.pem> | -all)
-//	              [-online] [-pccs-url https://...] [-os-image-allowlist file] [-json]
+//	              [-online] [-pccs-url https://...] [-os-image-allowlist file] [-no-revocation] [-json]
 //
 // -archive is a checkout of the records (0g-pc-records' evidence branch): the run reads
 // evidence/dstack/<domain>/ under it and nothing else from it. The certificate is named
@@ -22,12 +22,20 @@ package main
 // no timestamp is at best incomplete. A certificate is attested when one of its records
 // passes; a failing record beside it is reported, since anyone can file one.
 //
+// Then the certificate itself is checked against its CA's current CRL (§6.4), named by
+// the certificate and verified with the key that signed it. A revoked certificate is
+// `revoked`, whatever its records say. One whose revocation status cannot be decided
+// (the CRL unreachable or stale) keeps its status, says so, and makes the run
+// incomplete. An expired certificate is not checked: CAs drop expired certificates from
+// their CRLs. -no-revocation skips the check.
+//
 // The registry is that of the domain's environment (router-api.0g.ai: mainnet,
 // router-api-staging.0g.ai: staging; any other domain needs -environment), read at the
 // chain's latest finalized block through -rpc-url (by default the chain's public
 // endpoint); an unreachable endpoint leaves V4 and V6 incomplete.
 //
 // Offline as far as Intel goes, by default: the network is used for the registry, for
+// the CAs' CRLs, for
 // Sigstore's trust root over TUF (the snapshot embedded in this build when TUF cannot be
 // reached), and for the release list from GitHub, read only when the stand-in decides a
 // compose hash. The configuration is client/certcheck's. -online also checks each quote against collateral
@@ -39,8 +47,10 @@ package main
 // ids and its key provider) and nothing else on stdout; progress and caller mistakes go to stderr. The trust
 // website republishes it.
 //
-// Exit codes, with or without -json: 0 every certificate attested; 1 a certificate failed or has no record;
-// 2 caller mistake; 3 nothing failed, but a certificate is attestation_incomplete.
+// Exit codes, with or without -json: 0 every certificate attested (and not revoked, when
+// checked); 1 a certificate failed, has no record or is revoked; 2 caller mistake; 3
+// nothing failed, but a certificate is attestation_incomplete or its revocation status
+// is unknown.
 
 import (
 	"context"
@@ -108,6 +118,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	archive := fs.String("archive", "", "records checkout holding evidence/dstack/<domain>/ (required)")
 	all := fs.Bool("all", false, "verify every certificate the archive has for the domain")
 	online := fs.Bool("online", false, "also check each quote against current collateral (revocation, today's TCB status)")
+	noRevocation := fs.Bool("no-revocation", false, "do not check certificates against their CA's CRL (§6.4)")
 	pccsURL := fs.String("pccs-url", "", "with -online, fetch current collateral from this PCCS mirror instead of Intel PCS")
 	releaseRepo := fs.String("repo", defaultReleaseRepo, "owner/name to read releases from")
 	releaseAsset := fs.String("release-asset", defaultReleaseAsset, "release asset holding the deployment manifest")
@@ -192,7 +203,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 		Domain: d, Environment: *environment, RPCURL: *rpcURL,
 		Online: *online, PCCSURL: *pccsURL,
 		ReleaseRepo: *releaseRepo, ReleaseAsset: *releaseAsset, ReleaseAPI: githubAPI,
-		OSImages: imgs, Timeout: *timeout, Log: diag,
+		OSImages: imgs, NoRevocation: *noRevocation, Timeout: *timeout, Log: diag,
 	})
 	if err != nil {
 		fmt.Fprintf(diag, "pcverify cert: %v\n", err)
@@ -202,7 +213,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	worst := 0
 	doc := certcheck.Document{
 		Pcverify: buildInfo(), Domain: d, Environment: *environment,
-		Online: *online, Certificates: []certcheck.Report{},
+		Online: *online, Revocation: !*noRevocation, Certificates: []certcheck.Report{},
 	}
 	if doc.Environment == "" {
 		doc.Environment, _ = certcheck.DomainEnvironment(d)
@@ -213,7 +224,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 			fmt.Fprintf(diag, "pcverify cert: %v\n", err)
 			return 2
 		}
-		worst = worse(worst, statusCode(res.Status))
+		worst = worse(worst, certCode(res))
 		if *jsonOut {
 			doc.Certificates = append(doc.Certificates, certcheck.NewReport(res))
 			continue
@@ -221,7 +232,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 		if i > 0 {
 			fmt.Fprintln(out)
 		}
-		reportCert(out, res, *online)
+		reportCert(out, res, *online, !*noRevocation)
 	}
 	if *jsonOut {
 		doc.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
@@ -238,7 +249,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 	case 0:
 		fmt.Fprintln(out, "\nPASS")
 	case 3:
-		fmt.Fprintln(out, "\nINCOMPLETE — nothing failed, but not every certificate could be attested")
+		fmt.Fprintln(out, "\nINCOMPLETE — nothing failed, but not every certificate could be attested and checked for revocation")
 	default:
 		fmt.Fprintln(out, "\nFAIL")
 	}
@@ -273,6 +284,16 @@ func orUnknown(s string) string {
 	return s
 }
 
+// certCode is a certificate's exit code: its status's, made incomplete when the status
+// is attested but whether the CA revoked it could not be decided (§6.4).
+func certCode(res evidence.CertResult) int {
+	c := statusCode(res.Status)
+	if c == 0 && res.Revocation != nil && res.Revocation.State == evidence.RevocationUnknown {
+		return 3
+	}
+	return c
+}
+
 func statusCode(s evidence.Status) int {
 	switch s {
 	case evidence.Attested:
@@ -292,6 +313,18 @@ func worse(a, b int) int {
 	return a
 }
 
+func revocationMark(s evidence.RevocationState) string {
+	switch s {
+	case evidence.RevocationClear:
+		return "✓"
+	case evidence.RevocationRevoked:
+		return "✗"
+	case evidence.RevocationExpired:
+		return "·"
+	}
+	return "-"
+}
+
 func outcomeMark(o evidence.Outcome) string {
 	switch o {
 	case evidence.Pass:
@@ -304,7 +337,7 @@ func outcomeMark(o evidence.Outcome) string {
 	return "-"
 }
 
-func reportCert(out io.Writer, res evidence.CertResult, online bool) {
+func reportCert(out io.Writer, res evidence.CertResult, online, revocation bool) {
 	fmt.Fprintf(out, "certificate        %s\n", res.CertSHA256)
 	fmt.Fprintf(out, "domain             %s\n", res.Domain)
 	recs := append([]evidence.RecordResult(nil), res.Records...)
@@ -356,5 +389,17 @@ func reportCert(out io.Writer, res evidence.CertResult, online bool) {
 	if len(res.Records) == 0 {
 		fmt.Fprintf(out, "\n  no record is on file for this certificate\n")
 	}
-	fmt.Fprintf(out, "\nstatus             %s\n", res.Status)
+	fmt.Fprintln(out)
+	switch rc := res.Revocation; {
+	case rc != nil:
+		fmt.Fprintf(out, "%s revocation       %s\n", revocationMark(rc.State), alignAt(codeValueIndent, rc.Detail))
+		if rc.URL != "" {
+			fmt.Fprintf(out, "  crl              %s\n", rc.URL)
+		}
+	case !revocation:
+		fmt.Fprintf(out, "- revocation       not checked (-no-revocation)\n")
+	case len(res.Records) > 0:
+		fmt.Fprintf(out, "- revocation       not checked: no record holds the certificate\n")
+	}
+	fmt.Fprintf(out, "status             %s\n", res.Status)
 }
