@@ -103,7 +103,7 @@ func TestCertJSONKeepsStdoutClean(t *testing.T) {
 	}
 }
 
-// The exit code follows the status alone: §6.4 is already in it (VerifyArchivedCert).
+// The exit code follows the status, except that a revoked certificate always fails.
 func TestStatusCode(t *testing.T) {
 	for s, want := range map[evidence.Status]int{
 		evidence.Attested: 0, evidence.AttestationIncomplete: 3,
@@ -112,6 +112,15 @@ func TestStatusCode(t *testing.T) {
 		if got := statusCode(s); got != want {
 			t.Errorf("%s: %d, want %d", s, got, want)
 		}
+	}
+	revoked := &evidence.RevocationCheck{State: evidence.RevocationRevoked}
+	for _, s := range []evidence.Status{evidence.Revoked, evidence.AttestationFailed, evidence.AttestationIncomplete} {
+		if got := certCode(evidence.CertResult{Status: s, Revocation: revoked}); got != 1 {
+			t.Errorf("%s and revoked: %d, want 1", s, got)
+		}
+	}
+	if got := certCode(evidence.CertResult{Status: evidence.AttestationIncomplete, Revocation: &evidence.RevocationCheck{State: evidence.RevocationUnknown}}); got != 3 {
+		t.Errorf("incomplete with revocation unknown: %d, want 3", got)
 	}
 	if got := worstStatus([]certcheck.Report{{Status: "attestation_incomplete"}, {Status: "revoked"}}); got != "revoked" {
 		t.Errorf("worst of incomplete and revoked: %s", got)

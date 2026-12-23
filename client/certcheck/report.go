@@ -28,7 +28,7 @@ type Report struct {
 
 // RevocationReport is a certificate's §6.4 result.
 type RevocationReport struct {
-	State      string `json:"state"` // not_revoked, revoked, unknown, expired
+	State      string `json:"state"` // not_revoked, revoked, unknown, expired, not_checked
 	URL        string `json:"url,omitempty"`
 	RevokedAt  string `json:"revoked_at,omitempty"`
 	Reason     string `json:"reason,omitempty"` // RFC 5280 CRLReason name

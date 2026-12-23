@@ -46,7 +46,8 @@ const (
 	AttestationIncomplete Status = "attestation_incomplete"
 	AttestationFailed     Status = "attestation_failed"
 	NoRecord              Status = "no_record"
-	// Revoked: the CA has revoked the certificate (§6.4), whatever its records say.
+	// Revoked: a record passes, and the CA has revoked the certificate since (§6.4). One
+	// whose records do not pass keeps their status: see VerifyArchivedCert.
 	Revoked Status = "revoked"
 )
 
@@ -203,13 +204,20 @@ func VerifyArchivedCert(fsys fs.FS, domain, certSHA256 string, cfg ArchiveConfig
 		if leaf, chains := revocationInput(res.Records); leaf != nil {
 			rc := cfg.Revocation(leaf, chains)
 			res.Revocation = &rc
-			switch {
-			case rc.State == RevocationRevoked:
-				res.Status = Revoked
-			case rc.State.Undecided() && res.Status == Attested:
-				// The status is what readers of a result act on, so it must not say
-				// attested for a certificate that may be revoked.
-				res.Status = AttestationIncomplete
+			// The check only ever takes `attested` away. Revoked reads as "ours, and
+			// dealt with", which only a record can show: whoever hijacks the domain can
+			// get a certificate and revoke it, and most browsers go on accepting it, so
+			// revoking must not turn a failed certificate into a quieter status. The
+			// revocation itself is in res.Revocation whatever the status.
+			if res.Status == Attested {
+				switch {
+				case rc.State == RevocationRevoked:
+					res.Status = Revoked
+				case rc.State.Undecided():
+					// The status is what readers of a result act on, so it must not say
+					// attested for a certificate that may be revoked.
+					res.Status = AttestationIncomplete
+				}
 			}
 		}
 	}

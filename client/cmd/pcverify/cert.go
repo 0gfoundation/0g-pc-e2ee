@@ -24,8 +24,9 @@ package main
 //
 // Then the certificate itself is checked against its CA's current CRL (§6.4), named by
 // the certificate and verified with the CA certificate that signed it, which must chain
-// to a root this system trusts. A revoked certificate is `revoked`, whatever its records
-// say. One whose revocation status cannot be decided (the CRL unreachable or stale) is
+// to a public root (Mozilla's, as this build carries them) or one this system trusts. A
+// revoked certificate that its records attest is `revoked`; one they do not keeps their
+// status, and fails the run all the same. One whose revocation status cannot be decided (the CRL unreachable or stale) is
 // at best `attestation_incomplete`. An expired certificate is not checked: CAs drop
 // expired certificates from their CRLs. -no-revocation skips the check, which leaves
 // every certificate that has not expired incomplete for the same reason.
@@ -225,7 +226,7 @@ func runCert(ctx context.Context, out io.Writer, args []string) int {
 			fmt.Fprintf(diag, "pcverify cert: %v\n", err)
 			return 2
 		}
-		worst = worse(worst, statusCode(res.Status))
+		worst = worse(worst, certCode(res))
 		if *jsonOut {
 			doc.Certificates = append(doc.Certificates, certcheck.NewReport(res))
 			continue
@@ -283,6 +284,15 @@ func orUnknown(s string) string {
 		return "an unnamed signer"
 	}
 	return s
+}
+
+// certCode is one certificate's exit code: its status's, or 1 when the CA has revoked
+// it, which the status says only of a certificate its records attest (§6.3).
+func certCode(res evidence.CertResult) int {
+	if rc := res.Revocation; rc != nil && rc.State == evidence.RevocationRevoked {
+		return 1
+	}
+	return statusCode(res.Status)
 }
 
 // statusCode is the exit code for one certificate's status.
