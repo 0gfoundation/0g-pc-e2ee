@@ -1638,6 +1638,17 @@ check and the AAD then see that one. A party that routes or bills on the raw
 bytes MUST read them the same way, or it can act on a `tool` the checks never
 saw.
 
+**A ciphertext must be long enough to open.** The opened plaintext is a JSON
+object whose names are exactly `sealed_fields`, so it is at least as long as
+that object with one-byte values (`{"input":0}` is 11 bytes). A ciphertext
+shorter than that plus the 16-byte AEAD tag opens under no key, and the
+key-free checks refuse it. Each name is counted at its shortest JSON string:
+U+FFFD at one byte (a decoder that replaces invalid UTF-8 makes it of a single
+byte), `"`, `\` and U+0008, U+0009, U+000A, U+000C and U+000D (`\b \t \n \f
+\r`) at two, the rest of U+0000–U+001F at six (`\u00XX`), and every other
+character, U+007F and above included, at its UTF-8 bytes, plus the two
+quotes. The floor is then exactly the shortest plaintext that opens.
+
 **A request must be answerable.** The sender MUST NOT seal, and the enclave MUST refuse, before it runs the
 tool, a request whose `key_id` is not base64url of 8 bytes, whose `signer_addr`
 is not `0x` and 40 hex digits, or whose `client_eph_pub` is not an X25519 key a
@@ -1662,7 +1673,7 @@ it: the reference library's `CheckToolRequest` refuses every request the
 enclave's `OpenRequestFor` would refuse for its form and that can be told without
 the enclave's private key — names, `_e2ee` member types, `v`, `kem_id`, the `enc`
 and `ciphertext` encodings, an `enc` no key could set up with, a ciphertext
-shorter than the 16-byte AEAD tag, an unanswerable request (above), the sealed
+too short to open (above), an unanswerable request (above), the sealed
 set, a cleartext `input` or `_bind`, a missing, empty or unbound `tool`, a sealed
 field also in cleartext, and an AAD that cannot be computed. What only the
 enclave can tell — decryption, the decrypted fields, whether `key_id` and
@@ -1676,8 +1687,8 @@ and says nothing about whether the frame follows this section. The intermediary
 MUST therefore check, first — before it computes the signature's hashes (the
 size rule above) and before acting on either value — what the client's opener
 checks before it decrypts: `_e2ee` member names and types, `v` is 1, `enc` is a key the opener
-can set up with, `ciphertext` is unpadded base64url and at least the 16-byte
-AEAD tag long, the AAD can be computed, `unbound_fields` names
+can set up with, `ciphertext` is unpadded base64url and not too short to open,
+the AAD can be computed, `unbound_fields` names
 nothing but `x_0g_trace`, `sealed_fields` includes `output` and neither `tool`
 nor `usage`, no sealed field is also in the cleartext, `final` is true, names are
 exact as above, `tool` equals the request's, and `usage.units` is valid as above.

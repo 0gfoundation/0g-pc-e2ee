@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 )
@@ -38,10 +39,11 @@ func ToolName(msg map[string]json.RawMessage) (string, error) {
 //     here for its own form;
 //   - response: what the client's opener refuses for its form — `_e2ee`
 //     member names and types, `v`, `enc`, the `ciphertext` encoding and a
-//     ciphertext shorter than the AEAD tag, an AAD that cannot be computed,
-//     `final` set, nothing unbound but `x_0g_trace`, `output` sealed and
-//     neither `tool` nor `usage`, field names (sealed ones included) exact, no
-//     sealed field also in cleartext, `usage.units` a whole number ≥ 0.
+//     ciphertext too short to open (checkCiphertextLen), an AAD that
+//     cannot be computed, `final` set, nothing unbound but `x_0g_trace`,
+//     `output` sealed and neither `tool` nor `usage`, field names (sealed
+//     ones included) exact, no sealed field also in cleartext, `usage.units`
+//     a whole number ≥ 0.
 //
 // What it does NOT do: verify the §8 signature (a router still must, from the
 // same two envelopes) or decrypt anything. An opened message has no `_e2ee`
@@ -99,7 +101,7 @@ func MatchToolResponse(req Request, resp Response) error {
 		if err := checkEnc(e.Enc, RespInfo); err != nil {
 			return err
 		}
-		if err := checkCiphertextLen(e.Ciphertext.n); err != nil {
+		if err := checkCiphertextLen(e.Ciphertext.n, e.SealedFields); err != nil {
 			return err
 		}
 		if err := checkAAD(resp); err != nil {
@@ -274,15 +276,51 @@ func isB64URLChar(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
 
-// aeadTagLen is the Poly1305 tag every AEAD ciphertext ends with: a shorter
-// one cannot open under any key.
+// aeadTagLen is the Poly1305 tag every AEAD ciphertext ends with.
 const aeadTagLen = 16
 
-func checkCiphertextLen(n int) error {
-	if n < aeadTagLen {
-		return fmt.Errorf("ciphertext is %d bytes, shorter than the %d-byte AEAD tag: it cannot open", n, aeadTagLen)
+// checkCiphertextLen refuses a ciphertext too short to open under any key. The
+// opened plaintext must be a JSON object whose names are exactly sealed, so it
+// is at least `{"a":0,"b":0}` long: each name with its quotes, a colon and a
+// one-byte value, the commas between them and the braces, with each name at
+// its shortest JSON form (shortestJSONString). That is exactly the shortest
+// plaintext that opens, so this refuses every length too short to open, and
+// no length that can.
+func checkCiphertextLen(n int, sealed []string) error {
+	min := 2
+	for i, f := range sealed {
+		if i > 0 {
+			min++
+		}
+		min += shortestJSONString(f) + 2
+	}
+	if n < aeadTagLen+min {
+		return fmt.Errorf("ciphertext is %d bytes, shorter than the %d-byte AEAD tag and the %d-byte smallest object of the sealed fields: it cannot open", n, aeadTagLen, min)
 	}
 	return nil
+}
+
+// shortestJSONString is the fewest bytes of JSON string, quotes included, that
+// the openers' decoder (encoding/json) reads as s. Per rune: U+FFFD is one
+// byte, since the decoder makes it of a single invalid byte; `"`, `\` and
+// U+0008, U+0009, U+000A, U+000C, U+000D take two (`\b \t \n \f \r`); the
+// rest of U+0000–U+001F take six (`\u00XX`), as a raw one is refused; every
+// other rune, U+007F and above included, its UTF-8 bytes.
+func shortestJSONString(s string) int {
+	n := 2
+	for _, r := range s {
+		switch {
+		case r == utf8.RuneError:
+			n++
+		case r == '"' || r == '\\' || r == '\b' || r == '\f' || r == '\n' || r == '\r' || r == '\t':
+			n += 2
+		case r < 0x20:
+			n += 6
+		default:
+			n += utf8.RuneLen(r)
+		}
+	}
+	return n
 }
 
 // skipJSON accepts any JSON value without keeping it. The decoder hands
@@ -409,10 +447,11 @@ func validateNoCaseVariants(p Profile, what string, msg map[string]json.RawMessa
 // case, including in `sealed_fields`; an `_e2ee` member of the wrong JSON type;
 // `v` other than 1 or another `kem_id`; an `enc` that is not unpadded base64url
 // of a key any enclave could set up with, or a `ciphertext` that is not
-// unpadded base64url; a sealed set the profile refuses (no `input`, `tool`
-// sealed, duplicates); a cleartext `input` or `_bind`; a missing, empty or
-// unbound `tool`; a sealed field also present in cleartext; and an envelope
-// whose AAD cannot be computed.
+// unpadded base64url or is too short to open (checkCiphertextLen); a
+// request no enclave could answer (validateAnswerable); a sealed set the
+// profile refuses (no `input`, `tool` sealed, duplicates); a cleartext
+// `input` or `_bind`; a missing, empty or unbound `tool`; a sealed field also
+// present in cleartext; and an envelope whose AAD cannot be computed.
 //
 // Not checked: decryption and whether the decrypted fields are the declared
 // `sealed_fields`, which only the enclave can tell; and whether `key_id` and
@@ -473,8 +512,8 @@ func CheckToolRequest(req Request) error {
 	if err := checkEnc(e.Enc, SealInfo); err != nil {
 		return err
 	}
-	// The AEAD refuses this under any key.
-	if err := checkCiphertextLen(e.Ciphertext.n); err != nil {
+	// It cannot open under any key.
+	if err := checkCiphertextLen(e.Ciphertext.n, e.SealedFields); err != nil {
 		return err
 	}
 	if err := validateAnswerable(e.KeyID, e.SignerAddr, e.ClientEphPub); err != nil {
@@ -634,7 +673,9 @@ func (l *boundedNames) UnmarshalJSON(b []byte) error {
 // covers it. It reads `_e2ee` once, keeping only the ciphertext's length and a
 // short unbound list.
 func validateToolCleartextSize(p Profile, what string, msg map[string]json.RawMessage, trace string) error {
-	skip := ""
+	// A flag, not a name: "" is a valid top-level name, and would otherwise
+	// be left out of the count.
+	skipTrace := false
 	var meta struct {
 		Ciphertext ciphertextSpan `json:"ciphertext"`
 		Unbound    boundedNames   `json:"unbound_fields"`
@@ -642,11 +683,11 @@ func validateToolCleartextSize(p Profile, what string, msg map[string]json.RawMe
 	raw, sealed := msg[e2eeKey]
 	decoded := sealed && json.Unmarshal(raw, &meta) == nil
 	if decoded && trace != "" && slices.Contains(meta.Unbound.names, trace) {
-		skip = trace
+		skipTrace = true
 	}
 	total := 0
 	for k, v := range msg {
-		if k == skip {
+		if skipTrace && k == trace {
 			continue
 		}
 		total += len(k) + len(v)

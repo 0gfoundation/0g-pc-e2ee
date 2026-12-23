@@ -394,7 +394,7 @@ func TestToolRefusesCaseVariantE2EEMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, variant := range []string{"Unbound_fields", "UNBOUND_FIELDS", "unbound_fieldſ"} {
+	for _, variant := range []string{"Unbound_fields", "UNBOUND_FIELDS", "unbound_fieldſ", "ſealed_fields"} {
 		t.Run(variant, func(t *testing.T) {
 			badFrame := wire.Response(withE2EEMember(t, frame, variant, `["x_0g_trace"]`))
 			_, err := wire.OpenResponseFor(wire.ProfileTool, ephPriv, badFrame)
@@ -406,6 +406,14 @@ func TestToolRefusesCaseVariantE2EEMembers(t *testing.T) {
 			wantRefusal(t, "request opener", err, "case variant")
 			wantRefusal(t, "match (request)", wire.MatchToolResponse(badEnv, frame), "case variant")
 		})
+	}
+	// The Kelvin sign (U+212A) folds to "k": `kem_id` and `key_id` are
+	// request members only.
+	for _, variant := range []string{"\u212Aem_id", "\u212Aey_id"} {
+		badEnv := wire.Request(withE2EEMember(t, env, variant, `"x"`))
+		_, err = wire.OpenRequestFor(wire.ProfileTool, priv, badEnv)
+		wantRefusal(t, "request opener "+variant, err, "case variant")
+		wantRefusal(t, "check "+variant, wire.CheckToolRequest(badEnv), "case variant")
 	}
 	// The honest pair still passes.
 	if err := wire.MatchToolResponse(env, frame); err != nil {
@@ -563,6 +571,11 @@ func TestToolRefusesCaseVariantFieldNames(t *testing.T) {
 		"Usage":       {"Usage", `{"units":7}`, `"Usage"`},
 		"units twice": {"usage", `{"units":1,"Units":-7}`, `"Units"`},
 		"Output":      {"Output", `{}`, `"Output"`},
+		// Variants only Unicode folding finds: U+017F (long s) folds to "s",
+		// as Go's JSON decoder folds field names. No top-level name the profile
+		// defines holds a "k"; the Kelvin sign is tested on `_e2ee` members.
+		"uſage":       {"uſage", `{"units":7}`, `"uſage"`},
+		"unitſ twice": {"usage", `{"units":1,"unitſ":-7}`, `"unitſ"`},
 	} {
 		t.Run("response/"+name, func(t *testing.T) {
 			resp := toolResp(t, edit.field, edit.value)
@@ -614,6 +627,7 @@ func TestToolRefusesCaseVariantFieldNames(t *testing.T) {
 	opened := toolResp(t, "Tool", `"web-fetch"`)
 	wantRefusal(t, "match (opened response)", wire.MatchToolResponse(req, opened), `"Tool"`)
 	wantRefusal(t, "match (opened response)", wire.MatchToolResponse(req, toolResp(t, "usage", `{"units":1,"Units":9}`)), `"Units"`)
+	wantRefusal(t, "match (opened response)", wire.MatchToolResponse(req, toolResp(t, "uſage", `{"units":9}`)), `"uſage"`)
 
 	// Names the profile does not define are not touched.
 	ok := toolResp(t, "note", `"x"`)
@@ -700,6 +714,12 @@ func TestToolSealersRefuseWhatTheReceiverRefuses(t *testing.T) {
 	_, err = wire.SealResponseFor(wire.ProfileTool, respPub, toolResp(t, "note", big), nil, "x_0g_trace")
 	wantRefusal(t, "response sealer", err, "outside its ciphertext")
 
+	// A request's unbound trace counts: no router adds one after sealing.
+	traced := mustReq(t, sampleToolReq)
+	traced["x_0g_trace"] = json.RawMessage(big)
+	_, err = wire.SealRequestFor(wire.ProfileTool, pub, traced, nil, testProvider, ephPub, "x_0g_trace")
+	wantRefusal(t, "request sealer (unbound trace)", err, "outside its ciphertext")
+
 	// Chat is not bound by it.
 	if _, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[],"note":`+big+`}`), nil, testProvider, make([]byte, 32)); err != nil {
 		t.Errorf("chat sealer: %v", err)
@@ -726,5 +746,73 @@ func TestToolChecksAcceptAWhitespaceLedE2EE(t *testing.T) {
 	frame["_e2ee"] = append(json.RawMessage(" \n\t"), frame["_e2ee"]...)
 	if err := wire.MatchToolResponse(env, frame); err != nil {
 		t.Errorf("MatchToolResponse: %v", err)
+	}
+}
+
+// The exact-name profile's answerability rule stays on it: a chat request
+// sealed to a low-order client key still opens.
+func TestAnswerabilityStaysOnTheToolProfile(t *testing.T) {
+	priv, pub, _ := speechKeys(t)
+	env, err := wire.SealRequestFor(wire.ProfileChat, pub, mustReq(t, `{"messages":[]}`), nil, testProvider, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wire.OpenRequestFor(wire.ProfileChat, priv, env); err != nil {
+		t.Errorf("chat request with a low-order client key: %v", err)
+	}
+}
+
+// A frame sealed with the router's trace already in it, declared unbound,
+// is sealed, checked and opened alike: the trace does not count.
+func TestToolSealerLeavesAnUnboundTraceOut(t *testing.T) {
+	ephPriv, respPub := ephKeys(t)
+	resp := mustResp(t, sampleToolResp)
+	resp["x_0g_trace"] = json.RawMessage(`"` + strings.Repeat("a", 32<<10) + `"`)
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, resp, nil, "x_0g_trace")
+	if err != nil {
+		t.Fatalf("sealer: %v", err)
+	}
+	if err := wire.MatchToolResponse(mustReq(t, sampleToolReq), frame); err != nil {
+		t.Errorf("match: %v", err)
+	}
+	if _, err := wire.OpenResponseFor(wire.ProfileTool, ephPriv, frame); err != nil {
+		t.Errorf("opener: %v", err)
+	}
+}
+
+// The bound (mode_psk) round trip on the tool profile: every party's check
+// passes on what the honest other party made.
+func TestToolBoundRoundTrip(t *testing.T) {
+	priv, pub, _ := speechKeys(t)
+	clientEphPriv, clientEphPub := ephKeys(t)
+	req, err := wire.AttachResponseBind(wire.ProfileTool, mustReq(t, sampleToolReq), clientEphPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := wire.SealRequestFor(wire.ProfileTool, pub, req, nil, testProvider, clientEphPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.CheckToolRequest(env); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	opened, err := wire.OpenRequestFor(wire.ProfileTool, priv, env)
+	if err != nil {
+		t.Fatalf("enclave: %v", err)
+	}
+	bind, _, err := wire.TakeResponseBind(wire.ProfileTool, opened)
+	if err != nil || bind == nil {
+		t.Fatalf("bind = %v, err = %v", bind, err)
+	}
+	frame, err := wire.SealBoundResponseFor(wire.ProfileTool, clientEphPub, bind, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame["x_0g_trace"] = json.RawMessage(`{"router":"r"}`)
+	if err := wire.MatchToolResponse(env, frame); err != nil {
+		t.Errorf("match: %v", err)
+	}
+	if _, err := wire.OpenBoundResponseFor(wire.ProfileTool, clientEphPriv, frame); err != nil {
+		t.Errorf("client: %v", err)
 	}
 }
