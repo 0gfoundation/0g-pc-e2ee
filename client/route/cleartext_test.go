@@ -178,3 +178,66 @@ func TestCleartext_SweepWaitsForItsLookups(t *testing.T) {
 		t.Errorf("logged:\n%s\nwant no_record", got)
 	}
 }
+
+// A provider refused on a verdict does not get its earlier pass back by going
+// unverifiable, which it can do at will by not answering for its quote.
+func TestCleartext_RefusalEndsTheGrace(t *testing.T) {
+	for name, tc := range map[string]struct {
+		against registry.Verdict
+		want    cleartextVerdict
+	}{"revoked": {prRevoked, cleartextRefuted}, "record gone": {prAbsent, cleartextNoRecord}} {
+		t.Run(name, func(t *testing.T) {
+			f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(prTestnetProvider), nil)
+			f.sweep()
+			f.want(t, "registered", prTestnetProvider, cleartextPass)
+			f.recs.set(prTestnetProvider, tc.against)
+			f.r.records = newRecordJudge(f.recs, discardLogger())
+			f.sweep()
+			f.want(t, name, prTestnetProvider, tc.want)
+
+			f.res.url = "http://127.0.0.1:0"
+			f.r.identities = newIdentityStore(providerIdentityTTL, maxProviderIdentities)
+			f.sweep()
+			f.want(t, "then unreachable", prTestnetProvider, cleartextUnverified)
+		})
+	}
+}
+
+// A sweep that could not read the chain for a provider learned nothing about where its
+// GPU is, so an SPML provider stays one.
+func TestCleartext_SPMLOutlivesAFailedRead(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.res.verifiability = chain.VerifiabilitySPML
+	f.sweep()
+	f.res.err = errors.New("rpc down")
+	f.sweep()
+	f.want(t, "chain unreadable", prTestnetProvider, cleartextGPUOutsideTEE)
+	f.res.err, f.res.verifiability = nil, "TeeML"
+	f.sweep()
+	f.want(t, "re-registered", prTestnetProvider, cleartextNoRecord)
+}
+
+// A provider that serves only a service type this gateway has no sealed surface for is
+// judged too, and does not count towards readiness, which is about sealing.
+func TestCleartext_CoversUnsealedServiceTypes(t *testing.T) {
+	const line = "0x000000003F00000000000000000000000000abcd"
+	catalog := perServiceTypeCatalog(t, map[string][]string{
+		DefaultServiceType: {ocProvider},
+		"":                 {ocProvider, prTestnetProvider, line},
+	}, nil)
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.r.providersURL = catalog.URL + "/v1/providers"
+	f.sweep()
+	if got := f.gate.verdict(prTestnetProvider); got != cleartextNoRecord {
+		t.Errorf("verdict = %s, want %s", got, cleartextNoRecord)
+	}
+	if got := f.r.WarmState().Total; got != 1 {
+		t.Errorf("readiness counts %d providers, want the 1 it could seal to", got)
+	}
+
+	// Nor is it listed when nothing asks.
+	f.r.cleartext = nil
+	if got := f.r.unsealedProviderAddrs(context.Background(), nil); got != nil {
+		t.Errorf("listed %v without the check", got)
+	}
+}

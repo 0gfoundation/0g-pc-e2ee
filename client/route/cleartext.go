@@ -14,7 +14,8 @@ package route
 // could ignore the header, but it already reads these prompts. What ran is counted from
 // X-Provider, equally the router's word. Only sealing proves who answered.
 //
-// WHO IS JUDGED. The providers of the last sweep's catalog that claim a TEE deployment.
+// WHO IS JUDGED. The providers of the last sweep's catalog, of every service type, that
+// claim a TEE deployment.
 // Two kinds claim none, so they have nothing a record could admit and are never named:
 //   - a supply line (supplyLineAddressPrefix), an API the router's operator runs;
 //   - an SPML provider (chain.GPUOutsideTEE), whose GPU is outside the TEE. Being
@@ -113,8 +114,8 @@ func (r *Router) CleartextProviders(enforce bool, logger *slog.Logger) Cleartext
 	return r.cleartext
 }
 
-// swept takes the catalog a completed sweep walked, and which of it runs its GPU outside
-// a TEE. nil is a Router without the check.
+// swept takes the catalog a completed sweep walked, and whether each provider runs its GPU
+// outside a TEE, for those the chain was read for. nil is a Router without the check.
 func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE map[string]bool) {
 	if g == nil {
 		return
@@ -144,9 +145,13 @@ func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE
 		if isSupplyLine(key) {
 			continue
 		}
-		p := &cleartextProvider{address: key, gpuOutsideTEE: gpuOutsideTEE[key], listedAt: now}
+		outside, read := gpuOutsideTEE[key]
+		p := &cleartextProvider{address: key, gpuOutsideTEE: outside, listedAt: now}
 		if was, ok := g.fleet[key]; ok {
 			p.passedAt = was.passedAt
+			if !read {
+				p.gpuOutsideTEE = was.gpuOutsideTEE
+			}
 		}
 		fleet[key] = p
 	}
@@ -178,8 +183,10 @@ func (g *cleartextGate) judge(p *cleartextProvider) cleartextVerdict {
 	if ok {
 		switch {
 		case id.OnChainSigner == VerdictNoMatch, id.ProviderRecord == VerdictNoMatch, id.RuntimeRelease == VerdictNoMatch:
+			p.passedAt = time.Time{} // or going unverifiable next would restore the pass
 			return cleartextRefuted
 		case id.ProviderRecord == VerdictNoBaseline:
+			p.passedAt = time.Time{}
 			return cleartextNoRecord
 		case id.OnChainSigner == VerdictPass && id.ProviderRecord == VerdictPass && g.router.runtimePasses(id.RuntimeRelease):
 			p.passedAt = g.now()

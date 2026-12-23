@@ -1873,6 +1873,7 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 	if got.Cached && (!signerAgrees(got, signer) || chain.GPUOutsideTEE(got.Verifiability)) &&
 		r.signerRevalidate.allow(key, signerRevalidateWindow) {
 		revalidated = true
+		cached := got
 		got, err = r.revalidate(ctx, providerAddr, signer)
 		if err != nil {
 			// Symmetric with the quote side: the re-read concluded nothing about the
@@ -1884,14 +1885,17 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 			r.signerRevalidate.reschedule(key, reverifyFailureBackoff)
 			res, ferr := r.onchainLookupFailed(providerAddr, err)
 			res.revalidated = true
+			if ferr == nil && chain.GPUOutsideTEE(cached.Verifiability) {
+				// Warn mode would proceed on the failed read. Not here: the last thing the
+				// chain said is that the prompt would leave the TEE.
+				return refuseGPUOutsideTEE(providerAddr, cached, true)
+			}
 			return res, ferr
 		}
 	}
 	switch {
 	case chain.GPUOutsideTEE(got.Verifiability):
-		return grounding{outcome: groundingGPUOutsideTEE, revalidated: revalidated}, upstream(0, refusal(fmt.Errorf(
-			"provider %s runs its model outside a TEE (on-chain verifiability %q); nothing is sealed to it",
-			providerAddr, got.Verifiability)))
+		return refuseGPUOutsideTEE(providerAddr, got, revalidated)
 	case !got.Acknowledged:
 		return r.onchainVerdict(groundingNotAcknowledged, revalidated,
 			fmt.Sprintf("provider %s has no acknowledged on-chain TEE signer", providerAddr))
@@ -1909,6 +1913,14 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 		outcome = groundingOKStale
 	}
 	return grounding{outcome: outcome, revalidated: revalidated}, nil
+}
+
+// refuseGPUOutsideTEE refuses a provider the chain says computes outside a TEE, in either
+// mode.
+func refuseGPUOutsideTEE(providerAddr string, got chain.Signer, revalidated bool) (grounding, error) {
+	return grounding{outcome: groundingGPUOutsideTEE, revalidated: revalidated}, upstream(0, refusal(fmt.Errorf(
+		"provider %s runs its model outside a TEE (on-chain verifiability %q); nothing is sealed to it",
+		providerAddr, got.Verifiability)))
 }
 
 // revalidate re-reads the signer live, bypassing the cache and its grace window,

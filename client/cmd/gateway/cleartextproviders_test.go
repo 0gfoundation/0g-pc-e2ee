@@ -55,7 +55,7 @@ func TestCleartextRequestsNameRefusedProviders(t *testing.T) {
 		{"model not sealed", "POST", "/v1/chat/completions", `{"model":"qwen","messages":[]}`, "",
 			[]string{cpRefused}, cpRefused, true},
 		{"the caller's own list is kept", "POST", "/v1/chat/completions", `{"model":"qwen","messages":[]}`, cpCallers,
-			[]string{cpRefused}, cpCallers + "," + cpRefused, true},
+			[]string{cpRefused}, cpRefused + "," + cpCallers, true},
 		{"surface nothing seals", "POST", "/v1/responses", `{"model":"qwen"}`, "", []string{cpRefused}, cpRefused, true},
 		{"none refused, or not enforced", "POST", "/v1/chat/completions", `{"model":"qwen","messages":[]}`, "", nil, "", true},
 		{"a read", "GET", "/v1/providers", "", "", []string{cpRefused}, "", false},
@@ -108,7 +108,7 @@ func TestAutoPreviewNamesRefusedProviders(t *testing.T) {
 	for _, caller := range []string{"", cpCallers} {
 		headers, want := map[string]string{}, cpRefused
 		if caller != "" {
-			headers[providerBlockHeader], want = caller, caller+","+cpRefused
+			headers[providerBlockHeader], want = caller, cpRefused+","+caller
 		}
 		mu.Lock()
 		clear(seen)
@@ -161,5 +161,68 @@ func TestAutoPreviewNamesRefusedProvidersWithoutCallerHeaders(t *testing.T) {
 		}
 	default:
 		t.Fatal("no preview was sent")
+	}
+}
+
+// The router takes at most 100 entries, so what the caller lists already is not repeated;
+// every entry that says something ours does not is kept as sent.
+func TestBlockProvidersMergesTheCallersList(t *testing.T) {
+	upper := "0x00000000000000000000000000000000000000AA"
+	for _, tc := range []struct {
+		name   string
+		caller []string
+		want   string
+	}{
+		{"none", nil, cpRefused},
+		{"the same provider, another spelling", []string{upper}, cpRefused},
+		{"one upstream behind it", []string{cpRefused + "/zhipu"}, cpRefused},
+		{"others, over two headers", []string{cpCallers + ", " + upper, "*/zhipu,"}, cpRefused + "," + cpCallers + ",*/zhipu"},
+		{"malformed is the router's to refuse", []string{cpRefused + "/", "nonsense"}, cpRefused + "," + cpRefused + "/,nonsense"},
+	} {
+		h := http.Header{}
+		for _, v := range tc.caller {
+			h.Add(providerBlockHeader, v)
+		}
+		blockProviders(h, &fakeProviders{blocked: []string{cpRefused}})
+		if got := strings.Join(h.Values(providerBlockHeader), ","); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A WebSocket session starts with a GET and runs on a provider.
+func TestUpgradeNamesRefusedProviders(t *testing.T) {
+	blocked := make(chan string, 1)
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blocked <- r.Header.Get(providerBlockHeader)
+		c, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Provider: " + cpServed + "\r\n\r\n")
+		_ = rw.Flush()
+	}))
+	t.Cleanup(router.Close)
+	p := &fakeProviders{blocked: []string{cpRefused}}
+	gw := catalogGateway(t, router, entryPolicy{sealModels: mustSealModels(t, sealedModel), providers: p})
+	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/v1/realtime?model=m", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status %d, want 101", resp.StatusCode)
+	}
+	if got := <-blocked; got != cpRefused {
+		t.Errorf("router got %q, want %q", got, cpRefused)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Equal(p.served, []string{cpServed}) {
+		t.Errorf("counted %v, want the session's provider", p.served)
 	}
 }
