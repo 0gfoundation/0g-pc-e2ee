@@ -642,3 +642,30 @@ func (noEndpoints) ServiceInfo(context.Context, string) (chain.ServiceInfo, erro
 }
 
 func (noEndpoints) Services(context.Context) ([]chain.Service, error) { return nil, nil }
+
+// What the gateway's tool loop asks of a build (design v3 K19): router mode
+// exactly when there is a router (not with -provider-url), quotes verified
+// exactly with -attest.
+func TestBuildRouterModeAndQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		router, quotes bool
+	}{
+		{"router mode", nil, true, false},
+		{"router mode with -attest", []string{"-attest"}, true, true},
+		{"direct-broker mode", []string{"-provider-url", "https://broker.example/v1", "-verify-responses"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("t", flag.ContinueOnError)
+			f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			built := f.Build("test", testLogger())
+			if built.RouterMode() != tc.router || built.VerifiesQuotes() != tc.quotes {
+				t.Errorf("RouterMode %v VerifiesQuotes %v, want %v %v", built.RouterMode(), built.VerifiesQuotes(), tc.router, tc.quotes)
+			}
+		})
+	}
+}

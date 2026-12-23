@@ -62,6 +62,10 @@ screen:
    in-flight panel shed/s is drawn against hundreds of in-flight requests and does
    not show. `body-read unbounded` there must stay 0: it counts requests the
    deadline could not be set on.
+   A 499 in these panels is a tool-loop request whose caller went away before
+   anything was written to it (design v3 E17), logged as a front proxy would:
+   it is in the 4xx ratio and in rate by status, the caller's leaving, not a
+   refusal. A loop answer already started when the caller left stays a 200.
 2. **Completions**: outcome by result, and errors broken down by
    `source`/`stage` (gateway fault vs router/provider).
 3. **Auto routing — model "0g/auto"**: from `zg_gateway_auto_routed_total`, one
@@ -310,11 +314,12 @@ screen:
 ## Server-tool metrics (not on the dashboard yet)
 
 The gateway registers the series of its server-tool loop (docs/design/cloud-gateway.md
-§5.5), though the loop itself is not in this build, so they stay at rest: no tool can
-be turned on, and none of them moves.
+§5.5). They stay at rest on a gateway with no tool on; with `tool:web_search` on they
+count its requests and calls.
 
-- Shown at 0: `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
-  (0 there means no cap, or no tool on).
+- Gauges, always shown: `zg_gateway_tool_loop_inflight` (the loop's requests now) and
+  `zg_gateway_tool_loop_inflight_limit` (its cap; 0 means no cap, no tool on, or a
+  loop that cannot run on this gateway, which refuses its requests with 501).
 - Counters, which show no series until first counted:
   `zg_gateway_tool_loop_calls_total{tool,outcome,round}`,
   `zg_gateway_tool_loop_results_total{result,failure,round,stream,format}`,

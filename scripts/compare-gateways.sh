@@ -7,30 +7,43 @@
 # same requests and compares status, headers and body (see its doc comment for
 # what is taken out as varying from run to run, and the cases).
 #
-# It compares two pairs, each base and new with the same flags, mock-model as
-# the 0g/auto classifier, and neither with a tool turned on (no tool: entry):
-#   list  -seal-models mock-model: plain-model goes out in the clear.
-#   star  -seal-models '*' (the default): every model sealed. "*" turns on no
-#         tool (design v3 K1), so this is the list pair again with another
-#         model list.
-# Both must show no difference but the expected ones (gwcompare's expected:
-# the /v1/tools namespace, which the new build closes). The runs with a tool
-# on are for PR2 on: every tool: entry fails startup in this build (design v3
-# K1a). They need -verify-responses, which in router mode needs -attest, which
-# the fixture cannot pass (it has no quote): they are the dev machine's,
-# against a real broker (pass its gateways to gwcompare directly, with
-# -tools-on).
+# It compares three pairs, mock-model as the 0g/auto classifier in each:
+#   list  -seal-models mock-model, base and new: plain-model goes out in the
+#         clear, no tool on.
+#   star  -seal-models '*' (the default), base and new: every model sealed. "*"
+#         turns on no tool (design v3 K1), so this is the list pair again with
+#         another model list.
+#   tool:web_search  base with -seal-models mock-model, new with
+#         mock-model,tool:web_search: Web Search on. A base of its own, fresh
+#         as the new one is: the list pair's has seen the key-expired cases,
+#         which leave it on the fixture's newer key. The loop cannot run
+#         against the fixture: it needs -verify-responses, which in router mode
+#         needs -attest, which the fixture cannot pass (it has no quote). So
+#         this new gateway is gwcompare's -tools-unavailable: every sealed
+#         request listing a server tool must be its 501 tools_not_enabled
+#         (design v3 K3, K6, K19), and every other request, file parts
+#         included, as the base answers it. The loop running is the dev
+#         machine's to compare, against a real broker (pass its gateways to
+#         gwcompare directly, with -tools-on), and the in-process tests'
+#         (cmd/mockupstream TestToolLoop*, which run it against the fixture
+#         with -attest left out alone: every round's and every tool call's
+#         signature is fetched and checked as -verify-responses does;
+#         TestToolLoopOnLeavesOtherRequestsAsOff is what they check of the
+#         requests it leaves).
+# Each must show no difference but the expected ones (gwcompare's expected:
+# the /v1/tools namespace, which the new build closes; and, in the tool pair,
+# those 501s).
 #
 # USAGE
 #   ./scripts/compare-gateways.sh                 # base = merge-base with origin/main
 #   ./scripts/compare-gateways.sh --base f03b70f  # another base
 #   ./scripts/compare-gateways.sh -- -run '^chat/' -out /tmp/answers.json
-#   (gwcompare runs twice, list then star: an -out file is the star run's)
+#   (gwcompare runs three times, list, star, tool:web_search: an -out file is the last run's)
 #
 # Arguments after -- go to gwcompare. Ports: 18180 (fixture), 18181 and 18182
-# (base and new, list), 18183 and 18184 (base and new, star); --port-base N
-# moves them to N … N+4.
-# Exit status: the worse of the two gwcompare runs' (0: no unexplained
+# (base and new, list), 18183 and 18184 (base and new, star), 18185 and
+# 18186 (base and new, tool:web_search); --port-base N moves them to N … N+6.
+# Exit status: the worst of the gwcompare runs' (0: no unexplained
 # difference; 1: some; 2: a usage or transport error; 3: the baseline answered
 # nothing usable), or 2 when the gateways could not be started, a build or
 # the base's export among them.
@@ -93,9 +106,11 @@ gw_base=$((port + 1))
 gw_new=$((port + 2))
 gw_base_star=$((port + 3))
 gw_new_star=$((port + 4))
+gw_base_tool=$((port + 5))
+gw_new_tool=$((port + 6))
 # Something already listening would answer /healthz in our place and be what
 # gets compared.
-for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star"; do
+for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool"; do
 	if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$p/"; then
 		echo "compare-gateways: port $p is already in use; pick another --port-base" >&2
 		exit 2
@@ -117,8 +132,10 @@ start_gateway base "$work/gateway-base" "$gw_base" mock-model
 start_gateway new "$work/gateway-new" "$gw_new" mock-model
 start_gateway base-star "$work/gateway-base" "$gw_base_star" '*'
 start_gateway new-star "$work/gateway-new" "$gw_new_star" '*'
+start_gateway base-tool "$work/gateway-base" "$gw_base_tool" mock-model
+start_gateway new-tool "$work/gateway-new" "$gw_new_tool" 'mock-model,tool:web_search'
 
-for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star"; do
+for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool"; do
 	for _ in $(seq 1 100); do
 		if curl -fsS --max-time 2 "http://127.0.0.1:$p/healthz" >/dev/null 2>&1; then
 			continue 2
@@ -130,7 +147,7 @@ for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star"; do
 	exit 2
 done
 
-# The worse of the two runs' statuses is the script's: gwcompare's are
+# The worst of the runs' statuses is the script's: gwcompare's are
 # ordered by how much of the run they void (see its doc comment).
 status=0
 worst() { [ "$1" -le "$status" ] || status=$1; }
@@ -145,6 +162,17 @@ echo "=== star: -seal-models '*' (every model sealed; no tool on)"
 s=0
 "$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_star" -gateway "new=http://127.0.0.1:$gw_new_star" \
 	-mock "http://127.0.0.1:$mock" -all-sealed -sealed-model mock-model -plain-model plain-model ${1+"$@"} || s=$?
+worst "$s"
+echo "=== tool:web_search: -seal-models mock-model,tool:web_search (Web Search on; the loop cannot run here)"
+if ! grep -q "tool loop: cannot run" "$work/gateway-new-tool.log"; then
+	echo "compare-gateways: the tool:web_search gateway logged no K19 warning; log:" >&2
+	tail -n 20 "$work/gateway-new-tool.log" >&2
+	worst 1
+fi
+s=0
+"$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_tool" -gateway "new=http://127.0.0.1:$gw_new_tool" \
+	-mock "http://127.0.0.1:$mock" -tools-unavailable new -tools web_search \
+	-sealed-model mock-model -plain-model plain-model ${1+"$@"} || s=$?
 worst "$s"
 if [ "$status" -ne 0 ]; then
 	echo "--- gateway logs (last lines)" >&2

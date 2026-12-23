@@ -574,6 +574,21 @@ func (c *refusalCatcher) Flush() {
 	}
 }
 
+// FlushError is Flush, with the wrapped writer's error: what
+// http.ResponseController.Flush calls, so the tool loop sees a flush that
+// failed through this wrapper (design v3 P2a). A held response is not
+// flushed, and is no error.
+func (c *refusalCatcher) FlushError() error {
+	if !c.decided {
+		c.WriteHeader(http.StatusOK)
+	}
+	if c.held {
+		c.flushedHeld = true
+		return nil
+	}
+	return openaiproxy.FlushError(c.ResponseWriter)
+}
+
 func (c *refusalCatcher) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // release writes the held response as it was held: its headers, its status,

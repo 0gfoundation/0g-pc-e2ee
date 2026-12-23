@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,14 @@ func TestGatewayMainProcess(t *testing.T) {
 // main, and returns its URL once it answers.
 func startGatewayMain(t *testing.T, routerURL string, env, args []string) string {
 	t.Helper()
+	url, _ := startGatewayMainLog(t, routerURL, env, args)
+	return url
+}
+
+// startGatewayMainLog is startGatewayMain, and what the process has written
+// so far, its log lines among it.
+func startGatewayMainLog(t *testing.T, routerURL string, env, args []string) (string, func() string) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +59,8 @@ func startGatewayMain(t *testing.T, routerURL string, env, args []string) string
 		cmd.Env = append(cmd.Env, kv)
 	}
 	cmd.Env = append(append(cmd.Env, env...), mainArgsEnv+"="+strings.Join(args, " "))
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
+	out := &lockedBuilder{}
+	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -71,12 +80,30 @@ func startGatewayMain(t *testing.T, routerURL string, env, args []string) string
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return "http://" + addr
+				return "http://" + addr, out.String
 			}
 		}
 	}
 	t.Fatal("gateway did not answer /healthz in 30s")
-	return ""
+	return "", nil
+}
+
+// lockedBuilder is a strings.Builder a process writes to while a test reads.
+type lockedBuilder struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuilder) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuilder) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // composeAutoRetryDefault is the ZG_GATEWAY_AUTO_RETRY entry a compose file gives

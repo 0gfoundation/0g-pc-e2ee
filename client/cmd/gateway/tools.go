@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/cmd/internal/proxycli"
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 )
@@ -106,4 +108,56 @@ func gatewayBuildOptions(s sealModels, verify bool) []proxycli.BuildOption {
 		opts = append(opts, proxycli.ServesTools(s.toolNames()...))
 	}
 	return opts
+}
+
+// toolLoopFor is the tool loop of the tools s turns on, nil when none is
+// (design v3 K6a: then nothing of the loop is mounted). unavailable is why
+// the loop cannot run on this gateway, "" when it can (K3, K19): responses
+// not verified (-verify-responses), quotes not verified (-attest), no router
+// to reach the tools (direct-broker mode), or a tool's client missing. A
+// request the loop would serve is then refused with 501 (E8).
+func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string]*core.Client, limits toolLoopLimits) (loop *openaiproxy.ToolLoop, unavailable string) {
+	if !s.toolsOn() {
+		return nil, ""
+	}
+	on := map[string]bool{}
+	var missing []string
+	for name, row := range toolEntryNames {
+		if !s.tools[row] {
+			continue
+		}
+		on[name] = true
+		if tools[row] == nil {
+			missing = append(missing, toolPrefix+name)
+		}
+	}
+	slices.Sort(missing)
+	switch {
+	case !verify:
+		unavailable = "-verify-responses is off"
+	case !attest:
+		unavailable = "-attest is off"
+	case !routerMode:
+		unavailable = "direct-broker mode (-provider-url): there is no router to reach the tools"
+	case len(missing) > 0:
+		unavailable = "no client for " + strings.Join(missing, ", ")
+	}
+	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, Unavailable: unavailable}
+	// The reason is the loop's own, whichever it refuses on: those checked
+	// here, or one only the loop checks (unreachable from main today).
+	return loop, loop.Reason()
+}
+
+// toolLoopNames are the tools l turns on, by their -seal-models name, sorted.
+func toolLoopNames(l *openaiproxy.ToolLoop) []string {
+	var out []string
+	if l != nil {
+		for name, on := range l.On {
+			if on {
+				out = append(out, name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }

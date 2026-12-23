@@ -438,16 +438,15 @@ services:
       # 0gm-1.0-35b-a3b-sia is deliberately NOT included; add it by name if it
       # gains E2EE support.
       #
-      # ⚠️ In this build ANY tool: entry fails startup: the tool loop is not in it
-      # yet, so do not add one here.
-      #
-      # Server tools are to be turned on HERE and nowhere else, by name: an entry
-      # tool:web_search, tool:web_fetch or tool:file_parse (tool:* for all three),
-      # beside the chat models it is for, will run that tool in the gateway's tool
-      # loop for sealed chat and messages requests. "*" turns on no tool, nor does
-      # any other setting (the ZG_GATEWAY_TOOL_LOOP_* and ZG_GATEWAY_FILE_CACHE_*
-      # below only size the loop). A tool the build cannot run fails startup, as
-      # does a tool: entry beside no chat or messages model (cloud-gateway.md §5.5).
+      # Server tools are turned on HERE and nowhere else, by name: the entry
+      # tool:web_search, beside the chat models it is for, runs Web Search in the
+      # gateway's tool loop for sealed chat and messages requests. It is the only
+      # tool this build can run: tool:web_fetch, tool:file_parse and tool:* (all
+      # three) fail startup until theirs is in it (design v3 K1a), as do a
+      # tool: entry naming no tool and one beside no chat or messages model
+      # (cloud-gateway.md §5.5). "*" turns on no tool, nor does any other setting
+      # (the ZG_GATEWAY_TOOL_LOOP_* and ZG_GATEWAY_FILE_CACHE_* below only size
+      # the loop).
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
       # "true" sends an "0g/auto" request its model refused (too long, or a
       # parameter it does not take) once more, to another model: also one that is

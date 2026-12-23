@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -576,21 +577,26 @@ func TestMetricsEndpointServes(t *testing.T) {
 func TestPprofOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		addr     string
 		pprofOn  bool
 		wantCode int
 	}{
-		{"off by default", "127.0.0.1:19465", false, http.StatusNotFound},
-		{"on when enabled", "127.0.0.1:19466", true, http.StatusOK},
+		{"off by default", false, http.StatusNotFound},
+		{"on when enabled", true, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stop := startMetrics(tc.addr, tc.pprofOn, discardLogger())
+			// A port free now, not a fixed one another test run may hold.
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := l.Addr().String()
+			l.Close()
+			stop := startMetrics(addr, tc.pprofOn, discardLogger())
 			defer stop()
 
 			var resp *http.Response
-			var err error
 			for i := 0; i < 50; i++ {
-				resp, err = http.Get("http://" + tc.addr + "/debug/pprof/")
+				resp, err = http.Get("http://" + addr + "/debug/pprof/")
 				if err == nil {
 					break
 				}
