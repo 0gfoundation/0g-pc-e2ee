@@ -3,14 +3,9 @@ package main
 import (
 	"net/http"
 	"net/http/httputil"
-	"strings"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
 )
-
-// providerBlockHeader names providers the router must not send a request to, on top of
-// what the account and the API key exclude. Several values are one list.
-const providerBlockHeader = "X-0G-Provider-Block"
 
 // checkCleartextProviders makes the cleartext proxy p apply the provider checks
 // (route/cleartext.go): it names the providers a request must not reach, and counts the
@@ -51,30 +46,8 @@ func reachesProvider(r *http.Request) bool {
 }
 
 // blockProviders adds the refused providers to h, beside any the caller excluded.
-//
-// The router takes 100 entries and answers 400 past that, so what the caller already
-// excluded is not repeated: its entry for a refused provider, or for one upstream behind
-// it, says less than ours. A caller with more than that of its own still gets the 400.
-// Dropping either list's entries would route the request where one of them forbids.
 func blockProviders(h http.Header, providers route.CleartextProviders) {
-	if providers == nil {
-		return
+	if providers != nil {
+		route.BlockProviders(h, providers.Blocked())
 	}
-	list := providers.Blocked()
-	if len(list) == 0 {
-		return
-	}
-	refused := make(map[string]bool, len(list))
-	for _, a := range list {
-		refused[strings.ToLower(a)] = true
-	}
-	for _, part := range strings.Split(strings.Join(h.Values(providerBlockHeader), ","), ",") {
-		part = strings.TrimSpace(part)
-		addr, upstream, qualified := strings.Cut(part, "/")
-		if part == "" || refused[strings.ToLower(addr)] && (!qualified || upstream != "") {
-			continue
-		}
-		list = append(list, part) // a malformed entry too: refusing it is the router's
-	}
-	h.Set(providerBlockHeader, strings.Join(list, ","))
 }

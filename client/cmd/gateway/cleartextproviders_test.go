@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/route"
 )
 
 const (
@@ -39,7 +41,7 @@ func TestCleartextRequestsNameRefusedProviders(t *testing.T) {
 	var got []string
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		got = append(got, r.Method+" "+r.URL.Path+" "+strings.Join(r.Header.Values(providerBlockHeader), ","))
+		got = append(got, r.Method+" "+r.URL.Path+" "+strings.Join(r.Header.Values(route.ProviderBlockHeader), ","))
 		mu.Unlock()
 		w.Header().Set("X-Provider", cpServed)
 		_, _ = io.WriteString(w, `{"object":"list","data":[]}`)
@@ -70,7 +72,7 @@ func TestCleartextRequestsNameRefusedProviders(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer sk-user-key")
 			if tc.caller != "" {
-				req.Header.Set(providerBlockHeader, tc.caller)
+				req.Header.Set(route.ProviderBlockHeader, tc.caller)
 			}
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -98,7 +100,7 @@ func TestAutoPreviewNamesRefusedProviders(t *testing.T) {
 	seen := map[string][]string{}
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		seen[r.URL.Path] = append(seen[r.URL.Path], strings.Join(r.Header.Values(providerBlockHeader), ","))
+		seen[r.URL.Path] = append(seen[r.URL.Path], strings.Join(r.Header.Values(route.ProviderBlockHeader), ","))
 		mu.Unlock()
 		inner.Config.Handler.ServeHTTP(w, r)
 	}))
@@ -108,7 +110,7 @@ func TestAutoPreviewNamesRefusedProviders(t *testing.T) {
 	for _, caller := range []string{"", cpCallers} {
 		headers, want := map[string]string{}, cpRefused
 		if caller != "" {
-			headers[providerBlockHeader], want = caller, cpRefused+","+caller
+			headers[route.ProviderBlockHeader], want = caller, cpRefused+","+caller
 		}
 		mu.Lock()
 		clear(seen)
@@ -137,7 +139,7 @@ func TestAutoPreviewNamesRefusedProvidersWithoutCallerHeaders(t *testing.T) {
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/routing/preview" {
 			select {
-			case previewed <- strings.Join(r.Header.Values(providerBlockHeader), ","):
+			case previewed <- strings.Join(r.Header.Values(route.ProviderBlockHeader), ","):
 			default:
 			}
 		}
@@ -181,10 +183,10 @@ func TestBlockProvidersMergesTheCallersList(t *testing.T) {
 	} {
 		h := http.Header{}
 		for _, v := range tc.caller {
-			h.Add(providerBlockHeader, v)
+			h.Add(route.ProviderBlockHeader, v)
 		}
 		blockProviders(h, &fakeProviders{blocked: []string{cpRefused}})
-		if got := strings.Join(h.Values(providerBlockHeader), ","); got != tc.want {
+		if got := strings.Join(h.Values(route.ProviderBlockHeader), ","); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -194,7 +196,7 @@ func TestBlockProvidersMergesTheCallersList(t *testing.T) {
 func TestUpgradeNamesRefusedProviders(t *testing.T) {
 	blocked := make(chan string, 1)
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		blocked <- r.Header.Get(providerBlockHeader)
+		blocked <- r.Header.Get(route.ProviderBlockHeader)
 		c, rw, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			return

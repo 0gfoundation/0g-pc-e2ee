@@ -5,8 +5,8 @@ package route
 // WHY. A model outside -seal-models goes to the router as it is, and the router alone
 // picks the provider. Every check in this package sits on the sealed path, so a provider
 // with no registry record, or a revoked one, was kept out of sealed traffic and still
-// served everything else. The warmer already verifies every provider in the catalog, for
-// sealed models or not, so the verdicts exist; this file is what asks about them.
+// served everything else. The warmer's verification works for any provider, sealed to or
+// not, so this file runs it for all of them and asks what came of it.
 //
 // WHAT IT CAN AND CANNOT DO. The gateway names the providers that do not pass to the
 // router (X-0G-Provider-Block), which keeps the choice, the pricing and the fallback the
@@ -14,23 +14,37 @@ package route
 // could ignore the header, but it already reads these prompts. What ran is counted from
 // X-Provider, equally the router's word. Only sealing proves who answered.
 //
-// WHO IS JUDGED. The providers of the last sweep's catalog, of every service type, that
-// claim a TEE deployment.
-// Two kinds claim none, so they have nothing a record could admit and are never named:
+// WHO IS JUDGED. The providers the chain acknowledges, of every service type, that claim a
+// TEE deployment. The chain and not the router's catalog: the catalog leaves out providers
+// the router does route to (it lists only those whose self-reported owned_by is ours), so a
+// refused provider could have edited itself out of it. One the chain never acknowledged is
+// left out, because the router does not route to it and anybody can register one; one that
+// was acknowledged stays judged until its service is gone.
+//
+// Two kinds claim no TEE deployment, so they have nothing a record could admit and are
+// never named:
 //   - a supply line, an API the router's operator runs: an address of its form
 //     (isSupplyLine) that the chain has no service for. The form alone would let a
 //     provider out of the check, as anybody can grind such an address and register it;
 //   - an SPML provider (chain.GPUOutsideTEE), whose GPU is outside the TEE. Being
-//     unsealable is its published property, not a failed check.
-// A provider the catalog gained since the last sweep is not known yet and is not named
-// until the next one. Neither is any before the first sweep completes: refusing every
-// unsealed request until then would take the supply lines down with each restart. A
-// blue/green cutover waits for that sweep (/readyz); a restart in place does not.
+//     unsealable is its published property, not a failed check. Nor is saying so a way
+//     out: the contract takes back the acknowledgement of a service whose verifiability
+//     changes, and the router drops it until the owner gives it again.
+//
+// A provider is judged from the first sweep that read its service from the chain and tried
+// to verify it. Until then it is not named: a chain that cannot be read says nothing about
+// a provider, not even whether its GPU is in a TEE. So after a restart nothing is refused
+// until the first sweep completes, which is well before the warmer's own (/readyz) unless a
+// provider hangs, and a newly acknowledged provider is not until the next one.
+//
+// ITS OWN SWEEP. runCleartext runs beside the warmer rather than in it. Its providers
+// include ones this gateway never seals to, and one of those not answering must not delay
+// the sealed sweep, its quote cache or /readyz. Neither does it depend on the router's
+// catalog, so an outage of that does not let the records of healthy providers lapse.
 
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +69,21 @@ type CleartextProviders interface {
 // the registry cannot be read. The sealed path retries such a provider on the next
 // request; here a verdict stands until the next sweep, so without this one missed sweep
 // would drop a healthy provider for minutes. A verdict AGAINST the provider has no grace.
+//
+// It is also how long a provider missing from the chain's list is kept, against a node that
+// answers from an old state.
 const cleartextGrace = 15 * time.Minute
+
+const (
+	// cleartextWorkers is how many providers a sweep verifies at a time. One that hangs
+	// takes quoteVerifyTimeout, so in turn a few of them would outlast the records of the
+	// rest.
+	cleartextWorkers = 8
+	// cleartextReuse is how recent the warmer's own verification of a provider must be for
+	// a sweep not to repeat it. Below any warm interval in use, so what only this sweep
+	// verifies is verified every time.
+	cleartextReuse = 2 * time.Minute
+)
 
 // cleartextVerdict is the conclusion on one provider, and the metric label it counts
 // under.
@@ -90,20 +118,23 @@ type cleartextGate struct {
 	now    func() time.Time
 
 	mu sync.Mutex
-	// fleet is the last completed sweep's catalog, without the supply lines, by
-	// chain.ProviderKey, plus what recent sweeps listed (cleartextGrace): a sweep goes on
-	// without a service type the router failed to list, and a provider must not stop
-	// being refused for that.
+	// fleet is who the check judges, by chain.ProviderKey: see WHO IS JUDGED.
 	fleet map[string]*cleartextProvider
+	// onChain is every address the chain has a service for, acknowledged or not; nil until
+	// it was read once.
+	onChain map[string]bool
+	// warmedAt is when each provider was last verified, by either sweep.
+	warmedAt map[string]time.Time
 	// logged is the last list of refused providers logged, so it is logged on change.
 	logged string
 }
 
 type cleartextProvider struct {
-	address       string
-	gpuOutsideTEE bool
-	passedAt      time.Time
-	listedAt      time.Time
+	address string
+	// service is its last reading from the chain, made at listedAt.
+	service  chain.ServiceInfo
+	listedAt time.Time
+	passedAt time.Time
 }
 
 // CleartextProviders turns on the check for cleartext requests and returns it. It judges
@@ -114,61 +145,132 @@ func (r *Router) CleartextProviders(logger *slog.Logger) CleartextProviders {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	r.cleartext = &cleartextGate{router: r, logger: logger, now: time.Now}
+	r.cleartext = &cleartextGate{router: r, logger: logger, now: time.Now, warmedAt: map[string]time.Time{}}
 	return r.cleartext
 }
 
-// known lists the providers the check judges.
-func (g *cleartextGate) known() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.Sorted(maps.Keys(g.fleet))
+// runCleartext sweeps for the cleartext check until ctx is cancelled: at once, then after
+// each sweep of the warmer (warmed), whose verifications it reuses, or an interval after its
+// own last one when the warmer's takes longer.
+func (r *Router) runCleartext(ctx context.Context, interval time.Duration, endpoints EndpointResolver, warmed <-chan struct{}) {
+	for {
+		r.sweepCleartext(ctx, endpoints)
+		t := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-warmed:
+			t.Stop()
+		case <-t.C:
+		}
+	}
 }
 
-// swept takes the catalog a completed sweep walked, and whether each provider runs its GPU
-// outside a TEE, for those the chain has a service for and was read. nil is a Router
-// without the check.
-func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE map[string]bool) {
+// sweepCleartext verifies the providers the cleartext check judges and judges them. When
+// the chain cannot list its services it goes over the ones already known.
+func (r *Router) sweepCleartext(ctx context.Context, endpoints EndpointResolver) {
+	g := r.cleartext
+	services, err := endpoints.Services(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		r.logger.Warn("cleartext check: could not list the services on chain; going over the known providers", "err", err)
+	}
+	fleet := g.listed(services, err == nil)
+
+	slots := make(chan struct{}, cleartextWorkers)
+	var wg sync.WaitGroup
+	for _, p := range fleet {
+		if g.warmedRecently(p.address) {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			r.warmProvider(ctx, p.address, p.service)
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return // what a cancelled sweep did not verify is no verdict on anybody
+	}
+	g.swept(ctx, fleet)
+}
+
+// listed is the fleet the next sweep goes over: the known one, brought up to date with the
+// chain's services when those could be read (ok). It takes effect in swept, once each of
+// them was verified.
+func (g *cleartextGate) listed(services []chain.Service, ok bool) map[string]*cleartextProvider {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	fleet := make(map[string]*cleartextProvider, len(g.fleet))
+	for key, p := range g.fleet {
+		if !ok || now.Sub(p.listedAt) < cleartextGrace {
+			fleet[key] = &cleartextProvider{address: key, service: p.service, listedAt: p.listedAt}
+		}
+	}
+	if !ok {
+		return fleet
+	}
+	g.onChain = make(map[string]bool, len(services))
+	for _, s := range services {
+		key := chain.ProviderKey(s.Provider)
+		g.onChain[key] = true
+		if g.fleet[key] == nil && !s.Acknowledged {
+			continue
+		}
+		fleet[key] = &cleartextProvider{address: key, service: s.ServiceInfo, listedAt: now}
+	}
+	return fleet
+}
+
+// warmed notes that a sweep just verified a provider. nil is a Router without the check.
+func (g *cleartextGate) warmed(address string) {
 	if g == nil {
 		return
 	}
-	// The registry and release lookups the sweep started run in the background. Give them
-	// one bounded wait together, or the last providers swept read as unverified. Before
-	// taking the lock: requests ask for verdicts meanwhile.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.warmedAt[chain.ProviderKey(address)] = g.now()
+}
+
+func (g *cleartextGate) warmedRecently(key string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	at, ok := g.warmedAt[key]
+	return ok && g.now().Sub(at) < cleartextReuse
+}
+
+// swept makes fleet, each of which was just verified, the one the check judges.
+func (g *cleartextGate) swept(ctx context.Context, fleet map[string]*cleartextProvider) {
+	// The registry and release lookups the verifications started run in the background.
+	// Give them one bounded wait together, or the last providers swept read as unverified.
+	// Before taking the lock: requests ask for verdicts meanwhile.
 	wctx, cancel := context.WithTimeout(ctx, g.router.enforceWait())
-	for _, a := range addrs {
-		if id, ok := g.router.identities.get(a); ok {
-			g.router.providerPasses(wctx, a, quoteFacts{runtime: id.runtime, record: id.record})
+	for key := range fleet {
+		if id, ok := g.router.identities.get(key); ok {
+			g.router.providerPasses(wctx, key, quoteFacts{runtime: id.runtime, record: id.record})
 		}
 	}
 	cancel()
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	now := g.now()
-	fleet := make(map[string]*cleartextProvider, len(addrs))
-	for key, p := range g.fleet {
-		if now.Sub(p.listedAt) < cleartextGrace {
-			fleet[key] = p
+	for key, p := range fleet {
+		if was, ok := g.fleet[key]; ok {
+			p.passedAt = was.passedAt // as requests have left it since listed
 		}
-	}
-	for _, a := range addrs {
-		key := chain.ProviderKey(a)
-		outside, read := gpuOutsideTEE[key]
-		was, ok := g.fleet[key]
-		if isSupplyLine(key) && !read && !ok {
-			continue
-		}
-		p := &cleartextProvider{address: key, gpuOutsideTEE: outside, listedAt: now}
-		if ok {
-			p.passedAt = was.passedAt
-			if !read {
-				p.gpuOutsideTEE = was.gpuOutsideTEE
-			}
-		}
-		fleet[key] = p
 	}
 	g.fleet = fleet
+	for key, at := range g.warmedAt {
+		if g.now().Sub(at) >= cleartextReuse {
+			delete(g.warmedAt, key)
+		}
+	}
 
 	refused := make([]string, 0, len(fleet))
 	counts := map[cleartextVerdict]int{}
@@ -194,7 +296,7 @@ func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE
 // judge is the verdict on p now, from the record of its last verification. Called with
 // g.mu held.
 func (g *cleartextGate) judge(p *cleartextProvider) cleartextVerdict {
-	if p.gpuOutsideTEE {
+	if chain.GPUOutsideTEE(p.service.Verifiability) {
 		return cleartextGPUOutsideTEE
 	}
 	// The registry and release verdicts in it are judged as it is read, so a record
@@ -246,7 +348,7 @@ func (g *cleartextGate) verdict(address string) cleartextVerdict {
 	if p, ok := g.fleet[key]; ok {
 		return g.judge(p)
 	}
-	if isSupplyLine(key) {
+	if isSupplyLine(key) && g.onChain != nil && !g.onChain[key] {
 		return cleartextSupplyLine
 	}
 	return cleartextUnknown

@@ -26,6 +26,8 @@ func (f fakeResolver) ServiceInfo(context.Context, string) (chain.ServiceInfo, e
 	return chain.ServiceInfo{URL: f.url, Signer: qvSignerStr, Acknowledged: true}, nil
 }
 
+func (fakeResolver) Services(context.Context) ([]chain.Service, error) { return nil, nil }
+
 // countingRegistry counts lookups, split by whether they went through the cache
 // (AcknowledgedSigner) or forced a live read (RefreshSigner) — the warmer must do
 // the latter, or a still-fresh entry would satisfy it and nothing gets warmed.

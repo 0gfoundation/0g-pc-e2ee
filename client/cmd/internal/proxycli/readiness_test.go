@@ -16,6 +16,8 @@ func (stubEndpoints) ServiceInfo(context.Context, string) (chain.ServiceInfo, er
 	return chain.ServiceInfo{}, nil
 }
 
+func (stubEndpoints) Services(context.Context) ([]chain.Service, error) { return nil, nil }
+
 // Without a warmer there is no sweep data, so there is nothing to assert and
 // Readiness must return nil — the caller reads that as "always ready" rather than
 // failing a probe on a configuration that simply does not collect the signal.

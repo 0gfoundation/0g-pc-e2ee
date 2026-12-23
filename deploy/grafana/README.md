@@ -294,8 +294,8 @@ screen:
    refused at quote verification, the way an unlisted boot chain was.
    The third line is the providers of requests this gateway does not seal
    (`deploy/phala/README.md`, "It covers the requests that are not sealed as well"):
-   `zg_gateway_cleartext_providers{verdict}`, how many providers in the router's catalog the
-   last sweep left under each verdict, and
+   `zg_gateway_cleartext_providers{verdict}`, how many of the providers the chain
+   acknowledges the check's last sweep left under each verdict, and
    `zg_gateway_cleartext_provider_checks_total{verdict}`, which of them served. Read both.
    Under enforce a refused provider stops serving, so the second goes quiet and only the
    first still shows it.
@@ -406,7 +406,7 @@ highest-signal ones:
   ghcr.io / Sigstore (`check="runtime_release"` and the log line say which). With
   enforce off it never fires.
 - `max(sum by(instance_id)(zg_gateway_cleartext_providers{verdict=~"no_record|refuted|unverified"})) > 0`
-  for 10m — a TEE provider in the router's catalog does not pass the provider checks: no
+  for 10m — a TEE provider the chain acknowledges does not pass the provider checks: no
   registry record for its compose (an upgrade, or a new machine, that was not registered
   first), a build that is not a release, or no answer for its quote. With
   `ZG_GATEWAY_PROVIDER_ENFORCE` on it is out of routing. The warn log names it.

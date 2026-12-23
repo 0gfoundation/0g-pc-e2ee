@@ -83,9 +83,9 @@ func TestDecodeServiceURL(t *testing.T) {
 	raw := encodeService("0x00000000000000000000000000000000000000aa",
 		"chatbot", url, "gpt-4o", "TEE", `{"x":1}`, 10, 20, 30, signer, true)
 
-	gotURL, err := decodeServiceURL(raw)
+	gotURL, err := decodeServiceString(raw, slotURL)
 	if err != nil {
-		t.Fatalf("decodeServiceURL: %v", err)
+		t.Fatalf("decodeServiceString: %v", err)
 	}
 	if gotURL != url {
 		t.Errorf("url = %q, want %q", gotURL, url)
@@ -103,7 +103,7 @@ func TestDecodeServiceURL(t *testing.T) {
 
 func TestDecodeServiceURL_Empty(t *testing.T) {
 	// buildServiceReturn (registry_test.go) encodes empty strings.
-	url, err := decodeServiceURL(buildServiceReturn("0x00000000000000000000000000000000000000ff", true))
+	url, err := decodeServiceString(buildServiceReturn("0x00000000000000000000000000000000000000ff", true), slotURL)
 	if err != nil || url != "" {
 		t.Errorf("empty url: got (%q, %v), want (\"\", nil)", url, err)
 	}

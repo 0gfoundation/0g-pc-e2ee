@@ -22,6 +22,9 @@ import (
 // their endpoints).
 type EndpointResolver interface {
 	ServiceInfo(ctx context.Context, providerAddr string) (chain.ServiceInfo, error)
+	// Services lists every provider registered on chain, whole or an error. The cleartext
+	// check takes the providers it judges from it (cleartext.go).
+	Services(ctx context.Context) ([]chain.Service, error)
 }
 
 // providerListResponse is the subset of GET /v1/providers the warmer reads — the
@@ -97,43 +100,8 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 	return addrs, nil
 }
 
-// unsealedProviderAddrs lists the providers in the router's catalog beside sealable: those
-// of a service type this gateway has no sealed surface for, whose requests all go out
-// unsealed. Without the cleartext check nothing needs them.
-//
-// When the router cannot list them, the ones the check already knows are swept again: a
-// provider it refuses must not be forgotten, nor one it passes go unverified, because the
-// catalog could not be read.
-func (r *Router) unsealedProviderAddrs(ctx context.Context, sealable []string) []string {
-	if r.cleartext == nil {
-		return nil
-	}
-	all, err := r.listProviderAddrsFor(ctx, "")
-	if err != nil {
-		if ctx.Err() == nil {
-			r.logger.Warn("warmer: could not list the providers of service types that are not sealed; sweeping the known ones", "err", err)
-		}
-		all = r.cleartext.known()
-	}
-	known := make(map[string]bool, len(sealable))
-	for _, a := range sealable {
-		known[chain.ProviderKey(a)] = true
-	}
-	var out []string
-	for _, a := range all {
-		if !known[chain.ProviderKey(a)] {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// listProviderAddrsFor lists the providers of one service type, or of all with "".
 func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) ([]string, error) {
-	u := r.providersURL
-	if serviceType != "" {
-		u += "?service_type=" + url.QueryEscape(serviceType)
-	}
+	u := r.providersURL + "?service_type=" + url.QueryEscape(serviceType)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -338,13 +306,8 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 		r.finishSweep(0, 0)
 		return
 	}
-	// Readiness is about the providers a request could be sealed to, so it counts only
-	// those: the rest are swept for the cleartext check alone.
-	sealable := len(addrs)
-	addrs = append(addrs, r.unsealedProviderAddrs(ctx, addrs)...)
 	ready := 0
-	gpuOutsideTEE := map[string]bool{} // by chain.ProviderKey, for the cleartext check
-	for i, addr := range addrs {
+	for _, addr := range addrs {
 		if ctx.Err() != nil {
 			// A cancelled sweep is neither a success nor a provider failure; leave the
 			// sweep counters AND the warm state untouched, so a shutdown cannot make a
@@ -352,179 +315,12 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 			return
 		}
 		info, err := endpoints.ServiceInfo(ctx, addr)
-		if err == nil {
-			gpuOutsideTEE[chain.ProviderKey(addr)] = chain.GPUOutsideTEE(info.Verifiability)
-		}
-		if err != nil && i >= sealable && isSupplyLine(addr) {
-			continue // a supply line, asked about only to tell it from a provider (swept)
-		}
-		if err != nil || info.URL == "" {
+		if err != nil {
 			metrics.WarmerProviderRefresh("endpoint_failed")
 			r.logger.Warn("warmer: resolve endpoint failed", "provider", addr, "err", err)
 			continue
 		}
-		if chain.GPUOutsideTEE(info.Verifiability) {
-			// Nothing is ever sealed to it (groundSignerOnChain), so there is nothing to
-			// warm. And nothing to publish: its broker's quote would pass every check a
-			// panel shows, and say nothing about the GPU that reads the prompt.
-			metrics.WarmerProviderRefresh("gpu_outside_tee")
-			if quoteURL, err := deriveQuoteURL(info.URL); err == nil {
-				r.forgetWarmedProviderIdentity(addr, quoteURL)
-			}
-			continue
-		}
-		prepared := true
-		verified, quoteURL, err := r.refreshQuote(ctx, info.URL)
-		// Tracked apart from prepared, which the on-chain block below also lowers: only
-		// the QUOTE's outcome decides whether a provider-identity record may be written
-		// at all, and a provider that verified but failed its signer check is recorded
-		// (with the verdict that failed it) exactly as the request path records one.
-		quoteVerified := err == nil
-		if err != nil {
-			metrics.WarmerProviderRefresh("verify_failed")
-			r.logger.Warn("warmer: verify failed", "provider", addr, "endpoint", info.URL, "err", err)
-			prepared = false
-		} else {
-			metrics.WarmerProviderRefresh("ok")
-		}
-		quoteSigner := verified.signer
-		// The on-chain verdict for the record, in the same vocabulary the request path
-		// reports. Assigned per arm below rather than through onchainVerdictOf because a
-		// sweep produces no groundingOutcome to translate: it never calls
-		// groundSignerOnChain (no cached-reading-then-revalidate dance — see the comment
-		// on the refresh below), so there is nothing for that function to map. The
-		// conclusions are the ones it would reach from the same evidence.
-		onchain := VerdictNotChecked
-		// Refresh the on-chain signer-grounding cache too (when configured), so the
-		// first real request pays neither the DCAP verify nor the registry RPC. This
-		// uses RefreshSigner rather than an ordinary lookup on purpose: an ordinary
-		// lookup is satisfied by a still-fresh entry and so would warm nothing, which
-		// left the entry to expire on its own schedule — the sweep interval and the
-		// registry TTL are independently phased, so whether a request found a warm
-		// entry came down to luck. Forcing the read each sweep makes it a true
-		// refresh-ahead (interval under TTL ⇒ always warm), and it costs one eth_call
-		// per provider per sweep.
-		//
-		// Still best-effort: the request path does the authoritative grounding, and a
-		// failure here only means the next request may pay the RPC itself (or, if the
-		// chain is unreachable, fall back on the cache's grace window).
-		if r.registry != nil {
-			got, err := r.registry.RefreshSigner(ctx, addr)
-			switch {
-			case err != nil:
-				metrics.WarmerSignerRefresh("failed")
-				r.logger.Warn("warmer: signer refresh failed", "provider", addr, "err", err)
-				// Never a finding: OUR chain RPC having a bad minute must not reach a panel as
-				// an accusation against the provider (see onchainVerdictOf on why
-				// lookup_failed is the one outcome that must not collapse). But "unavailable"
-				// is not automatic either — see cachedSignerVerdict, which asks what a request
-				// would conclude at this moment instead of reporting our forced read's failure
-				// as the last word.
-				onchain = r.cachedSignerVerdict(ctx, addr, quoteSigner)
-				// Only enforce mode turns this into "a request could not use this provider".
-				// Under warn the request path proceeds ungrounded, so calling the provider
-				// unprepared here would make /readyz refuse a cutover to a side that is in
-				// fact serving every request — reporting OUR chain RPC's problem as the
-				// standby's.
-				prepared = prepared && !r.onchainEnforce
-			case !got.Acknowledged || (quoteSigner != "" && !signerAgrees(got, quoteSigner)):
-				// The lookup worked and disagreed. Ask the same question a request asks,
-				// rather than treating "the RPC answered" as success: an unacknowledged or
-				// mismatched signer is a provider enforce would skip, so counting it ready
-				// would send traffic to a side where every request fails.
-				//
-				// !Acknowledged is tested on its own, ahead of the comparison, because it
-				// needs no quote to interpret: a chain that vouches for NOBODY fails hop 5
-				// whatever the quote says. Folding it into signerAgrees alone made it
-				// reachable only with a quote signer in hand, so an unacknowledged provider
-				// whose quote refresh had also failed was counted "ok" — hiding the second,
-				// independent reason that provider can never become ready behind the first.
-				metrics.WarmerSignerRefresh("mismatch")
-				r.logger.Warn("warmer: on-chain signer does not vouch for the quote-bound signer",
-					"provider", addr, "quote_signer", quoteSigner,
-					"onchain_signer", got.Address, "acknowledged", got.Acknowledged)
-				// Both halves of this arm are VerdictNoMatch — the same collapse the request
-				// path makes: an operator responds differently to "the chain vouches for
-				// nobody" than to "it vouches for someone else", which is why the log line
-				// above carries both, but to a reader asking "is this the provider the chain
-				// vouches for?" the answer is no either way.
-				onchain = VerdictNoMatch
-				prepared = prepared && !r.onchainEnforce
-			case quoteSigner == "":
-				// The chain acknowledges someone, but refreshQuote failed above so there is
-				// no quote-bound signer to compare it against. Its own bucket rather than
-				// "ok": nothing was actually checked, and "ok" is the series an operator
-				// reads as "agreement confirmed". prepared is already false from
-				// verify_failed, which is the metric that says why.
-				metrics.WarmerSignerRefresh("unchecked")
-				// Unavailable for the same reason this is its own metric bucket: the
-				// comparison did not happen. Not left at not_checked, which would claim this
-				// deployment does not run the check when in fact it ran and could not
-				// conclude. Normally this arm means the quote refresh failed and no record is
-				// written at all, but it is not assumed: a verification that somehow bound no
-				// signer would still be recorded, and "unavailable" is the honest verdict for
-				// a comparison that had nothing to compare.
-				onchain = r.cachedSignerVerdict(ctx, addr, quoteSigner)
-			default:
-				metrics.WarmerSignerRefresh("ok")
-				onchain = VerdictPass
-			}
-		}
-		// Publish or withdraw what a panel may say about this provider, so it can be
-		// named — compose hash, containers, verdicts — before any request has been sealed
-		// to it (see provideridentity.go). The quote's outcome decides which, because
-		// QuoteDCAP is VerdictPass in every record that exists: a verified provider is
-		// recorded with whatever on-chain verdict it reached (mirroring the request path,
-		// which records a candidate enforce mode REJECTS rather than letting an older pass
-		// stand), and one whose quote did NOT verify has its record dropped.
-		//
-		// The drop is the half that only matters once the warmer is running. Before it,
-		// "the quote did not verify" meant no record was ever written; now a record
-		// already exists for practically every provider, so a failing sweep that only
-		// declined to write would leave the previous sweep's `pass` standing for the rest
-		// of its TTL — publishing an enclave as verified minutes after this gateway
-		// established it cannot verify it at all. Symmetric with refreshQuote's eviction
-		// of the quote cache, and re-established every sweep: a provider that recovers is
-		// recorded again on the next one rather than serving a penalty.
-		//
-		// Warmed, not served, in both directions: where a sweep and a request verified
-		// DIFFERENT endpoints for one address — the router advertising something other
-		// than what the chain says — the served record wins, because it describes the
-		// enclave a user's prompt actually went to. A sweep neither overwrites it nor
-		// drops it. See identityStore.putWarmed and delWarmed.
-		//
-		// Both skipped on a cancelled context, for the same reason the sweep counters and
-		// the quote-cache eviction are: a cancellation is OURS, not the provider's. The
-		// signer refresh returns ctx.Err() when we are shutting down, which lands in its
-		// `failed` arm and would stamp VerdictUnavailable over a perfectly good `pass`;
-		// the quote fetch fails the same way, and would drop a record on the strength of
-		// our own shutdown.
-		if ctx.Err() == nil {
-			if quoteVerified {
-				// The one place the response binding is decided (respbind.go): this quote
-				// came from the provider's on-chain URL, not from anything the router chose.
-				if r.respBind != nil {
-					r.respBind.observe(addr, verified.facts.respBind)
-				}
-				r.recordWarmedProviderIdentity(providerIdentityOf(addr, info.URL, verified, onchain))
-				r.observeRecord(addr, verified.facts.record)
-				// Under provider enforce, a provider whose checks do not pass is one a
-				// request would refuse, so it is not ready — the same reading the on-chain
-				// arms above give their enforce. Judging it here also fetches the release
-				// verdicts it needs, so the first request after a sweep does not wait for
-				// them.
-				if r.providerEnforce && prepared {
-					if failed, _, _ := r.providerPasses(ctx, addr, verified.facts); len(failed) > 0 {
-						prepared = false
-						r.logger.Debug("warmer: provider does not pass the provider checks (provider enforce)",
-							"provider", addr, "checks", len(failed))
-					}
-				}
-			} else {
-				r.forgetWarmedProviderIdentity(addr, quoteURL)
-			}
-		}
-		if prepared && i < sealable {
+		if r.warmProvider(ctx, addr, info) {
 			ready++
 		}
 	}
@@ -538,13 +334,187 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	if ctx.Err() != nil {
 		return
 	}
-	r.cleartext.swept(ctx, addrs, gpuOutsideTEE)
 	// The sweep ran to completion (individual provider failures are counted above,
 	// not fatal); stamp the liveness gauge so an alert can fire if sweeps stall.
 	metrics.WarmerSweep("ok")
 	metrics.WarmerSweepSucceeded()
 	metrics.WarmerReadyProviders(ready)
-	r.finishSweep(ready, sealable)
+	r.finishSweep(ready, len(addrs))
+}
+
+// warmProvider verifies one provider at the endpoint its on-chain service names, and
+// reports whether a request could be sealed to it now. Both sweeps run it: WarmOnce, and
+// the cleartext check's (cleartext.go).
+func (r *Router) warmProvider(ctx context.Context, addr string, info chain.ServiceInfo) (prepared bool) {
+	if info.URL == "" {
+		metrics.WarmerProviderRefresh("endpoint_failed")
+		r.logger.Warn("warmer: no endpoint on chain", "provider", addr)
+		return false
+	}
+	if chain.GPUOutsideTEE(info.Verifiability) {
+		// Nothing is ever sealed to it (groundSignerOnChain), so there is nothing to
+		// warm. And nothing to publish: its broker's quote would pass every check a
+		// panel shows, and say nothing about the GPU that reads the prompt.
+		metrics.WarmerProviderRefresh("gpu_outside_tee")
+		if quoteURL, err := deriveQuoteURL(info.URL); err == nil {
+			r.forgetWarmedProviderIdentity(addr, quoteURL)
+		}
+		r.cleartext.warmed(addr)
+		return false
+	}
+	prepared = true
+	verified, quoteURL, err := r.refreshQuote(ctx, info.URL)
+	// Tracked apart from prepared, which the on-chain block below also lowers: only
+	// the QUOTE's outcome decides whether a provider-identity record may be written
+	// at all, and a provider that verified but failed its signer check is recorded
+	// (with the verdict that failed it) exactly as the request path records one.
+	quoteVerified := err == nil
+	if err != nil {
+		metrics.WarmerProviderRefresh("verify_failed")
+		r.logger.Warn("warmer: verify failed", "provider", addr, "endpoint", info.URL, "err", err)
+		prepared = false
+	} else {
+		metrics.WarmerProviderRefresh("ok")
+	}
+	quoteSigner := verified.signer
+	// The on-chain verdict for the record, in the same vocabulary the request path
+	// reports. Assigned per arm below rather than through onchainVerdictOf because a
+	// sweep produces no groundingOutcome to translate: it never calls
+	// groundSignerOnChain (no cached-reading-then-revalidate dance — see the comment
+	// on the refresh below), so there is nothing for that function to map. The
+	// conclusions are the ones it would reach from the same evidence.
+	onchain := VerdictNotChecked
+	// Refresh the on-chain signer-grounding cache too (when configured), so the
+	// first real request pays neither the DCAP verify nor the registry RPC. This
+	// uses RefreshSigner rather than an ordinary lookup on purpose: an ordinary
+	// lookup is satisfied by a still-fresh entry and so would warm nothing, which
+	// left the entry to expire on its own schedule — the sweep interval and the
+	// registry TTL are independently phased, so whether a request found a warm
+	// entry came down to luck. Forcing the read each sweep makes it a true
+	// refresh-ahead (interval under TTL ⇒ always warm), and it costs one eth_call
+	// per provider per sweep.
+	//
+	// Still best-effort: the request path does the authoritative grounding, and a
+	// failure here only means the next request may pay the RPC itself (or, if the
+	// chain is unreachable, fall back on the cache's grace window).
+	if r.registry != nil {
+		got, err := r.registry.RefreshSigner(ctx, addr)
+		switch {
+		case err != nil:
+			metrics.WarmerSignerRefresh("failed")
+			r.logger.Warn("warmer: signer refresh failed", "provider", addr, "err", err)
+			// Never a finding: OUR chain RPC having a bad minute must not reach a panel as
+			// an accusation against the provider (see onchainVerdictOf on why
+			// lookup_failed is the one outcome that must not collapse). But "unavailable"
+			// is not automatic either — see cachedSignerVerdict, which asks what a request
+			// would conclude at this moment instead of reporting our forced read's failure
+			// as the last word.
+			onchain = r.cachedSignerVerdict(ctx, addr, quoteSigner)
+			// Only enforce mode turns this into "a request could not use this provider".
+			// Under warn the request path proceeds ungrounded, so calling the provider
+			// unprepared here would make /readyz refuse a cutover to a side that is in
+			// fact serving every request — reporting OUR chain RPC's problem as the
+			// standby's.
+			prepared = prepared && !r.onchainEnforce
+		case !got.Acknowledged || (quoteSigner != "" && !signerAgrees(got, quoteSigner)):
+			// The lookup worked and disagreed. Ask the same question a request asks,
+			// rather than treating "the RPC answered" as success: an unacknowledged or
+			// mismatched signer is a provider enforce would skip, so counting it ready
+			// would send traffic to a side where every request fails.
+			//
+			// !Acknowledged is tested on its own, ahead of the comparison, because it
+			// needs no quote to interpret: a chain that vouches for NOBODY fails hop 5
+			// whatever the quote says. Folding it into signerAgrees alone made it
+			// reachable only with a quote signer in hand, so an unacknowledged provider
+			// whose quote refresh had also failed was counted "ok" — hiding the second,
+			// independent reason that provider can never become ready behind the first.
+			metrics.WarmerSignerRefresh("mismatch")
+			r.logger.Warn("warmer: on-chain signer does not vouch for the quote-bound signer",
+				"provider", addr, "quote_signer", quoteSigner,
+				"onchain_signer", got.Address, "acknowledged", got.Acknowledged)
+			// Both halves of this arm are VerdictNoMatch — the same collapse the request
+			// path makes: an operator responds differently to "the chain vouches for
+			// nobody" than to "it vouches for someone else", which is why the log line
+			// above carries both, but to a reader asking "is this the provider the chain
+			// vouches for?" the answer is no either way.
+			onchain = VerdictNoMatch
+			prepared = prepared && !r.onchainEnforce
+		case quoteSigner == "":
+			// The chain acknowledges someone, but refreshQuote failed above so there is
+			// no quote-bound signer to compare it against. Its own bucket rather than
+			// "ok": nothing was actually checked, and "ok" is the series an operator
+			// reads as "agreement confirmed". prepared is already false from
+			// verify_failed, which is the metric that says why.
+			metrics.WarmerSignerRefresh("unchecked")
+			// Unavailable for the same reason this is its own metric bucket: the
+			// comparison did not happen. Not left at not_checked, which would claim this
+			// deployment does not run the check when in fact it ran and could not
+			// conclude. Normally this arm means the quote refresh failed and no record is
+			// written at all, but it is not assumed: a verification that somehow bound no
+			// signer would still be recorded, and "unavailable" is the honest verdict for
+			// a comparison that had nothing to compare.
+			onchain = r.cachedSignerVerdict(ctx, addr, quoteSigner)
+		default:
+			metrics.WarmerSignerRefresh("ok")
+			onchain = VerdictPass
+		}
+	}
+	// Publish or withdraw what a panel may say about this provider, so it can be
+	// named — compose hash, containers, verdicts — before any request has been sealed
+	// to it (see provideridentity.go). The quote's outcome decides which, because
+	// QuoteDCAP is VerdictPass in every record that exists: a verified provider is
+	// recorded with whatever on-chain verdict it reached (mirroring the request path,
+	// which records a candidate enforce mode REJECTS rather than letting an older pass
+	// stand), and one whose quote did NOT verify has its record dropped.
+	//
+	// The drop is the half that only matters once the warmer is running. Before it,
+	// "the quote did not verify" meant no record was ever written; now a record
+	// already exists for practically every provider, so a failing sweep that only
+	// declined to write would leave the previous sweep's `pass` standing for the rest
+	// of its TTL — publishing an enclave as verified minutes after this gateway
+	// established it cannot verify it at all. Symmetric with refreshQuote's eviction
+	// of the quote cache, and re-established every sweep: a provider that recovers is
+	// recorded again on the next one rather than serving a penalty.
+	//
+	// Warmed, not served, in both directions: where a sweep and a request verified
+	// DIFFERENT endpoints for one address — the router advertising something other
+	// than what the chain says — the served record wins, because it describes the
+	// enclave a user's prompt actually went to. A sweep neither overwrites it nor
+	// drops it. See identityStore.putWarmed and delWarmed.
+	//
+	// Both skipped on a cancelled context, for the same reason the sweep counters and
+	// the quote-cache eviction are: a cancellation is OURS, not the provider's. The
+	// signer refresh returns ctx.Err() when we are shutting down, which lands in its
+	// `failed` arm and would stamp VerdictUnavailable over a perfectly good `pass`;
+	// the quote fetch fails the same way, and would drop a record on the strength of
+	// our own shutdown.
+	if ctx.Err() == nil {
+		if quoteVerified {
+			// The one place the response binding is decided (respbind.go): this quote
+			// came from the provider's on-chain URL, not from anything the router chose.
+			if r.respBind != nil {
+				r.respBind.observe(addr, verified.facts.respBind)
+			}
+			r.recordWarmedProviderIdentity(providerIdentityOf(addr, info.URL, verified, onchain))
+			r.observeRecord(addr, verified.facts.record)
+			r.cleartext.warmed(addr)
+			// Under provider enforce, a provider whose checks do not pass is one a
+			// request would refuse, so it is not ready — the same reading the on-chain
+			// arms above give their enforce. Judging it here also fetches the release
+			// verdicts it needs, so the first request after a sweep does not wait for
+			// them.
+			if r.providerEnforce && prepared {
+				if failed, _, _ := r.providerPasses(ctx, addr, verified.facts); len(failed) > 0 {
+					prepared = false
+					r.logger.Debug("warmer: provider does not pass the provider checks (provider enforce)",
+						"provider", addr, "checks", len(failed))
+				}
+			}
+		} else {
+			r.forgetWarmedProviderIdentity(addr, quoteURL)
+		}
+	}
+	return prepared
 }
 
 // RunWarmer warms once immediately, then re-warms every interval until ctx is
@@ -552,11 +522,30 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 // cached entries never expire between requests. It blocks; callers run it in a
 // goroutine tied to the server lifecycle. A no-op (returns immediately) when
 // verification is off, no resolver is given, or interval <= 0.
+//
+// The cleartext check's sweep runs beside it, when that check is on, so a provider this
+// gateway never seals to cannot hold up the ones it does (runCleartext).
 func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoints EndpointResolver) {
 	if r.verifier == nil || endpoints == nil || interval <= 0 {
 		return
 	}
-	r.WarmOnce(ctx, endpoints)
+	warmed := make(chan struct{}, 1)
+	if r.cleartext != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.runCleartext(ctx, interval, endpoints, warmed)
+		}()
+		defer func() { <-done }()
+	}
+	warm := func() {
+		r.WarmOnce(ctx, endpoints)
+		select {
+		case warmed <- struct{}{}:
+		default:
+		}
+	}
+	warm()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -564,7 +553,7 @@ func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoint
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			r.WarmOnce(ctx, endpoints)
+			warm()
 		}
 	}
 }

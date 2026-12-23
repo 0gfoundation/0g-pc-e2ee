@@ -7,7 +7,9 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
+	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
 // typedResolver resolves every address to one endpoint, with a verifiability.
@@ -17,26 +19,37 @@ func (f typedResolver) ServiceInfo(context.Context, string) (chain.ServiceInfo, 
 	return chain.ServiceInfo{URL: f.url, Signer: qvSignerStr, Acknowledged: true, Verifiability: f.verifiability}, nil
 }
 
+func (typedResolver) Services(context.Context) ([]chain.Service, error) { return nil, nil }
+
 func spmlSigner(s string) chain.Signer {
 	return chain.Signer{Address: s, Acknowledged: true, Verifiability: chain.VerifiabilitySPML}
 }
 
 // An SPML provider passes every other check — its broker is an enclave with a good quote
-// and an acknowledged signer — and is refused all the same, in warn mode too. It leaves
-// no identity record: a panel would show nothing but passes for a GPU outside the TEE.
+// and an acknowledged signer — and nothing is sealed to it all the same, in warn mode too:
+// it is no candidate, and is refused when it turns out to be one only on the way to the
+// seal. It leaves no identity record: a panel would show nothing but passes for a GPU
+// outside the TEE.
 func TestSPML_NeverSealedTo(t *testing.T) {
 	for _, enforce := range []bool{true, false} {
 		srv := pidServer(t, pidQuote(t, qvMeasurement(0xaa), pidMRConfigID(t, 1, "")), nil)
-		spml := spmlSigner(qvSignerStr)
+		reg := &stubRegistry{err: errors.New("rpc down")}
 		r := New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()),
-			WithOnChainVerification(&stubRegistry{refresh: &spml, signer: qvSignerStr, ack: true, cached: true,
-				verifiability: chain.VerifiabilitySPML}, enforce, discardLogger()))
-		err := rtServe(r)
-		if err == nil {
-			t.Fatalf("enforce=%v: sealed to an SPML provider", enforce)
+			WithOnChainVerification(reg, enforce, discardLogger()))
+		cands, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{})
+		if err != nil || cands.Len() != 1 {
+			t.Fatalf("enforce=%v: a provider the chain could not be read for is no candidate: %v", enforce, err)
 		}
-		if !errors.Is(err, core.ErrProviderRefused) {
-			t.Errorf("enforce=%v: %v is not a refusal, so the next candidate would not be tried as one", enforce, err)
+		spml := spmlSigner(qvSignerStr)
+		reg.err, reg.refresh = nil, &spml
+		reg.signer, reg.ack, reg.cached, reg.verifiability = qvSignerStr, true, true, chain.VerifiabilitySPML
+		if _, err := cands.Provider(context.Background(), 0); err == nil {
+			t.Errorf("enforce=%v: sealed to an SPML provider", enforce)
+		} else if errors.Is(err, core.ErrProviderRefused) {
+			t.Errorf("enforce=%v: %v counts as a failed check, which rules out the plaintext its caller may permit", enforce, err)
+		}
+		if cands, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{}); err != nil || cands.Len() != 0 {
+			t.Errorf("enforce=%v: an SPML provider is a candidate (%v)", enforce, err)
 		}
 		if id, ok := r.ProviderIdentity(testProviderAddr); ok {
 			t.Errorf("enforce=%v: published an identity for it: %+v", enforce, id)
@@ -86,7 +99,7 @@ func TestSPML_CachedReadingStandsWhenTheReReadFails(t *testing.T) {
 	r := newOnChainRouter(&stubRegistry{signer: ocSigner, ack: true, cached: true, verifiability: chain.VerifiabilitySPML,
 		refreshErr: errors.New("rpc down")}, false)
 	g, err := r.groundSignerOnChain(context.Background(), ocProvider, ocSigner)
-	if !errors.Is(err, core.ErrProviderRefused) || g.outcome != groundingGPUOutsideTEE {
+	if err == nil || g.outcome != groundingGPUOutsideTEE {
 		t.Errorf("got %+v, %v; want a refusal", g, err)
 	}
 }

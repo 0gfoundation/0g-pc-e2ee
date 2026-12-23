@@ -269,15 +269,24 @@ func (r *OnChainRegistry) ServiceInfo(ctx context.Context, providerAddr string) 
 	if err != nil {
 		return ServiceInfo{}, err
 	}
-	signer, acknowledged, err := decodeService(raw)
+	base, err := serviceBase(raw)
 	if err != nil {
 		return ServiceInfo{}, err
 	}
-	verifiability, err := decodeServiceString(raw, slotVerifiability)
+	return decodeServiceInfoAt(raw, base)
+}
+
+// decodeServiceInfoAt decodes the Service struct encoded at base.
+func decodeServiceInfoAt(raw []byte, base uint64) (ServiceInfo, error) {
+	signer, acknowledged, err := decodeServiceAt(raw, base)
+	if err != nil {
+		return ServiceInfo{}, err
+	}
+	verifiability, err := decodeStringAt(raw, base, slotVerifiability)
 	if err != nil {
 		return ServiceInfo{}, fmt.Errorf("read verifiability: %w", err)
 	}
-	url, _ := decodeServiceURL(raw) // best-effort; informational only
+	url, _ := decodeStringAt(raw, base, slotURL) // best-effort: where to fetch a quote, "" for none
 	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged, Verifiability: verifiability}, nil
 }
 
@@ -353,8 +362,12 @@ func (r *OnChainRegistry) ethCall(ctx context.Context, calldata string) ([]byte,
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("chain: eth_call failed after %d attempts: %w", rpcAttempts, lastErr)
+	return nil, fmt.Errorf("chain: eth_call failed after %d attempts: %w: %w", rpcAttempts, errRPCUnavailable, lastErr)
 }
+
+// errRPCUnavailable marks an eth_call that never got an answer, as opposed to one whose
+// answer is an error or cannot be read.
+var errRPCUnavailable = errors.New("RPC unavailable")
 
 // ethCallOnce runs a single eth_call attempt under its own short deadline
 // (rpcAttemptTimeout, or the caller's remaining budget when that is shorter). It
@@ -422,16 +435,26 @@ func retryableStatus(status int) bool {
 //	4 outputPrice(uint256) 5 updatedAt(uint256) 6 model(string) 7 verifiability(string)
 //	8 additionalInfo(string) 9 teeSignerAddress(address) 10 teeSignerAcknowledged(bool)
 func decodeService(raw []byte) (string, bool, error) {
+	base, err := serviceBase(raw)
+	if err != nil {
+		return "", false, err
+	}
+	return decodeServiceAt(raw, base)
+}
+
+// serviceBase is where a getService return encodes its struct: the offset in its first
+// word (canonically 0x20), read rather than assumed.
+func serviceBase(raw []byte) (uint64, error) {
+	base, ok := readWordUint(raw, 0)
+	if !ok {
+		return 0, fmt.Errorf("chain: getService return has no usable struct offset (%d bytes)", len(raw))
+	}
+	return base, nil
+}
+
+// decodeServiceAt is decodeService for a struct encoded at base.
+func decodeServiceAt(raw []byte, base uint64) (string, bool, error) {
 	const word = 32
-	if len(raw) < word {
-		return "", false, fmt.Errorf("chain: getService return too short (%d bytes)", len(raw))
-	}
-	// Offset to the struct encoding (canonically 0x20). Read it rather than assume.
-	off := new(big.Int).SetBytes(raw[:word])
-	if !off.IsUint64() {
-		return "", false, errors.New("chain: getService struct offset out of range")
-	}
-	base := off.Uint64()
 	// Need slots 0..10 of the struct head present (11 words).
 	end := base + 11*word
 	if end < base || uint64(len(raw)) < end {
@@ -468,21 +491,21 @@ const (
 	slotVerifiability = 7
 )
 
-// decodeServiceURL extracts Service.url from a getService return. It is informational
-// only (it tells a caller where to fetch a quote), so callers treat any error as "no URL
-// on chain" rather than a hard failure.
-func decodeServiceURL(raw []byte) (string, error) { return decodeServiceString(raw, slotURL) }
-
 // decodeServiceString extracts one of Service's dynamic string fields, by its head slot,
 // from a getService return. Unlike decodeService this reads a dynamic field, so it must
 // follow the head-slot offset to the string tail: the slot holds the string's offset
 // relative to the struct base, and there sit a length word then the UTF-8 bytes.
 func decodeServiceString(raw []byte, slot uint64) (string, error) {
-	const word = 32
-	base, ok := readWordUint(raw, 0)
-	if !ok {
-		return "", errors.New("chain: getService return too short for offset")
+	base, err := serviceBase(raw)
+	if err != nil {
+		return "", err
 	}
+	return decodeStringAt(raw, base, slot)
+}
+
+// decodeStringAt is decodeServiceString for a struct encoded at base.
+func decodeStringAt(raw []byte, base, slot uint64) (string, error) {
+	const word = 32
 	rel, ok := readWordUint(raw, base+slot*word)
 	if !ok {
 		return "", fmt.Errorf("chain: getService return too short for string slot %d", slot)
