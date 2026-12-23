@@ -455,3 +455,25 @@ func TestAutoRetryLabelsBounded(t *testing.T) {
 		t.Errorf("unknown labels not bounded:\n%s", rec.Body.String())
 	}
 }
+
+// L7: a failed request's call whose trace had no billing cost nothing; it is
+// counted, and neither adds cost nor counts as unknown.
+func TestToolLoopFailedFreeCall(t *testing.T) {
+	calls := toolLoopFailedCalls.WithLabelValues("model", "maybe")
+	unknown := toolLoopFailedCostUnknown.WithLabelValues("model")
+	cost := toolLoopFailedCost.WithLabelValues("model", "usd")
+	c0, u0, k0 := testutil.ToFloat64(calls), testutil.ToFloat64(unknown), testutil.ToFloat64(cost)
+	ToolLoopFailedFreeCall("model", "maybe")
+	if testutil.ToFloat64(calls)-c0 != 1 || testutil.ToFloat64(unknown) != u0 || testutil.ToFloat64(cost) != k0 {
+		t.Errorf("calls +%v unknown +%v cost +%v", testutil.ToFloat64(calls)-c0, testutil.ToFloat64(unknown)-u0, testutil.ToFloat64(cost)-k0)
+	}
+}
+
+// M18: the metric's tool kinds are the tool rows' names, as x_0g_tools and
+// the loop spell them.
+func TestToolKindsAreTheToolRows(t *testing.T) {
+	if ToolKindWebSearch != endpoint.WebSearch.Tool || ToolKindWebFetch != endpoint.WebFetch.Tool || ToolKindFileParse != endpoint.FileParse.Tool {
+		t.Errorf("kinds %q %q %q, rows %q %q %q", ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse,
+			endpoint.WebSearch.Tool, endpoint.WebFetch.Tool, endpoint.FileParse.Tool)
+	}
+}

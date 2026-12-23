@@ -12,6 +12,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 )
 
 // requestIDHeader is the correlation id the proxy honors on the way in and
@@ -90,6 +91,12 @@ func LogRequests(logger *slog.Logger, h http.Handler) http.Handler {
 		h.ServeHTTP(rec, r)
 		dur := time.Since(start)
 
+		if rl.clientGone && !rec.wroteHeader {
+			// Nothing was written for a caller that went away (the tool
+			// loop, design v3 E17): 499, as a front proxy logs it, not the
+			// recorder's default 200.
+			rec.status = statusClientGone
+		}
 		metrics.HTTPRequest(route, r.Method, rec.status, dur)
 
 		// Level tracks status so a fronting log system (Phala today, GCP Cloud
@@ -128,6 +135,14 @@ func LogRequests(logger *slog.Logger, h http.Handler) http.Handler {
 		}
 		attrs = rl.appendAttrs(attrs, r, rec.Header())
 		logger.LogAttrs(r.Context(), level, "request", attrs...)
+		// A panic the tool loop recovered (design v3 E18) is logged on a
+		// line of its own, with its stack: the access line stays one short
+		// line. As with recoverWithoutAddress's line, the value is printed as
+		// written: nothing under this handler panics with request data.
+		for _, p := range rl.panics {
+			logger.LogAttrs(r.Context(), slog.LevelError, "tool loop panic",
+				slog.String("request_id", id), slog.String("panic", p.value), slog.String("stack", string(p.stack)))
+		}
 	})
 }
 
@@ -209,6 +224,36 @@ func (s *statusRecorder) Flush() {
 	}
 }
 
+// FlushError is Flush, with the wrapped writer's error: what
+// http.ResponseController.Flush calls, so a flush that failed (the caller
+// gone, a write deadline passed) is seen through this wrapper (the tool loop's
+// writes, design v3 P2a). It does what Flush does, and a writer that cannot
+// flush is not flushed and is no error, as Flush.
+func (s *statusRecorder) FlushError() error {
+	return flushError(s.ResponseWriter, func() { s.wroteHeader = true })
+}
+
+// flushError flushes w as a wrapper's Flush does (when w is an http.Flusher,
+// noted first), returning w's own FlushError's error when it has one.
+func flushError(w http.ResponseWriter, noted func()) error {
+	f, ok := w.(http.Flusher)
+	if !ok {
+		return nil
+	}
+	if noted != nil {
+		noted()
+	}
+	if fe, ok := w.(interface{ FlushError() error }); ok {
+		return fe.FlushError()
+	}
+	f.Flush()
+	return nil
+}
+
+// FlushError is flushError, for a wrapper outside this package: see
+// statusRecorder.FlushError.
+func FlushError(w http.ResponseWriter) error { return flushError(w, nil) }
+
 // Unwrap exposes the wrapped writer to http.ResponseController, which is how
 // BoundBodyRead reaches the connection to set its read deadline. Without it the
 // controller stops here and the bound silently does not apply.
@@ -243,9 +288,12 @@ type requestLogKey struct{}
 // (logSafe), so a hostile value cannot bloat or break the log line.
 type requestLog struct {
 	// id is the line's request_id, for a handler that logs a line of its own.
-	id    string
-	shed  bool
-	model string
+	id string
+	// clientGone: the handler wrote nothing because the caller went away
+	// (noteClientGone).
+	clientGone bool
+	shed       bool
+	model      string
 	// meta is the sealed call's sink; read at log time for its attempt count and
 	// the last provider sealed to, which the core fills in as it walks.
 	meta            *core.ResponseMeta
@@ -255,6 +303,20 @@ type requestLog struct {
 	source          string
 	// autoRetry is what the gateway's auto retry did (NoteAutoRetry).
 	autoRetry string
+	// loopFailure is how a tool-loop request ended, its design v3 E code
+	// (noteLoopFailure): "" when it completed.
+	loopFailure string
+	// panics are the panics the tool loop recovered (notePanic).
+	panics []loggedPanic
+	// toolFailures are the tool calls of a tool-loop request that did not
+	// give a usable answer, whatever the request ended in (noteToolFailures):
+	// a call whose failure went to the model as its result is in no other
+	// field, and may have been charged (ST4, ST8).
+	toolFailures []map[string]any
+	// toolRequestIDs are the router request ids of every call a tool-loop
+	// request listed, kept when it failed after something may have been
+	// charged (design v3 L4): ids only, for reconciling with the router.
+	toolRequestIDs []string
 }
 
 // withRequestLog returns r carrying a fresh record, plus the record itself.
@@ -460,5 +522,92 @@ func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Head
 	str("code", logSafe(l.code, maxLoggedCodeLen))
 	str("error_source", logSafe(l.source, maxLoggedCodeLen))
 	str("auto_retry", logSafe(l.autoRetry, maxLoggedCodeLen))
+	str("tool_loop_failure", logSafe(l.loopFailure, maxLoggedCodeLen))
+	if len(l.toolRequestIDs) > 0 {
+		attrs = append(attrs, slog.Any("tool_request_ids", l.toolRequestIDs))
+	}
+	if len(l.toolFailures) > 0 {
+		attrs = append(attrs, slog.Any("tool_call_failures", l.toolFailures))
+	}
 	return attrs
+}
+
+// statusClientGone is the status logged for a request whose caller went away
+// before anything was written (nginx's 499).
+const statusClientGone = 499
+
+// noteClientGone records that the handler writes nothing because the caller
+// went away: the line says 499.
+func noteClientGone(ctx context.Context) {
+	if l := logFrom(ctx); l != nil {
+		l.clientGone = true
+	}
+}
+
+// noteToolFailures records every tool call of a tool-loop request that did
+// not give a usable answer (design v3 L4 for a call that failed, the request
+// completed or not): its tool, round, state, the status it was answered with
+// (0: none) and its router request id, the answer's X-Request-ID when the
+// router's trace named none. A call a sibling's failure cancelled (S14) is not
+// one of its own. Ids only, as L4 logs them.
+func noteToolFailures(ctx context.Context, calls []toolloop.Call) {
+	l := logFrom(ctx)
+	if l == nil {
+		return
+	}
+	for _, c := range calls {
+		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 || c.State == toolloop.STSibling {
+			continue
+		}
+		f := map[string]any{"tool": logSafe(c.Kind, maxLoggedCodeLen), "round": c.Round, "state": string(c.State), "status": c.Status}
+		if id := logSafe(cmpOr(c.RequestID, c.AnswerID), maxLoggedIDLen); id != "" {
+			f["request_id"] = id
+		}
+		l.toolFailures = append(l.toolFailures, f)
+	}
+}
+
+// loggedPanic is a recovered panic's value, printed, and its stack.
+type loggedPanic struct {
+	value string
+	stack []byte
+}
+
+// notePanic records a panic the tool loop recovered, for a log line of its
+// own after the access line (E18: the request is answered, or not, as its
+// own; the panic is not dropped unlogged).
+func notePanic(ctx context.Context, value string, stack []byte) {
+	if l := logFrom(ctx); l != nil {
+		l.panics = append(l.panics, loggedPanic{value: value, stack: stack})
+	}
+}
+
+// noteLoopFailure records how a tool-loop request ended (design v3 L4), its E
+// code; "" for one that completed.
+func noteLoopFailure(ctx context.Context, code string) {
+	if l := logFrom(ctx); l != nil {
+		l.loopFailure = code
+	}
+}
+
+// noteLoopOutcome records what decided a tool-loop request (design v3 L4):
+// the status and router request id of decisive, its last model round when it
+// completed or the call it failed with; and, when calls are given (it failed)
+// and one may have been charged, the request id of every call listed.
+func noteLoopOutcome(ctx context.Context, decisive *toolloop.Call, calls []toolloop.Call) {
+	l := logFrom(ctx)
+	if l == nil {
+		return
+	}
+	if decisive != nil {
+		l.upstreamStatus, l.routerRequestID = decisive.Status, decisive.RequestID
+	}
+	if toolloop.ChargeOf(calls) == toolloop.ChargeNone {
+		return
+	}
+	for _, c := range calls {
+		if c.Listed() && c.RequestID != "" {
+			l.toolRequestIDs = append(l.toolRequestIDs, c.RequestID)
+		}
+	}
 }

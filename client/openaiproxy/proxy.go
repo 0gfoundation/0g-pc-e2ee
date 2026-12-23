@@ -189,6 +189,9 @@ type options struct {
 	// refuseFileParts: refuse a sealed request carrying a file part up front;
 	// see WithSealedFilePartRefusal.
 	refuseFileParts bool
+	// loop serves the tool loop on the chat and messages surfaces; see
+	// WithToolLoop. nil: no loop, as with no tool on.
+	loop *loopConfig
 }
 
 // WithVerboseUpstreamErrors makes the proxy append the raw upstream response
@@ -333,8 +336,9 @@ func Handler(c *core.Client, opts ...Option) http.Handler {
 //
 // c must be built for ep (core.WithEndpoint): a client's profile fixes which
 // field it seals, so a mismatch fails closed at seal time rather than serving
-// the wrong rules. Register does not check it, because a *core.Client does not
-// publish its endpoint; proxycli builds the two together from one row.
+// the wrong rules. Register does not check it (c.Endpoint() would tell, and
+// the tool loop checks its tool clients so); proxycli builds the two together
+// from one row.
 func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...Option) {
 	var o options
 	for _, opt := range opts {
@@ -344,6 +348,11 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		registerAsync(mux, ep, c, o)
 		return
 	}
+	loopFmt, loopSurface := loopFormat(ep)
+	if !loopSurface {
+		o.loop = nil
+	}
+	o.loop = o.loop.forSurface(c)
 	mux.HandleFunc("POST "+ep.Path, func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
 		if err != nil {
@@ -406,11 +415,23 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 				"field \"stream\" is not supported for POST %s: the response is a single JSON object", ep.Path))
 			return
 		}
+		// The tool loop (WithToolLoop) takes a sealed chat or messages request
+		// that lists a 0g tool, or refuses it here; none on, it is never asked.
+		// One it leaves goes on as on main: with a file part and no file_parse
+		// (design v3 K7), that is the sealed path's file-part handling below
+		// (refuseFilePart's 400, or the clear for a caller's preferred).
+		inLoop := false
+		if o.loop != nil {
+			var handled bool
+			if inLoop, handled = o.loop.admitLoop(w, r, loopFmt, req, stream); handled {
+				return
+			}
+		}
 		// A file part cannot be served sealed; say so here rather than let the
 		// provider's own validation error come back (refuseFilePart). Only
 		// where the caller of Register asked for it, and not for preferred,
 		// which may yet go out in the clear (transitFallback).
-		if o.refuseFileParts && callerTransit(r) != core.TransitPreferred && HasFilePart(req) {
+		if !inLoop && o.refuseFileParts && callerTransit(r) != core.TransitPreferred && HasFilePart(req) {
 			o.refuseFilePart(w, r)
 			return
 		}
@@ -427,6 +448,12 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 				return
 			}
 		}
+		// What PreSeal added (a messages tool_addition folded into tools) may
+		// conflict with the loop's own tool: refused as the caller's own
+		// conflict is, before a slot is taken (E8a).
+		if inLoop && o.loop.refuseTools(w, r, loopFmt, req, stream) {
+			return
+		}
 		// Forward the caller's 0G key (an OpenAI SDK sends it as Authorization, an
 		// Anthropic SDK as x-api-key) so the provider can authenticate and bill, plus
 		// the X-0G-* routing directives and the app-attribution headers the router
@@ -434,6 +461,12 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		// leak to the (untrusted) router.
 		ctx := core.WithCredential(r.Context(), credential(r))
 		ctx = core.WithForwardedHeaders(ctx, routingHeaders(r.Header))
+		if inLoop {
+			// Before the sealed path's own options: each of the loop's calls
+			// sets its own (serveLoop).
+			serveLoop(ctx, w, r, loopFmt, c, req, stream, o, o.transitFallback(w, r, body))
+			return
+		}
 		// Collect the response's ZG-Res-Key handle so we can re-expose it to our own
 		// user, who can fetch and audit the §8 signature from the broker.
 		meta := &core.ResponseMeta{}
