@@ -97,6 +97,15 @@ type Endpoint struct {
 	// nothing to do. It must not mutate the request it is given: the same body is
 	// re-sealed to each fallback candidate.
 	PreSeal func(wire.Request) (wire.Request, error)
+	// Tool is the name of the server-side tool a tool row runs (endpoint.Tools),
+	// "" for every surface. A tool row is not a surface: it is never in All and is
+	// never served to a caller, only called by the gateway's tool loop, sealed.
+	Tool string
+	// MaxResponseBytes is the most of a tool row's 200 the client reads; one
+	// longer is refused unread past it (00-contract v2 / design v3 L5). Set on
+	// every tool row, and 0, unused, on every surface: a surface's 200 is read
+	// whole, since a completion can be large.
+	MaxResponseBytes int64
 	// DecodeMultipart converts a multipart/form-data body into the JSON-ified
 	// request this surface seals (SPEC §5.3). nil — every surface but speech —
 	// means the surface speaks JSON on the wire the caller sees, and a multipart

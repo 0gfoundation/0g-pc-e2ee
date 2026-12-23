@@ -122,6 +122,12 @@ type candidateWalk struct {
 	// own verification refused it (ErrProviderRefused); such a walk is never
 	// downgraded to plaintext (downgradeUnsent).
 	refused bool
+	// sealedOnly is set when the walk must not end in plaintext whatever the
+	// caller permits: a tool row's (a tool's input never goes out in the
+	// clear), or one where WithCandidateFilter's filter refused a candidate (the
+	// caller narrowed the walk; that nothing was left to seal to is not that
+	// nothing could be sealed). See downgradeUnsent.
+	sealedOnly bool
 }
 
 // limit is the walk's budget, defaulted.
