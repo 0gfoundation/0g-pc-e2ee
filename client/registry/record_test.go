@@ -29,3 +29,28 @@ func TestRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Only "absent" is a record to propose; a rejected record that exists says why.
+func TestVerdictState(t *testing.T) {
+	fin := Block{Number: 100}
+	rec := func(r Record) *Record { return &r }
+	for _, tc := range []struct {
+		v    Verdict
+		want string
+	}{
+		{Verdict{Outcome: Approved, Record: rec(Record{Eff: 10})}, "approved"},
+		{Verdict{Outcome: NotCovered}, "not_covered"},
+		{Verdict{Outcome: Unknown, Record: rec(Record{})}, "unknown"},
+		{Verdict{Outcome: Rejected, Finalized: fin}, "absent"},
+		{Verdict{Outcome: Rejected, Finalized: fin, Record: rec(Record{Eff: 101})}, "pending"},
+		{Verdict{Outcome: Rejected, Finalized: fin, Record: rec(Record{Eff: 10, Rev: 50})}, "revoked"},
+		{Verdict{Outcome: Rejected, Finalized: fin, Record: rec(Record{Eff: 10, Rev: 50, CompromisedFrom: 20})}, "compromised"},
+		{Verdict{Outcome: Rejected, Finalized: fin, Record: rec(Record{Eff: 10, Ret: 50})}, "retired"},
+		// Compromise and revocation outrank "not in force yet", as in Check.
+		{Verdict{Outcome: Rejected, Finalized: fin, Record: rec(Record{Eff: 101, Rev: 90})}, "revoked"},
+	} {
+		if got := tc.v.State(); got != tc.want {
+			t.Errorf("State() of %+v = %q, want %q", tc.v, got, tc.want)
+		}
+	}
+}

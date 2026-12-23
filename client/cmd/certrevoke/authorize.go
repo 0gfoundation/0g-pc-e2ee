@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"crypto"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/acme"
+)
+
+// letsEncrypt is the CA the gateways' certificates come from.
+const letsEncrypt = acme.LetsEncryptURL
+
+// parseAccountKey reads a PEM private key, PKCS #8, SEC 1 or PKCS #1: what
+// `openssl genpkey`, `openssl ecparam -genkey` and `openssl genrsa` write.
+func parseAccountKey(s string) (crypto.Signer, error) {
+	rest := []byte(s)
+	for {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			return nil, errors.New("no private key in PEM form")
+		}
+		var k any
+		var err error
+		switch b.Type {
+		case "PRIVATE KEY":
+			k, err = x509.ParsePKCS8PrivateKey(b.Bytes)
+		case "EC PRIVATE KEY":
+			k, err = x509.ParseECPrivateKey(b.Bytes)
+		case "RSA PRIVATE KEY":
+			k, err = x509.ParsePKCS1PrivateKey(b.Bytes)
+		default: // `openssl ecparam` writes EC PARAMETERS first
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		signer, ok := k.(crypto.Signer)
+		if !ok {
+			return nil, fmt.Errorf("a %T cannot sign", k)
+		}
+		return signer, nil
+	}
+}
+
+// authorize proves to the CA that this account controls the domain, which is what lets
+// it revoke certificates another account obtained. It orders a certificate and
+// completes the order's challenge, and never finalizes the order: nothing is issued.
+//
+// The returned function deactivates the authorizations. Until then the account key
+// could obtain a certificate for the domain, so the caller always runs it.
+func (r *run) authorize(ctx context.Context, sw switches) (release func(), err error) {
+	release = func() {}
+	if _, err := r.acme.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+		return release, fmt.Errorf("ACME account: %w", err)
+	}
+	order, err := r.acme.AuthorizeOrder(ctx, acme.DomainIDs(r.names.domain))
+	if err != nil {
+		return release, fmt.Errorf("ACME order for %s: %w", r.names.domain, err)
+	}
+	release = func() {
+		// Its own deadline: this has to happen after a cancelled run too.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for _, u := range order.AuthzURLs {
+			if err := r.acme.RevokeAuthorization(ctx, u); err != nil {
+				r.logf("warning: could not deactivate the authorization %s, which lapses by itself: %v", u, err)
+				continue
+			}
+			r.logf("authorization deactivated")
+		}
+	}
+	for _, u := range order.AuthzURLs {
+		z, err := r.acme.GetAuthorization(ctx, u)
+		if err != nil {
+			return release, fmt.Errorf("ACME authorization: %w", err)
+		}
+		switch z.Status {
+		case acme.StatusValid: // left by a run that ended before deactivating it
+			r.logf("the account already holds a valid authorization for %s", z.Identifier.Value)
+			continue
+		case acme.StatusPending:
+		default:
+			return release, fmt.Errorf("ACME authorization for %s is %s", z.Identifier.Value, z.Status)
+		}
+		var ch *acme.Challenge
+		for _, c := range z.Challenges {
+			if c.Type == "dns-01" {
+				ch = c
+			}
+		}
+		if ch == nil {
+			return release, fmt.Errorf("the CA offers no dns-01 challenge for %s", z.Identifier.Value)
+		}
+		value, err := r.acme.DNS01ChallengeRecord(ch.Token)
+		if err != nil {
+			return release, err
+		}
+		if err := r.withChallenge(ctx, sw, value, func() error {
+			if _, err := r.acme.Accept(ctx, ch); err != nil {
+				return fmt.Errorf("dns-01 challenge: %w", err)
+			}
+			if _, err := r.acme.WaitAuthorization(ctx, u); err != nil {
+				return fmt.Errorf("dns-01 validation: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return release, err
+		}
+		r.logf("the CA validated control of %s", z.Identifier.Value)
+	}
+	return release, nil
+}
+
+// withChallenge runs f while the domain's _acme-challenge answers value: the issuance
+// switch is lent to the ops record for that long, and put back whatever happens. No
+// side can renew meanwhile, which costs a renewal due in those minutes one retry.
+func (r *run) withChallenge(ctx context.Context, sw switches, value string, f func() error) (err error) {
+	ops := r.names.ops()
+	// The record is this command's alone, so anything there is left from a run that died.
+	if err := r.clearOps(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if cerr := r.clearOps(cctx); cerr != nil {
+			r.logf("warning: the challenge record %s is still there; the next run removes it: %v", ops, cerr)
+		}
+	}()
+	if _, err := r.cf.create(ctx, dnsRecord{Type: "TXT", Name: ops, Content: `"` + value + `"`, TTL: 60}); err != nil {
+		return err
+	}
+
+	// Set before the write: one that failed on the way back may still have been applied.
+	defer func() {
+		if rerr := r.giveBack(ctx, sw.acme.Content, sw.acme.TTL); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
+	lent := *sw.acme
+	lent.Content = ops
+	if err := r.cf.update(ctx, sw.acme.ID, lent); err != nil {
+		return err
+	}
+	r.logf("issuance switch lent to %s", ops)
+
+	if err := r.visible(ctx, r.cf.zone, r.names.acmeSwitch(), value); err != nil {
+		return err
+	}
+	// The CA's resolvers may hold the switch's old target for its TTL.
+	ttl := time.Duration(sw.acme.TTL) * time.Second
+	if sw.acme.TTL <= 1 { // Cloudflare's "automatic"
+		ttl = 5 * time.Minute
+	}
+	r.logf("every nameserver answers with the challenge; waiting %s for caches", ttl)
+	if err := r.sleep(ctx, ttl); err != nil {
+		return err
+	}
+	return f()
+}
+
+func (r *run) clearOps(ctx context.Context) error {
+	recs, err := r.cf.records(ctx, r.names.ops())
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if err := r.cf.delete(ctx, rec.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// giveBack points the issuance switch at target again if it is still lent. One that
+// names something else was moved by someone else, and is theirs.
+func (r *run) giveBack(ctx context.Context, target string, ttl int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	var err error
+	for try := range 5 {
+		if try > 0 {
+			if r.sleep(ctx, 5*time.Second) != nil {
+				break
+			}
+		}
+		var now *dnsRecord
+		if now, err = r.cf.cname(ctx, r.names.acmeSwitch()); err != nil {
+			continue
+		}
+		switch {
+		case now == nil:
+			err = errors.New("the switch has no CNAME")
+			continue
+		case strings.EqualFold(now.Content, target):
+			r.logf("issuance switch is on %s", target)
+			return nil
+		case !strings.EqualFold(now.Content, r.names.ops()):
+			r.logf("warning: the issuance switch was moved to %s during this run; left there", now.Content)
+			return nil
+		}
+		back := *now
+		back.Content, back.TTL = target, ttl
+		err = r.cf.update(ctx, now.ID, back)
+		if err == nil {
+			r.logf("issuance switch given back to %s", target)
+			return nil
+		}
+	}
+	return fmt.Errorf("THE ISSUANCE SWITCH IS STILL LENT, so no side can renew: run `switch.sh acme live`: %w", err)
+}
