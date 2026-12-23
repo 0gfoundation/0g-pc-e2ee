@@ -1784,7 +1784,8 @@ and warmer liveness).
   outcome other than `ok`/`ok_stale` is now a skipped candidate. The negatives are
   counted apart because they need different responses — `mismatch`/`not_acknowledged`
   are verdicts about the provider and are what enforce is for, while `lookup_failed` is
-  our own chain RPC. A 30s cooldown after a failed lookup keeps an ongoing outage from
+  our own chain RPC. `gpu_outside_tee` is an SPML provider, skipped by design: nothing
+  is wrong with it, but the router is offering it for a model this gateway seals. A 30s cooldown after a failed lookup keeps an ongoing outage from
   costing every request the retry budget, so watch `lookup_failed` together with
   `warmer_signer_refreshes_total{result="failed"}` — the warmer's read is forced past
   the cache and the grace window, which makes it the leading indicator of the two.

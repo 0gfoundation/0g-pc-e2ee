@@ -1356,6 +1356,11 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 		// stories about one request. See onchainVerdictOf.
 		onchain = onchainVerdictOf(g.outcome)
 		grounded = err
+		// The exception to recording what was verified: every check a panel shows would be
+		// a pass, about a broker whose GPU is outside the TEE.
+		if g.outcome == groundingGPUOutsideTEE {
+			return core.Provider{}, err
+		}
 	}
 	// Keep what those checks established, so a verification panel can show this hop
 	// instead of a blank (see provideridentity.go). Only on the verified path: with
@@ -1816,6 +1821,7 @@ const (
 	groundingMismatch        groundingOutcome = "mismatch"
 	groundingNotAcknowledged groundingOutcome = "not_acknowledged"
 	groundingLookupFailed    groundingOutcome = "lookup_failed"
+	groundingGPUOutsideTEE   groundingOutcome = "gpu_outside_tee"
 )
 
 // groundSignerOnChain enforces SPEC §4.4 step 3 / trust-chain hop 5: the signer
@@ -1830,6 +1836,12 @@ const (
 //
 // Warn mode is observe-only throughout (log and proceed), mirroring attest warn
 // mode for staged rollout.
+//
+// One outcome is refused in warn mode too: a provider the chain says computes outside a
+// TEE (chain.GPUOutsideTEE). It passes every other check honestly — its broker is a real
+// enclave with an acknowledged signer — so there is no failure to observe before
+// enforcing, and sealing to it would tell the caller the prompt stayed in a TEE when it
+// did not.
 //
 // A negative is never returned on stale evidence: see revalidate.
 func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer string) (grounding, error) {
@@ -1855,7 +1867,7 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 	// the read and the write below: keying them differently is not a weaker limit but
 	// a broken one, since the backoff would land where nothing reads it.
 	key := chain.ProviderKey(providerAddr)
-	if got.Cached && !signerAgrees(got, signer) &&
+	if got.Cached && (!signerAgrees(got, signer) || chain.GPUOutsideTEE(got.Verifiability)) &&
 		r.signerRevalidate.allow(key, signerRevalidateWindow) {
 		revalidated = true
 		got, err = r.revalidate(ctx, providerAddr, signer)
@@ -1873,6 +1885,10 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 		}
 	}
 	switch {
+	case chain.GPUOutsideTEE(got.Verifiability):
+		return grounding{outcome: groundingGPUOutsideTEE, revalidated: revalidated}, upstream(0, refusal(fmt.Errorf(
+			"provider %s runs its model outside a TEE (on-chain verifiability %q); nothing is sealed to it",
+			providerAddr, got.Verifiability)))
 	case !got.Acknowledged:
 		return r.onchainVerdict(groundingNotAcknowledged, revalidated,
 			fmt.Sprintf("provider %s has no acknowledged on-chain TEE signer", providerAddr))

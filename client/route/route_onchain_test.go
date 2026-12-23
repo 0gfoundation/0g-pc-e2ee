@@ -21,7 +21,9 @@ type stubRegistry struct {
 	// the case a naive "only re-read when Stale" rule misses, since a within-TTL
 	// entry can still predate a rotation.
 	cached bool
-	err    error
+	// verifiability is the on-chain Service.verifiability of the cached-shaped reading.
+	verifiability string
+	err           error
 
 	// refresh, when set, is what a live RefreshSigner returns instead of the
 	// cached-shaped fields above — the shape of a benign rotation, where the stale
@@ -41,6 +43,7 @@ func (s *stubRegistry) AcknowledgedSigner(context.Context, string) (chain.Signer
 	return chain.Signer{
 		Address: s.signer, Acknowledged: s.ack,
 		Stale: s.stale, Cached: s.cached || s.stale, // Stale implies Cached
+		Verifiability: s.verifiability,
 	}, nil
 }
 
