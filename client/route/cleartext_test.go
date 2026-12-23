@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
+	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
@@ -240,4 +243,26 @@ func TestCleartext_CoversUnsealedServiceTypes(t *testing.T) {
 	if got := f.r.unsealedProviderAddrs(context.Background(), nil); got != nil {
 		t.Errorf("listed %v without the check", got)
 	}
+}
+
+// How many providers each verdict holds is exported per sweep, and goes back to 0: with
+// enforce on, a refused provider serves nothing, so no request count shows it.
+func TestCleartext_ExportsTheFleetByVerdict(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	want := func(step string, noRecord, pass string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		for verdict, n := range map[string]string{"no_record": noRecord, "pass": pass, "refuted": "0"} {
+			line := `zg_gateway_cleartext_providers{verdict="` + verdict + `"} ` + n + "\n"
+			if !strings.Contains(rec.Body.String(), line) {
+				t.Errorf("%s: no %q", step, line)
+			}
+		}
+	}
+	f.sweep()
+	want("not registered", "1", "0")
+	f.r.records = newRecordJudge(admitted(prTestnetProvider), discardLogger()) // registered since
+	f.sweep()
+	want("registered", "0", "1")
 }

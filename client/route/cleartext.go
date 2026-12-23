@@ -157,10 +157,17 @@ func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE
 	g.fleet = fleet
 
 	refused := make([]string, 0, len(fleet))
+	counts := map[cleartextVerdict]int{}
 	for _, p := range fleet {
-		if v := g.judge(p); v.refused() {
+		v := g.judge(p)
+		counts[v]++
+		if v.refused() {
 			refused = append(refused, p.address+"="+string(v))
 		}
+	}
+	// Every verdict, so that one no provider has any more goes back to 0.
+	for _, v := range []cleartextVerdict{cleartextPass, cleartextNoRecord, cleartextRefuted, cleartextUnverified, cleartextGPUOutsideTEE} {
+		metrics.CleartextFleet(string(v), counts[v])
 	}
 	slices.Sort(refused)
 	if list := strings.Join(refused, " "); list != g.logged {
