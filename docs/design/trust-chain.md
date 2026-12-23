@@ -189,6 +189,11 @@ prompt sealed to the broker is opened there. The quote covers the broker alone a
 say so; the chain does. Nothing is sealed to it (`gpu_outside_tee`), and
 `GET /v1/providers/{address}/identity` reports nothing about it.
 
+None of these hops cover a request the gateway does not seal: the router picks its
+provider and reads its prompt. The gateway can still keep such a request off a TEE
+provider that does not pass (`client/route/cleartext.go`), by naming it to the router;
+that binds an honest router and proves nothing about a dishonest one.
+
 The consequence for the layers above: under enforce, grounding cannot silently
 lapse, so a panel labelling the provider address *proven* can say so from the mode
 alone rather than carrying a per-request grounding flag.

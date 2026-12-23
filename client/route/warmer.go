@@ -304,6 +304,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 		return
 	}
 	ready := 0
+	gpuOutsideTEE := map[string]bool{} // by chain.ProviderKey, for the cleartext check
 	for _, addr := range addrs {
 		if ctx.Err() != nil {
 			// A cancelled sweep is neither a success nor a provider failure; leave the
@@ -322,6 +323,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 			// warm. And nothing to publish: its broker's quote would pass every check a
 			// panel shows, and say nothing about the GPU that reads the prompt.
 			metrics.WarmerProviderRefresh("gpu_outside_tee")
+			gpuOutsideTEE[chain.ProviderKey(addr)] = true
 			if quoteURL, err := deriveQuoteURL(info.URL); err == nil {
 				r.forgetWarmedProviderIdentity(addr, quoteURL)
 			}
@@ -492,6 +494,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	if ctx.Err() != nil {
 		return
 	}
+	r.cleartext.swept(ctx, addrs, gpuOutsideTEE)
 	// The sweep ran to completion (individual provider failures are counted above,
 	// not fatal); stamp the liveness gauge so an alert can fire if sweeps stall.
 	metrics.WarmerSweep("ok")

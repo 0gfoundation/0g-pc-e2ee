@@ -1,0 +1,180 @@
+package route
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
+)
+
+// ctResolver is the chain as a sweep reads it, changeable between sweeps.
+type ctResolver struct {
+	url, verifiability string
+	err                error
+}
+
+func (c *ctResolver) ServiceInfo(context.Context, string) (chain.ServiceInfo, error) {
+	return chain.ServiceInfo{URL: c.url, Verifiability: c.verifiability}, c.err
+}
+
+// ctFixture is a Router with the cleartext check on over one provider's real quote.
+type ctFixture struct {
+	r    *Router
+	gate *cleartextGate
+	res  *ctResolver
+	recs *fakeRecords
+	now  time.Time
+	logs bytes.Buffer
+}
+
+func newCT(t *testing.T, address, vector string, enforce bool, recs *fakeRecords, reg chain.SignerRegistry) *ctFixture {
+	t.Helper()
+	if reg == nil {
+		raw, err := attest.DecodeQuoteResponse(rtVector(t, vector, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		qb, err := attest.ParseTDXQuoteBody(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd, err := attest.ParseReportData(qb.ReportData[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg = &stubRegistry{signer: rd.SignerAddr, ack: true}
+	}
+	f := &ctFixture{recs: recs, now: time.Now()}
+	r, url := enRouterURL(t, address, vector, fleetStub(), recs, WithOnChainVerification(reg, true, discardLogger()))
+	r.providerEnforce = enforce // the two go together (proxycli)
+	f.r, f.res = r, &ctResolver{url: url, verifiability: "TeeML"}
+	r.CleartextProviders(enforce, slog.New(slog.NewTextHandler(&f.logs, nil)))
+	f.gate = r.cleartext
+	f.gate.now = func() time.Time { return f.now }
+	return f
+}
+
+func (f *ctFixture) sweep() { f.r.WarmOnce(context.Background(), f.res) }
+
+func (f *ctFixture) want(t *testing.T, step, address string, want cleartextVerdict) {
+	t.Helper()
+	if got := f.gate.verdict(address); got != want {
+		t.Errorf("%s: verdict = %s, want %s", step, got, want)
+	}
+	var blocked []string
+	if want.refused() && f.gate.enforce {
+		blocked = []string{strings.ToLower(address)}
+	}
+	if got := f.gate.Blocked(); !slices.Equal(got, blocked) {
+		t.Errorf("%s: Blocked = %v, want %v", step, got, blocked)
+	}
+}
+
+// The verdict on each kind of provider, and that only the refused ones are blocked. No
+// request was sealed to any of them: a model nothing seals has no other source than the
+// warmer.
+func TestCleartext_Verdicts(t *testing.T) {
+	const testnet, cn20 = "testnet-rehearsal-v0.5.4", "cn20-2026-10-16"
+	for _, tc := range []struct {
+		name, address, vector string
+		recs                  *fakeRecords
+		reg                   chain.SignerRegistry
+		want                  cleartextVerdict
+	}{
+		{"registered", prTestnetProvider, testnet, admitted(prTestnetProvider), nil, cleartextPass},
+		{"not registered", prTestnetProvider, testnet, admitted(), nil, cleartextNoRecord},
+		{"record revoked", prTestnetProvider, testnet, newFakeRecords(map[string]registry.Verdict{prTestnetProvider: prRevoked}),
+			nil, cleartextRefuted},
+		{"registered, runs a build that is not a release", prCN20Provider, cn20, admitted(prCN20Provider), nil, cleartextRefuted},
+		{"registered, chain names another signer", prTestnetProvider, testnet, admitted(prTestnetProvider),
+			&stubRegistry{signer: ocOther, ack: true}, cleartextRefuted},
+		{"registered, chain unreadable", prTestnetProvider, testnet, admitted(prTestnetProvider),
+			&stubRegistry{err: errors.New("rpc down")}, cleartextUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, enforce := range []bool{true, false} {
+				f := newCT(t, tc.address, tc.vector, enforce, tc.recs, tc.reg)
+				f.want(t, "before any sweep", tc.address, cleartextUnknown)
+				f.sweep()
+				f.want(t, "swept", tc.address, tc.want)
+				if got := strings.Contains(f.logs.String(), strings.ToLower(tc.address)); got != tc.want.refused() {
+					t.Errorf("logged = %v, want %v:\n%s", got, tc.want.refused(), f.logs.String())
+				}
+			}
+		})
+	}
+}
+
+// What claims no TEE deployment is not judged by a record it cannot have: an SPML
+// provider and a supply line are served in the clear by design.
+func TestCleartext_NotJudged(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.res.verifiability = chain.VerifiabilitySPML
+	f.sweep()
+	f.want(t, "SPML", prTestnetProvider, cleartextGPUOutsideTEE)
+
+	const line = "0x000000003F00000000000000000000000000abcd"
+	f = newCT(t, line, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.res.err = errors.New("execution reverted") // the chain does not know it
+	f.sweep()
+	f.want(t, "supply line", line, cleartextSupplyLine)
+}
+
+// A provider that passed is not dropped for being unverifiable for a while, and is once
+// that lasts; a verdict against it takes effect at once.
+func TestCleartext_GraceIsForUnverifiedOnly(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(prTestnetProvider), nil)
+	f.sweep()
+	f.want(t, "registered", prTestnetProvider, cleartextPass)
+
+	good := f.res.url
+	f.res.url = "http://127.0.0.1:0"
+	f.r.identities = newIdentityStore(providerIdentityTTL, maxProviderIdentities) // the record lapsed
+	f.sweep()
+	f.want(t, "quote unreachable", prTestnetProvider, cleartextPass)
+	f.now = f.now.Add(cleartextGrace)
+	f.sweep()
+	f.want(t, "still unreachable", prTestnetProvider, cleartextUnverified)
+
+	f.res.url = good
+	f.sweep()
+	f.want(t, "back", prTestnetProvider, cleartextPass)
+	f.recs.set(prTestnetProvider, prRevoked)
+	f.r.records = newRecordJudge(f.recs, discardLogger()) // the held answer came due
+	f.sweep()
+	f.want(t, "revoked", prTestnetProvider, cleartextRefuted)
+}
+
+// A sweep goes on without a service type the router failed to list. A provider refused
+// before stays refused through that, and is forgotten once it is gone for good.
+func TestCleartext_MissingFromOneListing(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.sweep()
+	f.gate.swept(context.Background(), nil, nil)
+	f.want(t, "not listed once", prTestnetProvider, cleartextNoRecord)
+	f.now = f.now.Add(cleartextGrace)
+	f.gate.swept(context.Background(), nil, nil)
+	f.want(t, "gone", prTestnetProvider, cleartextUnknown)
+}
+
+// The registry is read in the background. A sweep's verdicts wait for the reads it
+// started, so the list it logs does not call a provider unverified for want of an answer
+// already on its way.
+func TestCleartext_SweepWaitsForItsLookups(t *testing.T) {
+	recs := admitted()
+	recs.gate = make(chan struct{})
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", false, recs, nil)
+	time.AfterFunc(100*time.Millisecond, func() { close(recs.gate) })
+	f.sweep()
+	if got := f.logs.String(); !strings.Contains(got, "=no_record") || strings.Contains(got, "=unverified") {
+		t.Errorf("logged:\n%s\nwant no_record", got)
+	}
+}

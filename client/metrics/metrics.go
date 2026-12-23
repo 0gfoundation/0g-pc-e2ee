@@ -435,6 +435,14 @@ var (
 		Namespace: namespace, Subsystem: subsystem, Name: "provider_enforce_refusals_total",
 		Help: "Candidates refused under provider enforce, by the check that did not pass (runtime_release, provider_record).",
 	}, []string{"check"})
+	// Requests this gateway did not seal, by the verdict on the provider the router says
+	// answered (route/cleartext.go). Under its enforce, anything refused here
+	// (no_record, refuted, unverified) is a router that did not honour the block list.
+	cleartextProviders = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "cleartext_provider_checks_total",
+		Help: "Cleartext responses by the verdict on the provider that served them " +
+			"(pass|no_record|refuted|unverified|supply_line|gpu_outside_tee|unknown).",
+	}, []string{"verdict"})
 	// The compose a provider's CVM booted against its record in the registry
 	// (route/providerrecord.go), whether or not provider enforce acts on it. Counted once per
 	// quote verification and provider, however many requests share that verification, when
@@ -550,7 +558,7 @@ func init() {
 		previewAttempts, previewCalls, previewDuration, previewRetrySuppressed,
 		upstreamAttempts, upstreamDuration, streamTTFF, candidateFallbacks, keyRefreshes, walkBudgetExhausted,
 		signatureFetchCalls, signatureFetchDuration,
-		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals,
+		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals, cleartextProviders,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
 		logPushBatches, logPushDropped,
@@ -757,6 +765,10 @@ func ProviderRecord(verdict string) { providerRecord.WithLabelValues(verdict).In
 // same image: where the two labels differ, switching hop 3 to the registry would change
 // the decision.
 func ProviderOSRecord(verdict, list string) { providerOSRecord.WithLabelValues(verdict, list).Inc() }
+
+// CleartextProvider counts one cleartext response by the verdict on the provider that
+// served it (route/cleartext.go).
+func CleartextProvider(verdict string) { cleartextProviders.WithLabelValues(verdict).Inc() }
 
 // OnChainGrounding records the outcome of one on-chain signer-grounding attempt.
 // outcome is a fixed low-cardinality label: ok, ok_stale, mismatch,

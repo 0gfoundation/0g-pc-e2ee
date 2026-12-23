@@ -84,16 +84,21 @@ func (r *Router) providerPasses(ctx context.Context, address string, facts quote
 	rt = r.judgeRuntime(facts.runtime, lookup{})
 	rec = r.judgeRecord(address, facts.record, false)
 	failed = map[string]string{}
-	// not_checked from the runtime check is a pass only with a release verifier: then it
-	// means no runtime image record, and the record below vouches for the pinned image.
-	// Without one it means the check never ran.
-	if !(rt.verdict == VerdictPass || rt.verdict == VerdictNotChecked && r.releases != nil) {
+	if !r.runtimePasses(rt.verdict) {
 		failed["runtime_release"] = fmt.Sprintf("runtime_release %s (%s)", rt.verdict, strings.Join(rt.why, "; "))
 	}
 	if rec.verdict != VerdictPass {
 		failed["provider_record"] = fmt.Sprintf("provider_record %s (%s)", rec.verdict, strings.Join(rec.why, "; "))
 	}
 	return failed, rt, rec
+}
+
+// runtimePasses reports whether a runtime release verdict is one a provider may be used
+// on. not_checked is a pass only with a release verifier: then it means no runtime image
+// record, and the provider's registry record vouches for the pinned image. Without one it
+// means the check never ran.
+func (r *Router) runtimePasses(v Verdict) bool {
+	return v == VerdictPass || v == VerdictNotChecked && r.releases != nil
 }
 
 // refuseProvider is the request path's gate: nil when the provider passes, otherwise the

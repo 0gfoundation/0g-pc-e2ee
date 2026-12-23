@@ -314,6 +314,9 @@ type Built struct {
 	// verifiesQuotes records whether provider quotes are DCAP-verified (-attest), so
 	// ProviderIdentities can say whether there will ever be a verdict to report.
 	verifiesQuotes bool
+	// checksProviders records whether providers are judged against a registry, and
+	// providerEnforce whether that is a gate, for CleartextProviders.
+	checksProviders, providerEnforce bool
 	// chainRoot is the on-chain root the flags resolved to (see Flags.chainRoot).
 	chainRoot chain.Network
 }
@@ -339,6 +342,27 @@ func (b *Built) ProviderIdentities() route.ProviderIdentitySource {
 		return nil
 	}
 	return b.router
+}
+
+// CleartextProviders applies the provider checks to the requests a binary forwards
+// unsealed (route/cleartext.go); only the gateway forwards any. Call it before
+// StartWarmer, whose sweeps it judges from.
+//
+// It returns nil when there is nothing to judge from: no registry (-provider-registry),
+// or no warmer. enforce is refused there, and without -provider-enforce: that brings the
+// rest of what the verdicts need, and a gateway that seals to a provider it would not
+// forward to has the two the wrong way round.
+func (b *Built) CleartextProviders(enforce bool, logger *slog.Logger) (route.CleartextProviders, error) {
+	judges := b.router != nil && b.checksProviders && b.resolver != nil && b.warmInterval > 0
+	switch {
+	case enforce && !b.providerEnforce:
+		return nil, errors.New("requires -provider-enforce (sealed requests come first)")
+	case enforce && !judges:
+		return nil, errors.New("requires -warm (the warmer verifies the providers it judges)")
+	case !judges:
+		return nil, nil
+	}
+	return b.router.CleartextProviders(enforce, logger), nil
 }
 
 // BuildOption states something about the BINARY that Build cannot infer from the
@@ -545,6 +569,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// withheld set tied to the row by construction, which is the only form that
 	// stays correct as rows are added.
 	var routeOpts []route.Option
+	checksProviders := false
 	if *f.attestOn {
 		// Hop 3 — which OS images a provider may boot — is decided by the registry where
 		// the environment has one deployed, and by the allowlist built into this binary
@@ -563,6 +588,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			routeOpts = append(routeOpts, route.WithReleaseVerifier(newReleaseVerifier(label, *f.providerEnforce, logger),
 				logger))
 		}
+		checksProviders = records != nil
 		if records != nil {
 			routeOpts = append(routeOpts, route.WithProviderRecords(records, logger), route.WithProviderOSRecords(records, logger))
 		}
@@ -662,7 +688,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	router := route.New(*f.RouterURL, routerOpts...)
 
 	b := &Built{Clients: sealingClients(router, served, coreOpts), router: router, verifiesQuotes: *f.attestOn,
-		chainRoot: root}
+		checksProviders: checksProviders, providerEnforce: *f.providerEnforce, chainRoot: root}
 	if *f.warmOn {
 		b.resolver = resolver
 		b.warmInterval = defaultWarmInterval

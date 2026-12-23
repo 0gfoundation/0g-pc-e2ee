@@ -210,9 +210,12 @@ type autoRouter struct {
 	sealable []string
 	// retry: send a request the chosen model refused once more, to another
 	// model (-auto-retry; autoretry.go).
-	retry  bool
-	cache  *autoTaskCache
-	logger *slog.Logger
+	retry bool
+	// providers, when set, adds the providers a cleartext request may not be routed to
+	// to the preview: the model it chooses must have one left.
+	providers route.CleartextProviders
+	cache     *autoTaskCache
+	logger    *slog.Logger
 }
 
 // newAutoRouter returns nil — auto off — unless s is a model list.
@@ -689,7 +692,12 @@ func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), autoPreviewTimeout)
 	defer cancel()
-	status, body, header, err = a.post(ctx, a.previewURL, cred, openaiproxy.RoutingHeaders(r.Header), b)
+	h := openaiproxy.RoutingHeaders(r.Header)
+	if h == nil { // the caller sent none
+		h = http.Header{}
+	}
+	blockProviders(h, a.providers)
+	status, body, header, err = a.post(ctx, a.previewURL, cred, h, b)
 	if err != nil || status != http.StatusOK {
 		return pr, status, body, header, err
 	}

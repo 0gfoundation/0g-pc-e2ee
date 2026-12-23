@@ -201,6 +201,11 @@ func main() {
 		"send a \"0g/auto\" request that the chosen model refused as too long, or for a parameter it does not take, "+
 			"once more to another model. A request that was sealed may then go out in the clear, if the router picks a model "+
 			"this gateway does not seal, unless encrypted_transit=required applies to it (env ZG_GATEWAY_AUTO_RETRY)")
+	providerEnforceCleartext := flag.Bool("provider-enforce-cleartext", proxycli.EnvBool("ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT", false),
+		"apply -provider-enforce to requests this gateway does not seal too: tell the router not to send them to a TEE "+
+			"provider with no registry record in force, or whose other checks do not pass. Off, such responses are only "+
+			"counted and logged. Turn it on only once every TEE provider has a record, those of unsealed models included; "+
+			"requires -provider-enforce and -warm (env ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT)")
 	// Directory holding the public attestation evidence bundle to serve at
 	// /evidences/ — in the TEE deployment, the `evidences` volume dstack-ingress
 	// writes, mounted read-only. Empty (the default) mounts no such route, which is
@@ -504,6 +509,12 @@ func main() {
 	// record by) or -attest off (nothing verified).
 	providerIdentities := built.ProviderIdentities()
 
+	cleartextProviders, err := built.CleartextProviders(*providerEnforceCleartext, logger)
+	if err != nil {
+		logger.Error("-provider-enforce-cleartext " + err.Error())
+		exit(1)
+	}
+
 	// Start the background quote-cache warmer (a no-op unless -warm is set) so
 	// requests hit a warm cache instead of paying the DCAP verify inline; stop it
 	// on shutdown before the process exits.
@@ -541,6 +552,7 @@ func main() {
 				sealModels:     sealModelsList,
 				autoClassifier: *autoClassifier,
 				autoRetry:      *autoRetry,
+				providers:      cleartextProviders,
 			}),
 			withQuoter(quoter)))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
@@ -767,6 +779,9 @@ type entryPolicy struct {
 	autoClassifier string
 	// autoRetry turns on the "0g/auto" retry (-auto-retry; autoretry.go).
 	autoRetry bool
+	// providers checks the providers of requests forwarded unsealed
+	// (cleartextproviders.go). nil: no check.
+	providers route.CleartextProviders
 	// catalogCacheTTL is how long a public catalog read is reused (catalogcache.go).
 	//
 	// ZERO MEANS defaultCatalogCacheTTL, not "off". That reads backwards for a
@@ -1006,7 +1021,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// a cached response that carried its own marker would be a second place the
 	// cleartext claim is made, and the one that could go stale.
 	sealingOn := policy.sealingOn()
-	routerProxy := newRouterProxy(routerTarget, logger)
+	routerProxy := checkCleartextProviders(newRouterProxy(routerTarget, logger), policy.providers)
 	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, dropInformational(routerProxy))
 	// The catalog's `e2ee` field is written UNDER the cache (catalogstamp.go), so
 	// a cached body is stamped once per fill.
@@ -1084,6 +1099,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	auto := newAutoRouter(routerTarget, policy.sealModels, policy.autoClassifier, logger)
 	if auto != nil {
 		auto.retry = policy.autoRetry
+		auto.providers = policy.providers
 	}
 	gated.Handle("/", policy.sealModels.dispatchAuto(sealed, passthrough, auto))
 	// The body-read bound sits INSIDE the cap, so its clock starts when a slot is
