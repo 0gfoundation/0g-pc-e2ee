@@ -33,6 +33,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -538,6 +539,186 @@ var (
 	})
 )
 
+// The gateway's tool loop (design v3 §7a, L2 and L7). Every label takes its
+// value from a fixed set, whatever a caller passes: a value outside it is
+// counted as "other" (an E code, an outcome) or clamped (a round), so no
+// request can grow a label's values. None carries request content: no model
+// name, query, link or file.
+//
+// All are registered whether or not a tool is on: the two gauges show at 0, and
+// a counter shows nothing until it is first counted.
+
+// The fixed values of the tool loop's labels.
+const (
+	// kind / tool: what a call was.
+	ToolKindModel     = "model"
+	ToolKindWebSearch = "web-search"
+	ToolKindWebFetch  = "web-fetch"
+	ToolKindFileParse = "file-parse"
+
+	// outcome of one tool call (tool_loop_calls_total).
+	ToolCallSuccess     = "success"
+	ToolCallToolError   = "tool_error"
+	ToolCallLinkRefused = "link_refused"
+	ToolCallBusy        = "busy"
+	ToolCallFailed      = "failed"
+
+	// result of one loop request (tool_loop_results_total).
+	ToolLoopCompleted     = "completed"
+	ToolLoopFailedResult  = "failed"
+	ToolLoopClientGone    = "client_gone"
+	ToolLoopPlaintext     = "plaintext"
+	ToolLoopShedResult    = "shed"
+	ToolLoopRejected      = "rejected"
+	ToolLoopMisconfigured = "misconfigured"
+
+	// charge of a failed request or call (tool_loop_failed_*).
+	ToolChargeCharged = "charged"
+	ToolChargeMaybe   = "maybe"
+
+	// format of a loop request.
+	ToolFormatChat     = "chat"
+	ToolFormatMessages = "messages"
+
+	// Reasons for ToolResponseRefusal.
+	ToolRefusalWrongTool     = "wrong_tool"     // the response's tool is another tool
+	ToolRefusalInvalidOutput = "invalid_output" // the output cannot be returned as it is
+	ToolRefusalUnusable      = "unusable"       // cut off, does not open, or does not verify
+
+	// toolLabelOther stands for a value outside a label's set.
+	toolLabelOther = "other"
+	// toolLoopMaxRound is the loop's last model round (5 rounds of calls, then
+	// the answer).
+	toolLoopMaxRound = 6
+)
+
+var (
+	toolKinds       = labelSet(ToolKindModel, ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
+	toolOnlyKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
+	toolOutcomes    = labelSet(ToolCallSuccess, ToolCallToolError, ToolCallLinkRefused, ToolCallBusy, ToolCallFailed)
+	toolResults     = labelSet(ToolLoopCompleted, ToolLoopFailedResult, ToolLoopClientGone, ToolLoopPlaintext, ToolLoopShedResult, ToolLoopRejected, ToolLoopMisconfigured)
+	toolCharges     = labelSet(ToolChargeCharged, ToolChargeMaybe)
+	toolFormats     = labelSet(ToolFormatChat, ToolFormatMessages)
+	toolCurrencies  = labelSet("0g", "usd")
+	toolRefusalSet  = labelSet(ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable)
+	toolFailureCode = labelSet("", "E3a", "E3b", "E8", "E8a", "E8c", "E8d", "E8e", "E8f", "E8g", "E8h", "E8i",
+		"E9", "E9a", "E9b", "E10", "E11", "E12", "E13", "E14", "E15", "E17", "E18", "E19")
+)
+
+func labelSet(vs ...string) map[string]bool {
+	m := make(map[string]bool, len(vs))
+	for _, v := range vs {
+		m[v] = true
+	}
+	return m
+}
+
+// inSet is v when set has it, else toolLabelOther.
+func inSet(set map[string]bool, v string) string {
+	if set[v] {
+		return v
+	}
+	return toolLabelOther
+}
+
+func roundLabel(round int) string { return strconv.Itoa(min(max(round, 0), toolLoopMaxRound)) }
+
+// toolRefusals: one per tool response in the tool loop the gateway refused
+// after the router answered 200, which the router may have charged for.
+// wrong_tool is the one to alert on: the request's `tool` is bound (contract
+// v2 §3.1), so a verified answer naming another tool means an enclave answered
+// for a tool it was not asked to run.
+var toolRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: namespace, Subsystem: subsystem, Name: "tool_response_refusals_total",
+	Help: "Tool responses the tool loop refused after a 200, by tool (web-search|web-fetch|file-parse) and reason (wrong_tool|invalid_output|unusable).",
+}, []string{"tool", "reason"})
+
+// ToolResponseRefusal counts one response of tool refused after a 200; a tool
+// or reason outside its set is counted as "other".
+func ToolResponseRefusal(tool, reason string) {
+	toolRefusals.WithLabelValues(inSet(toolOnlyKinds, tool), inSet(toolRefusalSet, reason)).Inc()
+}
+
+var (
+	toolLoopCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_calls_total",
+		Help: "Tool calls the tool loop made, by tool (web-search|web-fetch|file-parse), outcome " +
+			"(success|tool_error|link_refused|busy|failed) and model round (0 for files).",
+	}, []string{"tool", "outcome", "round"})
+	toolLoopResults = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_results_total",
+		Help: "Requests the tool loop finished, by result (completed|failed|client_gone|plaintext|shed|rejected|misconfigured), " +
+			"failure (the design's E code, empty when completed), round (0 before round 1), stream and format (chat|messages).",
+	}, []string{"result", "failure", "round", "stream", "format"})
+	toolLoopFailedCharged = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_failed_charged_total",
+		Help: "Tool loop requests that did not complete after a call was charged (charge=charged) or may have been (maybe), by failure, stream and format.",
+	}, []string{"charge", "failure", "stream", "format"})
+	toolLoopFailedCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_failed_calls_total",
+		Help: "Calls of the requests in tool_loop_failed_charged_total, by kind (model|web-search|web-fetch|file-parse) and charge (charged|maybe).",
+	}, []string{"kind", "charge"})
+	toolLoopFailedCost = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_failed_cost_total",
+		Help: "The router's total_cost (as its x_0g_trace reports it, unverified) of those calls, by kind and currency " +
+			"(0g: wei; usd: micro-USD). For magnitude only: a large wei value is not exact in a float.",
+	}, []string{"kind", "currency"})
+	toolLoopFailedCostUnknown = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_failed_cost_unknown_calls_total",
+		Help: "Those calls whose cost is not known (no answer, no trace, or no total_cost or currency in it), by kind.",
+	}, []string{"kind"})
+	toolLoopInFlight = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_inflight",
+		Help: "Requests the tool loop is serving now.",
+	})
+	toolLoopLimit = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_inflight_limit",
+		Help: "The tool loop's own cap on requests served at once; 0 when there is none, including when no tool is on.",
+	})
+)
+
+// ToolLoopCall counts one tool call of the loop.
+func ToolLoopCall(tool, outcome string, round int) {
+	toolLoopCalls.WithLabelValues(inSet(toolOnlyKinds, tool), inSet(toolOutcomes, outcome), roundLabel(round)).Inc()
+}
+
+// ToolLoopResult counts one loop request as it ends (design v3 L7, N3): its
+// result, the E code it failed with ("" when completed), the round it ended
+// in, whether the caller streamed, and its format.
+func ToolLoopResult(result, failure string, round int, stream bool, format string) {
+	toolLoopResults.WithLabelValues(inSet(toolResults, result), inSet(toolFailureCode, failure), roundLabel(round),
+		strconv.FormatBool(stream), inSet(toolFormats, format)).Inc()
+}
+
+// ToolLoopFailedCharged counts one loop request that did not complete and was
+// or may have been charged.
+func ToolLoopFailedCharged(charge, failure string, stream bool, format string) {
+	toolLoopFailedCharged.WithLabelValues(inSet(toolCharges, charge), inSet(toolFailureCode, failure),
+		strconv.FormatBool(stream), inSet(toolFormats, format)).Inc()
+}
+
+// ToolLoopFailedCall counts one call of such a request; cost is its
+// total_cost, known only with a currency of the set ("0g", "usd") and a
+// finite, non-negative value: with any other currency, or none, or a cost that
+// is NaN, infinite or negative, the call is counted as one of unknown cost and
+// adds nothing to the cost counter.
+func ToolLoopFailedCall(kind, charge, currency string, cost float64) {
+	kind = inSet(toolKinds, kind)
+	toolLoopFailedCalls.WithLabelValues(kind, inSet(toolCharges, charge)).Inc()
+	if !toolCurrencies[currency] || math.IsNaN(cost) || math.IsInf(cost, 0) || cost < 0 {
+		toolLoopFailedCostUnknown.WithLabelValues(kind).Inc()
+		return
+	}
+	toolLoopFailedCost.WithLabelValues(kind, currency).Add(cost)
+}
+
+// ToolLoopStarted and ToolLoopFinished bracket one loop request.
+func ToolLoopStarted()  { toolLoopInFlight.Inc() }
+func ToolLoopFinished() { toolLoopInFlight.Dec() }
+
+// SetToolLoopLimit publishes the loop's cap.
+func SetToolLoopLimit(n int) { toolLoopLimit.Set(float64(n)) }
+
 func init() {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -554,6 +735,8 @@ func init() {
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
 		warmerReadyProviders, warmerLastSuccess,
 		collateralCache, collateralFetch, collateralFetchDuration,
+		toolRefusals, toolLoopCalls, toolLoopResults, toolLoopFailedCharged, toolLoopFailedCalls,
+		toolLoopFailedCost, toolLoopFailedCostUnknown, toolLoopInFlight, toolLoopLimit,
 	)
 }
 
@@ -600,6 +783,13 @@ func RouteLabel(path string) string {
 	// and, for a sealed job, carries the key that opens it.
 	if len(path) >= len("/v1/async/jobs/") && strings.EqualFold(path[:len("/v1/async/jobs/")], "/v1/async/jobs/") {
 		return "/v1/async/jobs/"
+	}
+	// The tools namespace but the catalog's own spelling, as one label since
+	// the rest of the path is caller-chosen (endpoint.InToolsNamespace). The
+	// catalog, forwarded in the clear, stays "other", as on main, whatever the
+	// method.
+	if in, catalog := endpoint.InToolsNamespace(path); in && !catalog {
+		return endpoint.ToolsPath + "/"
 	}
 	return "other"
 }

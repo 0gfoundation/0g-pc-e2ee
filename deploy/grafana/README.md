@@ -299,6 +299,38 @@ screen:
    `{{instance_id}}` rather than Prometheus' own `instance`, which is the scrape
    address (`gateway:9464`) and therefore the same string in every replica.
 
+## Server-tool metrics (not on the dashboard yet)
+
+The gateway registers the series of its server-tool loop (docs/design/cloud-gateway.md
+§5.5), though the loop itself is not in this build, so they stay at rest: no tool can
+be turned on, and none of them moves.
+
+- Shown at 0: `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
+  (0 there means no cap, or no tool on).
+- Counters, which show no series until first counted:
+  `zg_gateway_tool_loop_calls_total{tool,outcome,round}`,
+  `zg_gateway_tool_loop_results_total{result,failure,round,stream,format}`,
+  `zg_gateway_tool_loop_failed_charged_total{charge,failure,stream,format}`,
+  `zg_gateway_tool_loop_failed_calls_total{kind,charge}`,
+  `zg_gateway_tool_loop_failed_cost_total{kind,currency}`,
+  `zg_gateway_tool_loop_failed_cost_unknown_calls_total{kind}` and
+  `zg_gateway_tool_response_refusals_total{tool,reason}`. Every label takes its value
+  from a fixed set (anything else is `other`), and none carries request content.
+- `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,
+  which an earlier, unmerged version of the loop had and no release of the gateway
+  ever exported; its labels differ, hence the new name. A panel or alert written
+  against that branch must be rewritten for the new series.
+- The `route` label of `zg_gateway_http_*` has one new value, `/v1/tools/`, instead of
+  `other`, for a request whose decoded path is in the tools namespace but is not exactly
+  `/v1/tools`: a path under `/v1/tools/`, or another spelling of `/v1/tools` itself
+  (`/V1/tools`, `//v1/tools`), without regard to case, as sent or cleaned. The label
+  is by path alone, so a path the evidence route serves that cleans into the
+  namespace (`/evidences/../v1/tools/run`) is `/evidences/`, the evidence route's own
+  label, which comes first. A request
+  for exactly `/v1/tools` stays `other` whatever its method (so does `/v1%2Ftools`,
+  which decodes to it), and so do paths that only start with the letters
+  (`/v1/tools-x`, `/v1/tools.`, `/v1/toolsx`).
+
 ## Suggested alerts
 
 The dashboard is for eyeballs; wire the actual alerts in your alerting stack. The
