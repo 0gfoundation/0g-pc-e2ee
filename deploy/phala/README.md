@@ -1295,7 +1295,13 @@ found:
 | `unverified` | it could not be verified; one that passed keeps its `pass` for 15 minutes first | yes |
 | `supply_line` | the router's own API line, not a TEE deployment | no |
 | `gpu_outside_tee` | an SPML provider | no |
-| `unknown` | not in the catalog of the last sweep | no |
+| `unknown` | not in the catalog of the last sweep, or no sweep has completed yet | no |
+
+**Nothing is refused before the first sweep completes**, about a minute after a start: the
+gateway does not know the providers yet, and refusing every unsealed request until then
+would take the supply lines down too. A blue/green cutover waits for that sweep
+(`/readyz`), so it opens no gap; a container restarted in place serves that minute without
+the rule for unsealed requests. Sealed requests are checked one by one and have no such gap.
 
 **It is a rule for the router, not a proof.** The router could ignore the header, and
 `X-Provider` is its word. That is the trust a request that is not sealed already places in

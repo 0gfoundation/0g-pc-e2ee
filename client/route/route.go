@@ -2152,7 +2152,8 @@ type previewProvider struct {
 // the address is a hash of the line's name (0g-router pkg/supplyline).
 const supplyLineAddressPrefix = "0x00000000"
 
-// isSupplyLine reports whether address is one the router gave a supply line.
+// isSupplyLine reports whether address has the form of a supply line's. An on-chain
+// provider can have it too (dropSupplyLines), so it is no reason to let one past a check.
 func isSupplyLine(address string) bool {
 	return strings.HasPrefix(strings.ToLower(address), supplyLineAddressPrefix)
 }

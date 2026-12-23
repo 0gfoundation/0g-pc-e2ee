@@ -99,11 +99,11 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 
 // unsealedProviderAddrs lists the providers in the router's catalog beside sealable: those
 // of a service type this gateway has no sealed surface for, whose requests all go out
-// unsealed. Without the cleartext check nothing needs them. Supply lines are left out, as
-// the check does not judge them and the chain does not know them.
+// unsealed. Without the cleartext check nothing needs them.
 //
-// A failure is logged and lists none: the sweep is still good for what it seals to, and
-// the check goes on refusing what it refused (cleartextGate.fleet).
+// When the router cannot list them, the ones the check already knows are swept again: a
+// provider it refuses must not be forgotten, nor one it passes go unverified, because the
+// catalog could not be read.
 func (r *Router) unsealedProviderAddrs(ctx context.Context, sealable []string) []string {
 	if r.cleartext == nil {
 		return nil
@@ -111,9 +111,9 @@ func (r *Router) unsealedProviderAddrs(ctx context.Context, sealable []string) [
 	all, err := r.listProviderAddrsFor(ctx, "")
 	if err != nil {
 		if ctx.Err() == nil {
-			r.logger.Warn("warmer: could not list the providers of service types that are not sealed", "err", err)
+			r.logger.Warn("warmer: could not list the providers of service types that are not sealed; sweeping the known ones", "err", err)
 		}
-		return nil
+		all = r.cleartext.known()
 	}
 	known := make(map[string]bool, len(sealable))
 	for _, a := range sealable {
@@ -121,7 +121,7 @@ func (r *Router) unsealedProviderAddrs(ctx context.Context, sealable []string) [
 	}
 	var out []string
 	for _, a := range all {
-		if !known[chain.ProviderKey(a)] && !isSupplyLine(a) {
+		if !known[chain.ProviderKey(a)] {
 			out = append(out, a)
 		}
 	}
@@ -352,12 +352,17 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 			return
 		}
 		info, err := endpoints.ServiceInfo(ctx, addr)
+		if err == nil {
+			gpuOutsideTEE[chain.ProviderKey(addr)] = chain.GPUOutsideTEE(info.Verifiability)
+		}
+		if err != nil && i >= sealable && isSupplyLine(addr) {
+			continue // a supply line, asked about only to tell it from a provider (swept)
+		}
 		if err != nil || info.URL == "" {
 			metrics.WarmerProviderRefresh("endpoint_failed")
 			r.logger.Warn("warmer: resolve endpoint failed", "provider", addr, "err", err)
 			continue
 		}
-		gpuOutsideTEE[chain.ProviderKey(addr)] = chain.GPUOutsideTEE(info.Verifiability)
 		if chain.GPUOutsideTEE(info.Verifiability) {
 			// Nothing is ever sealed to it (groundSignerOnChain), so there is nothing to
 			// warm. And nothing to publish: its broker's quote would pass every check a

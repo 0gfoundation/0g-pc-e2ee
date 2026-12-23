@@ -67,6 +67,14 @@ func newCT(t *testing.T, address, vector string, enforce bool, recs *fakeRecords
 
 func (f *ctFixture) sweep() { f.r.WarmOnce(context.Background(), f.res) }
 
+// dueRecords makes the next sweep ask the registry again. The judge is emptied, not
+// replaced: the last sweep's observation may still be reading it.
+func (f *ctFixture) dueRecords() {
+	f.r.records.mu.Lock()
+	defer f.r.records.mu.Unlock()
+	clear(f.r.records.m)
+}
+
 func (f *ctFixture) want(t *testing.T, step, address string, want cleartextVerdict) {
 	t.Helper()
 	if got := f.gate.verdict(address); got != want {
@@ -151,7 +159,7 @@ func TestCleartext_GraceIsForUnverifiedOnly(t *testing.T) {
 	f.sweep()
 	f.want(t, "back", prTestnetProvider, cleartextPass)
 	f.recs.set(prTestnetProvider, prRevoked)
-	f.r.records = newRecordJudge(f.recs, discardLogger()) // the held answer came due
+	f.dueRecords()
 	f.sweep()
 	f.want(t, "revoked", prTestnetProvider, cleartextRefuted)
 }
@@ -194,7 +202,7 @@ func TestCleartext_RefusalEndsTheGrace(t *testing.T) {
 			f.sweep()
 			f.want(t, "registered", prTestnetProvider, cleartextPass)
 			f.recs.set(prTestnetProvider, tc.against)
-			f.r.records = newRecordJudge(f.recs, discardLogger())
+			f.dueRecords()
 			f.sweep()
 			f.want(t, name, prTestnetProvider, tc.want)
 
@@ -262,7 +270,67 @@ func TestCleartext_ExportsTheFleetByVerdict(t *testing.T) {
 	}
 	f.sweep()
 	want("not registered", "1", "0")
-	f.r.records = newRecordJudge(admitted(prTestnetProvider), discardLogger()) // registered since
+	f.recs.set(prTestnetProvider, prApproved) // registered since
+	f.dueRecords()
 	f.sweep()
 	want("registered", "0", "1")
+}
+
+// An address of a supply line's form is a provider like any other once the chain has a
+// service for it: such an address can be ground, so the form must not be a way out of the
+// check. That holds for a service type nothing seals, and while the chain is unreadable.
+func TestCleartext_GroundAddressIsJudged(t *testing.T) {
+	const ground = "0x00000000AB000000000000000000000000001234"
+	catalog := perServiceTypeCatalog(t, map[string][]string{
+		DefaultServiceType: {ocProvider},
+		"":                 {ocProvider, ground},
+	}, nil)
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.r.providersURL = catalog.URL + "/v1/providers"
+	f.sweep()
+	refused := func(step string) {
+		t.Helper()
+		if got := f.gate.verdict(ground); !got.refused() {
+			t.Errorf("%s: verdict = %s, want it refused", step, got)
+		}
+		if !slices.Contains(f.gate.Blocked(), strings.ToLower(ground)) {
+			t.Errorf("%s: not blocked", step)
+		}
+	}
+	refused("registered on chain")
+	f.res.err = errors.New("rpc down")
+	f.sweep()
+	refused("chain unreadable")
+}
+
+// The router failing to list its whole catalog, for however long, neither lets a refused
+// provider back in nor fails one that passes.
+func TestCleartext_CatalogUnreadable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		recs *fakeRecords
+		want cleartextVerdict
+	}{"refused": {admitted(), cleartextNoRecord}, "passing": {admitted(prTestnetProvider), cleartextPass}} {
+		t.Run(name, func(t *testing.T) {
+			failing := map[string]int{}
+			catalog := perServiceTypeCatalog(t, map[string][]string{
+				DefaultServiceType: {ocProvider},
+				"":                 {ocProvider, prTestnetProvider},
+			}, failing)
+			f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, tc.recs, nil)
+			f.r.providersURL = catalog.URL + "/v1/providers"
+			f.sweep()
+			failing[""] = 503
+			for range 3 {
+				f.now = f.now.Add(cleartextGrace)
+				f.r.identities = newIdentityStore(providerIdentityTTL, maxProviderIdentities) // the records lapsed
+				f.sweep()
+				if got := f.gate.verdict(prTestnetProvider); got != tc.want {
+					t.Fatalf("verdict = %s, want %s", got, tc.want)
+				}
+			}
+			if got := f.r.WarmState().Total; got != 1 {
+				t.Errorf("readiness counts %d providers, want the 1 it could seal to", got)
+			}
+		})
+	}
 }
