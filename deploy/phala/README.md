@@ -1275,8 +1275,9 @@ on-chain enforce was decided.
 
 **`ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT` extends it to the requests that are not sealed.**
 A model outside `ZG_GATEWAY_SEAL_MODELS` goes to the router as it is and the router picks
-the provider, so nothing above applies to it. The warmer verifies the providers of those
-models all the same, and this uses what it found:
+the provider, so nothing above applies to it. With `ZG_GATEWAY_WARM` the warmer verifies
+the providers of those models all the same, of every service type, and this uses what it
+found:
 
 - **Off, it only observes.** Each response is counted by the verdict on the provider in
   its `X-Provider`, in `zg_gateway_cleartext_provider_checks_total{verdict}`, and the list
@@ -1284,14 +1285,15 @@ models all the same, and this uses what it found:
 - **On, the refused providers are named to the router** in `X-0G-Provider-Block`, added to
   whatever the caller excluded; `0g/auto`'s model choice gets the same list. The router
   still picks among the rest and still falls back. A model with no provider left answers
-  the router's 403 `provider_not_allowed`.
+  the router's 403 `provider_not_allowed`. The router takes 100 entries, so a caller
+  whose own list leaves no room for these gets its 400 `invalid_provider_header`.
 
 | Verdict | Meaning | Refused |
 |---|---|---|
 | `pass` | quote, on-chain signer, `provider_record` and `runtime_release` all pass | no |
 | `no_record` | the registry has no record for the compose it booted | yes |
 | `refuted` | a check went against it: signer, a record not in force, a build that is not a release | yes |
-| `unverified` | it could not be verified for 15 minutes; until then its last `pass` stands | yes |
+| `unverified` | it could not be verified; one that passed keeps its `pass` for 15 minutes first | yes |
 | `supply_line` | the router's own API line, not a TEE deployment | no |
 | `gpu_outside_tee` | an SPML provider | no |
 | `unknown` | not in the catalog of the last sweep | no |

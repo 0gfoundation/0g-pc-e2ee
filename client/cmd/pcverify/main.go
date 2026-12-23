@@ -555,11 +555,12 @@ type providerOpts struct {
 // failed, 3 nothing failed but a check did not run (see verdict). It takes interfaces
 // so tests drive it without a live chain or provider.
 //
-// Provider mode reaches "did not run" through four doors, and the verdict line names
+// Provider mode reaches "did not run" through five doors, and the verdict line names
 // every one that applies rather than the first: an allowlist with no entry means the
 // boot-chain comparison cannot happen, a provider that publishes no app-compose means
 // what runs inside it was not read, a compose the registry has no record for means
-// nobody admitted what it booted, and -no-quote skips hops 2–4 outright. Any of them
+// nobody admitted what it booted, -no-quote skips hops 2–4 outright, and an SPML provider
+// has a GPU no quote covers. Any of them
 // leaves the run incomplete however well every other hop went, which is the distinction
 // a CI gate needs — it would otherwise read an unconsulted check as a pass.
 //
@@ -595,6 +596,12 @@ func report(ctx context.Context, out io.Writer, sr serviceReader, qc quoteChecke
 		fmt.Fprintf(out, "%s acknowledged     %v\n", mark(info.Acknowledged), info.Acknowledged)
 	}
 	ok := info.Acknowledged || waived
+	if chain.GPUOutsideTEE(info.Verifiability) {
+		// Every hop below can hold: they are about the broker, which is an enclave.
+		fmt.Fprintf(out, "- GPU in a TEE     no (on-chain verifiability %s)\n", info.Verifiability)
+		skipped = append(skipped, "the GPU is outside the TEE (on-chain verifiability "+info.Verifiability+
+			"), so this covers the broker and not where a prompt is computed on; the gateway seals nothing to it")
+	}
 
 	if strings.TrimSpace(expectSigner) != "" {
 		match := strings.EqualFold(strings.TrimSpace(info.Signer), strings.TrimSpace(expectSigner))

@@ -97,8 +97,43 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 	return addrs, nil
 }
 
+// unsealedProviderAddrs lists the providers in the router's catalog beside sealable: those
+// of a service type this gateway has no sealed surface for, whose requests all go out
+// unsealed. Without the cleartext check nothing needs them. Supply lines are left out, as
+// the check does not judge them and the chain does not know them.
+//
+// A failure is logged and lists none: the sweep is still good for what it seals to, and
+// the check goes on refusing what it refused (cleartextGate.fleet).
+func (r *Router) unsealedProviderAddrs(ctx context.Context, sealable []string) []string {
+	if r.cleartext == nil {
+		return nil
+	}
+	all, err := r.listProviderAddrsFor(ctx, "")
+	if err != nil {
+		if ctx.Err() == nil {
+			r.logger.Warn("warmer: could not list the providers of service types that are not sealed", "err", err)
+		}
+		return nil
+	}
+	known := make(map[string]bool, len(sealable))
+	for _, a := range sealable {
+		known[chain.ProviderKey(a)] = true
+	}
+	var out []string
+	for _, a := range all {
+		if !known[chain.ProviderKey(a)] && !isSupplyLine(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// listProviderAddrsFor lists the providers of one service type, or of all with "".
 func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) ([]string, error) {
-	u := r.providersURL + "?service_type=" + url.QueryEscape(serviceType)
+	u := r.providersURL
+	if serviceType != "" {
+		u += "?service_type=" + url.QueryEscape(serviceType)
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -303,9 +338,13 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 		r.finishSweep(0, 0)
 		return
 	}
+	// Readiness is about the providers a request could be sealed to, so it counts only
+	// those: the rest are swept for the cleartext check alone.
+	sealable := len(addrs)
+	addrs = append(addrs, r.unsealedProviderAddrs(ctx, addrs)...)
 	ready := 0
 	gpuOutsideTEE := map[string]bool{} // by chain.ProviderKey, for the cleartext check
-	for _, addr := range addrs {
+	for i, addr := range addrs {
 		if ctx.Err() != nil {
 			// A cancelled sweep is neither a success nor a provider failure; leave the
 			// sweep counters AND the warm state untouched, so a shutdown cannot make a
@@ -318,12 +357,12 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 			r.logger.Warn("warmer: resolve endpoint failed", "provider", addr, "err", err)
 			continue
 		}
+		gpuOutsideTEE[chain.ProviderKey(addr)] = chain.GPUOutsideTEE(info.Verifiability)
 		if chain.GPUOutsideTEE(info.Verifiability) {
 			// Nothing is ever sealed to it (groundSignerOnChain), so there is nothing to
 			// warm. And nothing to publish: its broker's quote would pass every check a
 			// panel shows, and say nothing about the GPU that reads the prompt.
 			metrics.WarmerProviderRefresh("gpu_outside_tee")
-			gpuOutsideTEE[chain.ProviderKey(addr)] = true
 			if quoteURL, err := deriveQuoteURL(info.URL); err == nil {
 				r.forgetWarmedProviderIdentity(addr, quoteURL)
 			}
@@ -480,7 +519,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 				r.forgetWarmedProviderIdentity(addr, quoteURL)
 			}
 		}
-		if prepared {
+		if prepared && i < sealable {
 			ready++
 		}
 	}
@@ -500,7 +539,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	metrics.WarmerSweep("ok")
 	metrics.WarmerSweepSucceeded()
 	metrics.WarmerReadyProviders(ready)
-	r.finishSweep(ready, len(addrs))
+	r.finishSweep(ready, sealable)
 }
 
 // RunWarmer warms once immediately, then re-warms every interval until ctx is

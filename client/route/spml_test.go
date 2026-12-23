@@ -79,3 +79,14 @@ func TestSPML_NotWarmed(t *testing.T) {
 		t.Errorf("its identity is still published: %+v", id)
 	}
 }
+
+// Warn mode proceeds when the chain cannot be read, but not past a cached reading that
+// says SPML.
+func TestSPML_CachedReadingStandsWhenTheReReadFails(t *testing.T) {
+	r := newOnChainRouter(&stubRegistry{signer: ocSigner, ack: true, cached: true, verifiability: chain.VerifiabilitySPML,
+		refreshErr: errors.New("rpc down")}, false)
+	g, err := r.groundSignerOnChain(context.Background(), ocProvider, ocSigner)
+	if !errors.Is(err, core.ErrProviderRefused) || g.outcome != groundingGPUOutsideTEE {
+		t.Errorf("got %+v, %v; want a refusal", g, err)
+	}
+}

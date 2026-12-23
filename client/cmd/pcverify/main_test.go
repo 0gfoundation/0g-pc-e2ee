@@ -1099,3 +1099,22 @@ func TestRegistryEnv(t *testing.T) {
 		}
 	}
 }
+
+// Every hop can hold for an SPML provider, whose broker is an enclave. The run is
+// incomplete all the same: none of them is about the GPU.
+func TestReport_SPMLIsNotAPass(t *testing.T) {
+	info := chain.ServiceInfo{URL: "https://prov.example/v1", Signer: signer, Acknowledged: true}
+	good := stubQuote{v: attest.Verified{SignerAddr: signer, MeasurementTrusted: true}}.
+		withManifest(t, cleanCompose, nil).withRuntime(evidence.RuntimeState{})
+	for verifiability, want := range map[string]int{"TeeML": 0, chain.VerifiabilitySPML: 3} {
+		info.Verifiability = verifiability
+		var out bytes.Buffer
+		code := report(context.Background(), &out, stubService{info: info}, good, prov, "0xc", "", "", providerOpts{records: admitted})
+		if code != want {
+			t.Errorf("%s: exit = %d, want %d\n%s", verifiability, code, want, out.String())
+		}
+		if got := strings.Contains(out.String(), "the GPU is outside the TEE"); got != (want == 3) {
+			t.Errorf("%s: says so = %v\n%s", verifiability, got, out.String())
+		}
+	}
+}
