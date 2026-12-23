@@ -398,6 +398,11 @@ highest-signal ones:
   moved off its recorded deployment or off a release, or the release check cannot reach
   ghcr.io / Sigstore (`check="runtime_release"` and the log line say which). With
   enforce off it never fires.
+- `sum(rate(zg_gateway_cleartext_provider_checks_total{verdict=~"no_record|refuted|unverified"}[15m])) > 0`
+  — a request that was not sealed was answered by a TEE provider that does not pass. With
+  `ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT` off (as deployed) this is the survey for turning
+  it on, and fires until every such provider has a registry record. On, notify: the router
+  used a provider it was told not to, or one that stopped passing while it was answering.
 - `rate(zg_gateway_onchain_revalidations_total{result="ok"}[5m]) > 0` — informational
   rather than a page: a stale or cached reading disagreed but a live re-read agreed,
   which is the signature of a benign broker-signer rotation. Worth noticing during a

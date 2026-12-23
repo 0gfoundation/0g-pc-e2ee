@@ -477,3 +477,36 @@ func TestEnvIntEmptyIsUnset(t *testing.T) {
 		t.Errorf("set: got %d, want 800", got)
 	}
 }
+
+// The cleartext check judges from the warmer's records against a registry, and is a gate
+// only beside -provider-enforce.
+func TestCleartextProviders(t *testing.T) {
+	const base = "-attest -onchain -onchain-enforce -provider-registry staging"
+	for _, tc := range []struct {
+		args    string
+		enforce bool
+		on      bool
+		says    string
+	}{
+		{base + " -warm", false, true, ""},
+		{base + " -warm -provider-enforce", true, true, ""},
+		{base, false, false, ""},
+		{"-attest -onchain -warm", false, false, ""},
+		{base + " -warm", true, false, "requires -provider-enforce"},
+		{base + " -provider-enforce", true, false, "requires -warm"},
+	} {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
+		if err := fs.Parse(strings.Fields(tc.args)); err != nil {
+			t.Fatal(err)
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		got, err := f.Build("test", logger).CleartextProviders(tc.enforce, logger)
+		if (got != nil) != tc.on {
+			t.Errorf("%s enforce=%v: on = %v, want %v", tc.args, tc.enforce, got != nil, tc.on)
+		}
+		if (err != nil) != (tc.says != "") || err != nil && !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s enforce=%v: err = %v, want %q", tc.args, tc.enforce, err, tc.says)
+		}
+	}
+}

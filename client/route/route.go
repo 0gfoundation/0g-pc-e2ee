@@ -286,6 +286,9 @@ type Router struct {
 	// waiting for a release verdict (see enforceWait).
 	providerEnforce       bool
 	providerEnforceWaitTO time.Duration
+	// cleartext applies the same checks to requests that are not sealed (cleartext.go).
+	// nil: off.
+	cleartext *cleartextGate
 	// respBind, when non-nil, is which providers the warmer saw advertise the
 	// response binding (respbind.go); requests to them carry it. Nil leaves every
 	// request unbound.
@@ -2137,6 +2140,11 @@ type previewProvider struct {
 // the address is a hash of the line's name (0g-router pkg/supplyline).
 const supplyLineAddressPrefix = "0x00000000"
 
+// isSupplyLine reports whether address is one the router gave a supply line.
+func isSupplyLine(address string) bool {
+	return strings.HasPrefix(strings.ToLower(address), supplyLineAddressPrefix)
+}
+
 // dropSupplyLines removes the supply-line candidates, keeping the order of the
 // rest.
 //
@@ -2156,7 +2164,7 @@ const supplyLineAddressPrefix = "0x00000000"
 func dropSupplyLines(providers []previewProvider) []previewProvider {
 	out := providers[:0:0]
 	for _, p := range providers {
-		if strings.HasPrefix(strings.ToLower(p.Address), supplyLineAddressPrefix) {
+		if isSupplyLine(p.Address) {
 			continue
 		}
 		out = append(out, p)
