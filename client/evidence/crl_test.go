@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -315,6 +316,27 @@ func TestRevocationCheckerForgedIssuer(t *testing.T) {
 	}
 }
 
+// The production certificate's issuer is found with the roots this build carries, never
+// asking the platform's verifier: Apple's rejects a certificate it knows is revoked, and
+// the CRL would then not be read.
+func TestIssuingCAWithoutSystemRoots(t *testing.T) {
+	b, err := os.ReadFile("../../protocol/testdata/gateway-evidence/blobs/6ff5b9685c0133e1d0eaa42ca005e3a614d133b570784e9cd58f33db591e9bf7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := parseCertChain(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := issuingCAUnder(chain[0], [][]*x509.Certificate{chain[1:]}, mozillaRoots(), chain[0].NotBefore.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ca.Equal(chain[1]) {
+		t.Errorf("issuer %s, want %s", ca.Subject, chain[1].Subject)
+	}
+}
+
 // A CA that does not answer costs a bounded part of the run, once, and leaves the
 // other CAs' certificates checked.
 func TestRevocationCheckerStalledHost(t *testing.T) {
@@ -359,9 +381,9 @@ func TestRevocationCheckerStalledHost(t *testing.T) {
 	}
 }
 
-// A revoked certificate is `revoked` whatever its records conclude, and the issuer is
+// A revoked certificate whose record does not pass keeps its status, and the issuer is
 // looked for in the chain each record carries.
-func TestVerifyArchivedCertRevoked(t *testing.T) {
+func TestVerifyArchivedCertRevokedButNotAttested(t *testing.T) {
 	ca := newCRLCA(t, "CA", "http://crl.example/90.crl")
 	certSum := sha256.Sum256(ca.leaf.Raw)
 	certHex := hex.EncodeToString(certSum[:])
@@ -392,18 +414,20 @@ func TestVerifyArchivedCertRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Status != Revoked || res.Revocation == nil || res.Revocation.State != RevocationRevoked {
+	// What a hijacker of the domain can stage: a certificate of their own, a record that
+	// does not pass, and a revocation they asked the CA for.
+	if res.Status != AttestationFailed || res.Revocation == nil || res.Revocation.State != RevocationRevoked {
 		t.Fatalf("status %s, revocation %+v", res.Status, res.Revocation)
 	}
 	if !gotLeaf.Equal(ca.leaf) || len(gotChains) != 1 || len(gotChains[0]) != 1 || !gotChains[0][0].Equal(ca.cert) {
 		t.Errorf("checked leaf %v with %d chain(s)", gotLeaf != nil, len(gotChains))
 	}
 
-	// Not revoked: the records decide, as before.
+	// Not revoked: the same status.
 	cfg.Revocation = func(*x509.Certificate, [][]*x509.Certificate) RevocationCheck {
 		return RevocationCheck{State: RevocationClear}
 	}
-	if res, _ = VerifyArchivedCert(fsys, "router-api.0g.ai", certHex, cfg); res.Status == Revoked || res.Revocation == nil {
+	if res, _ = VerifyArchivedCert(fsys, "router-api.0g.ai", certHex, cfg); res.Status != AttestationFailed || res.Revocation == nil {
 		t.Errorf("not revoked: status %s, revocation %+v", res.Status, res.Revocation)
 	}
 

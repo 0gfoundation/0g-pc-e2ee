@@ -420,7 +420,7 @@ How the steps line up with the live check's
 
 | Status | Condition |
 |--------|-----------|
-| `revoked` | the CA has revoked the certificate (§6.4), whatever its records conclude |
+| `revoked` | at least one record passes, and the CA has revoked the certificate (§6.4) |
 | `attested` | at least one record passes, and §6.4 finds `not_revoked` or `expired` |
 | `attestation_incomplete` | records exist and none passes, at least one being incomplete; or one passes, but §6.4 is `unknown` or was not run |
 | `attestation_failed` | records exist and every one fails |
@@ -431,14 +431,19 @@ Only `attested` is a positive result. A failing record next to a passing one doe
 For the CT monitor, `attested` replaces today's `bundle_unverified`;
 `attestation_incomplete`, `attestation_failed` and `no_record` fail the run, as
 `unexplained` does today, unless the certificate is in the hand-maintained known list.
-`revoked` is a certificate already dealt with: the monitor reports it without failing
-the run.
+`revoked` is a certificate of ours already dealt with: the monitor reports it without
+failing the run. That is why it needs a passing record. Whoever hijacks the domain can
+obtain a certificate and revoke it themselves, and most browsers go on accepting it
+(§6.4); were `revoked` to replace `attestation_failed`, that would silence the alarm
+about it.
 
 ### 6.4 Revocation by the CA
 
 A certificate the CA has revoked fails from its revocation time, for every reason
-code, as a revoked PCK certificate fails V2. Its status is `revoked` whatever its
-records conclude, and the verifier MUST report the revocation time and reason. This is
+code, as a revoked PCK certificate fails V2. If a record passes, its status is
+`revoked`; otherwise it keeps the status its records give it (§6.3). Either way it is
+not to be trusted (`pcverify cert` exits 1), and the verifier MUST report the revocation
+time and reason beside the status. This is
 how a retired release stops being trusted before its certificates expire (§8): the
 operator revokes them at the CA.
 
@@ -460,7 +465,9 @@ certificate), once per certificate, not per record:
    whatever address its signer chose, one on the verifier's own network included. For
    the same reason a redirect is not followed. The verifier MUST bound the size of a
    CRL and the time it waits for one, so that a CA that does not answer leaves the
-   other certificates' checks room to run.
+   other certificates' checks room to run. The path SHOULD be built by a verifier that
+   does not itself consult revocation data: one that does (Apple's) rejects a revoked
+   certificate before its CRL is read, and the result is `unknown` instead of `revoked`.
 4. **The CRL is the CA's, current, and complete for this certificate**, or the
    result is `unknown`:
    - its issuer name equals the leaf's issuer name, byte for byte, and its signature

@@ -107,8 +107,9 @@ func archiveVerifier() func(raw, capture []byte, floor time.Time) (time.Time, bo
 	}
 }
 
-// checkRevocationStatus runs v again with each §6.4 result: revoked decides the status,
-// and one that leaves the question open takes `attested` away and nothing else.
+// checkRevocationStatus runs v again with each §6.4 result, which may only take
+// `attested` away: a certificate that fails stays failed when it is revoked, so that
+// revoking one cannot quiet the alarm about it.
 func checkRevocationStatus(t *testing.T, fsys fs.FS, v gatewayVector, cfg evidence.ArchiveConfig) {
 	t.Helper()
 	for _, state := range []evidence.RevocationState{evidence.RevocationClear, evidence.RevocationExpired,
@@ -122,10 +123,10 @@ func checkRevocationStatus(t *testing.T, fsys fs.FS, v gatewayVector, cfg eviden
 		}
 		want := evidence.Status(v.Expect.Status)
 		switch {
-		case res.Revocation == nil: // no record holds the certificate: nothing was checked
+		case want != evidence.Attested:
 		case state == evidence.RevocationRevoked:
 			want = evidence.Revoked
-		case state.Undecided() && want == evidence.Attested:
+		case state.Undecided():
 			want = evidence.AttestationIncomplete
 		}
 		if res.Status != want {

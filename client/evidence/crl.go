@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/cryptobyte"
 	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
+	"golang.org/x/crypto/x509roots/fallback/bundle"
 )
 
 // RevocationState is the outcome of the §6.4 check.
@@ -112,9 +113,34 @@ func CRLURL(leaf *x509.Certificate) (string, error) {
 	return "", errors.New("the certificate names no CRL distribution point")
 }
 
+// mozillaRoots are the CAs in Mozilla's root store, as this build carries it.
+var mozillaRoots = sync.OnceValue(func() *x509.CertPool {
+	pool := x509.NewCertPool()
+	for r := range bundle.Roots() {
+		c, err := x509.ParseCertificate(r.Certificate)
+		if err != nil {
+			continue // a root that does not parse vouches for nothing
+		}
+		if r.Constraint != nil {
+			pool.AddCertWithConstraint(c, r.Constraint)
+		} else {
+			pool.AddCert(c)
+		}
+	}
+	return pool
+})
+
 // issuingCA is the CA certificate that signed leaf: the second certificate of a path
-// from leaf to one of roots (the system's when nil), valid at now. chains are the
-// certificate lists that may complete that path, one per source.
+// from leaf to one of roots, valid at now. chains are the certificate lists that may
+// complete that path, one per source.
+//
+// With roots nil the path is looked for with mozillaRoots, then with the system's. The
+// order matters on macOS and Windows, where system roots mean the platform's verifier.
+// Apple's applies its own revocation data and rejects a certificate it knows to be
+// revoked, which would leave no issuer to verify the CRL with, and so report as
+// undecided the very certificates this check is for. Against a pool of its own,
+// crypto/x509 builds the path itself, the same on every platform. The system's roots
+// are left for a CA only this machine trusts.
 //
 // Verifying the leaf's signature is not enough to name the issuer. Anyone can file a
 // record, so anyone can put beside the leaf a certificate that carries the CA's public
@@ -123,6 +149,17 @@ func CRLURL(leaf *x509.Certificate) (string, error) {
 // path to a root holds only certificates a CA issued. Each chain is tried on its own,
 // so what one record carries cannot spoil another's.
 func issuingCA(leaf *x509.Certificate, chains [][]*x509.Certificate, roots *x509.CertPool, now time.Time) (*x509.Certificate, error) {
+	if roots != nil {
+		return issuingCAUnder(leaf, chains, roots, now)
+	}
+	if ca, err := issuingCAUnder(leaf, chains, mozillaRoots(), now); err == nil {
+		return ca, nil
+	}
+	return issuingCAUnder(leaf, chains, nil, now)
+}
+
+// issuingCAUnder is issuingCA for one root pool; nil is the system's.
+func issuingCAUnder(leaf *x509.Certificate, chains [][]*x509.Certificate, roots *x509.CertPool, now time.Time) (*x509.Certificate, error) {
 	err := errors.New("no certificate chain was given")
 	for _, chain := range chains {
 		pool := x509.NewCertPool()
@@ -321,7 +358,8 @@ type RevocationOptions struct {
 	// Client fetches the CRLs. Its timeout and redirect policy are not used: each
 	// download has its own bound, and a redirect is not followed. Nil: http.DefaultClient.
 	Client *http.Client
-	// Roots are the CAs a certificate must chain to. Nil: the system's.
+	// Roots are the CAs a certificate must chain to. Nil: Mozilla's, as this build
+	// carries them, or the system's.
 	Roots *x509.CertPool
 	// Now is the evaluation time. Nil: time.Now.
 	Now func() time.Time
