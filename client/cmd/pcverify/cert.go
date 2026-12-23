@@ -100,14 +100,32 @@ func buildInfo() certcheck.Build {
 	return b
 }
 
-// worstStatus is a run's status, in the order of the exit code: failed or unrecorded
-// (the first such) over incomplete over attested.
+// worstStatus is a run's status, which always agrees with its exit code: failed or
+// unrecorded (the first such) over revoked over incomplete over attested. Revoked comes
+// after the failures because it means "ours, and dealt with" (§6.3): in its place at the
+// top it would hide a certificate that failed beside it.
+//
+// A certificate that is revoked while its records leave it incomplete fails the run
+// (certCode), and neither word says so: incomplete reads as a warning and revoked as
+// dealt with. The run's status is then attestation_failed; the certificate's own report
+// keeps its status and the revocation.
 func worstStatus(reps []certcheck.Report) string {
-	rank := map[int]int{0: 0, 3: 1, 1: 2}
 	worst, at := string(evidence.Attested), 0
 	for _, r := range reps {
-		if k := rank[statusCode(evidence.Status(r.Status))]; k > at {
-			worst, at = r.Status, k
+		s, rank := r.Status, 3
+		switch evidence.Status(s) {
+		case evidence.Attested:
+			rank = 0
+		case evidence.AttestationIncomplete:
+			rank = 1
+			if r.Revocation != nil && r.Revocation.State == string(evidence.RevocationRevoked) {
+				s, rank = string(evidence.AttestationFailed), 3
+			}
+		case evidence.Revoked:
+			rank = 2
+		}
+		if rank > at {
+			worst, at = s, rank
 		}
 	}
 	return worst

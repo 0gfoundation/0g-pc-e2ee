@@ -52,13 +52,18 @@ func NewRevocationReport(rc *evidence.RevocationCheck) *RevocationReport {
 // them. A reader that republishes it (the trust website) keeps it whole, so that each
 // conclusion carries the version that reached it and the time it was reached.
 type Document struct {
-	Pcverify     Build    `json:"pcverify"`
-	Domain       string   `json:"domain"`
-	Environment  string   `json:"environment,omitempty"` // the registry's environment, when known
-	GeneratedAt  string   `json:"generated_at"`
-	Online       bool     `json:"online"`     // whether quotes were also checked against today's collateral
-	Revocation   bool     `json:"revocation"` // whether certificates were checked against their CA's CRL
-	Status       string   `json:"status"`     // the worst certificate's
+	Pcverify    Build  `json:"pcverify"`
+	Domain      string `json:"domain"`
+	Environment string `json:"environment,omitempty"` // the registry's environment, when known
+	GeneratedAt string `json:"generated_at"`
+	Online      bool   `json:"online"`     // whether quotes were also checked against today's collateral
+	Revocation  bool   `json:"revocation"` // whether certificates were checked against their CA's CRL
+	// Status is the run's, in agreement with the exit code: the worst certificate's
+	// (attestation_failed or no_record, then revoked, then attestation_incomplete), and
+	// attestation_failed when a certificate is revoked and its records are incomplete.
+	// It names one certificate's trouble, so read each report before treating revoked
+	// as nothing left to look at.
+	Status       string   `json:"status"`
 	Certificates []Report `json:"certificates"`
 }
 
