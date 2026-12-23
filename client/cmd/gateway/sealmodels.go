@@ -113,10 +113,29 @@ import (
 // refused at startup rather than ignored: a typo there would leave the whole
 // surface in the clear.
 //
+// # Tools: `tool:<name>`
+//
+// An entry `tool:web_search`, `tool:web_fetch` or `tool:file_parse` turns on
+// that server tool for the sealed chat and messages requests of this gateway,
+// whose loop then runs it; `tool:*` turns on all three. Tools are turned on
+// only by name: `*` seals every model and turns on no tool (design v3 K1), so a
+// deployment on the default turns on none. A `tool:` entry is not a model and
+// changes no other entry's meaning, and it may stand beside `*`
+// (`*,tool:web_search`: every model sealed, Web Search on), the one entry `*`
+// may stand beside. Refused at startup: a `tool:` name this list does not know, one this
+// build does not implement yet (K1a: implementedTools), and `tool:` entries
+// beside neither a model id nor `chatbot:*` (the chat and messages surfaces'
+// service type): alone, or beside only another surface's `<service type>:*`,
+// no request would reach the loop. A model id is not checked to be a chat
+// model.
+//
 // The zero value seals every model, which is what `*` parses to.
 type sealModels struct {
 	// off reports that nothing is sealed (an empty -seal-models).
 	off bool
+	// tools is the set of tools turned on, by the tool row's name
+	// (endpoint.Endpoint.Tool); empty when none is (toolsOn).
+	tools map[string]bool
 	// allow is the lower-cased set of models to seal. See all() for what an
 	// empty list means.
 	allow map[string]struct{}
@@ -143,24 +162,40 @@ const surfaceWildcard = ":*"
 //
 // It refuses rather than guesses, because the question is "is this encrypted":
 //
-//   - `*` mixed with anything else, which says two things at once.
+//   - `*` mixed with anything but `tool:` entries, which says two things at once.
 //   - A `<service type>:*` entry naming no surface, which would leave that surface
 //     in the clear while reading as configured.
+//   - A `tool:` entry this build cannot turn on, or one beside neither a model
+//     id nor `chatbot:*` (see "Tools" above).
+//
+// A list without a `tool:` entry parses as it always did.
 func parseSealModels(csv string) (sealModels, error) {
 	var s sealModels
-	var entries []string
+	var entries, toolEntries []string
 	for _, part := range strings.Split(csv, ",") {
-		if m := strings.ToLower(strings.TrimSpace(part)); m != "" {
+		m := strings.ToLower(strings.TrimSpace(part))
+		switch {
+		case m == "":
+		case strings.HasPrefix(m, toolPrefix):
+			toolEntries = append(toolEntries, m)
+		default:
 			entries = append(entries, m)
 		}
 	}
+	tools, err := parseToolEntries(toolEntries)
+	if err != nil {
+		return sealModels{}, err
+	}
 	switch {
+	case len(entries) == 0 && len(tools) > 0:
+		return sealModels{}, fmt.Errorf("%v seal no model, so no request would reach the tool loop; list them beside the models (or %q) to seal", toolEntries, sealModelsAll)
 	case len(entries) == 0:
 		s.off = true
 		return s, nil
 	case len(entries) > 1 && slices.Contains(entries, sealModelsAll):
-		return s, fmt.Errorf("%q stands alone and cannot be combined with other entries", sealModelsAll)
+		return s, fmt.Errorf("%q stands alone and cannot be combined with other entries (but %s ones)", sealModelsAll, toolPrefix)
 	case entries[0] == sealModelsAll:
+		s.tools = tools
 		return s, nil
 	}
 	var unknown []string
@@ -197,7 +232,95 @@ func parseSealModels(csv string) (sealModels, error) {
 		}
 		return sealModels{}, fmt.Errorf("no sealed surface has the service type of %v; want one of %v", unknown, known)
 	}
+	if len(tools) > 0 && len(s.allow) == 0 && s.surfaces[endpoint.Chat.Path] == "" && s.surfaces[endpoint.Anthropic.Path] == "" {
+		// The loop serves chat and messages only: beside other surfaces alone
+		// it would read as on and never run.
+		return sealModels{}, fmt.Errorf("%v beside %v seal no chat or messages model, so no request would reach the tool loop", toolEntries, entries)
+	}
+	s.tools = tools
 	return s, nil
+}
+
+// toolPrefix starts a `tool:` entry; toolsAll is the entry that names every tool.
+const (
+	toolPrefix = "tool:"
+	toolsAll   = toolPrefix + "*"
+)
+
+// toolEntryNames maps the name of a `tool:` entry to its tool row's name
+// (endpoint.Endpoint.Tool): the flag spells a tool `tool:<name>` with an
+// underscore (tool:web_search), the rows as the router does (web-search). Any
+// other entry, `0g:web_search` among them, is a model id, read as on main.
+var toolEntryNames = map[string]string{
+	"web_search": endpoint.WebSearch.Tool,
+	"web_fetch":  endpoint.WebFetch.Tool,
+	"file_parse": endpoint.FileParse.Tool,
+}
+
+// implementedTools are the tools this build can run, by row name: a `tool:`
+// entry naming another fails startup (design v3 K1a), as `tool:*` does until
+// all three are here. None yet: the tool loop is not in this build.
+var implementedTools = map[string]bool{}
+
+// parseToolEntries reads the `tool:` entries (lower-cased) into the set of
+// tool rows they turn on. A name it does not know, or one this build does not
+// implement, is an error: a typo, or a tool that cannot run, must not read as
+// turned on.
+func parseToolEntries(entries []string) (map[string]bool, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	tools := map[string]bool{}
+	var unknown, unbuilt []string
+	for _, e := range entries {
+		name := strings.TrimPrefix(e, toolPrefix)
+		if e == toolsAll {
+			built := true
+			for _, row := range toolEntryNames {
+				tools[row] = true
+				built = built && implementedTools[row]
+			}
+			if !built {
+				unbuilt = append(unbuilt, toolsAll)
+			}
+			continue
+		}
+		row, ok := toolEntryNames[name]
+		switch {
+		case !ok:
+			unknown = append(unknown, e)
+		case !implementedTools[row]:
+			unbuilt = append(unbuilt, e)
+		default:
+			tools[row] = true
+		}
+	}
+	if len(unknown) > 0 {
+		var known []string
+		for name := range toolEntryNames {
+			known = append(known, toolPrefix+name)
+		}
+		slices.Sort(known)
+		return nil, fmt.Errorf("unknown tool entries %v; want one of %v or %q", unknown, known, toolsAll)
+	}
+	if len(unbuilt) > 0 {
+		return nil, fmt.Errorf("%v: this build cannot run that tool yet", unbuilt)
+	}
+	return tools, nil
+}
+
+// toolsOn reports whether any tool is turned on: only by a `tool:` entry,
+// never by `*` alone.
+func (s sealModels) toolsOn() bool { return !s.off && len(s.tools) > 0 }
+
+// toolNames is the tools turned on, by row name, sorted.
+func (s sealModels) toolNames() []string {
+	var out []string
+	for name := range s.tools {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // all reports whether every model is sealed, i.e. no list was configured. It says

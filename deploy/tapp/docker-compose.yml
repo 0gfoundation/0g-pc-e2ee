@@ -147,6 +147,20 @@ services:
       # RAM overlay), haproxy and slack. deploy/phala/README.md "CVM shape".
       - "GOMEMLIMIT=${GOMEMLIMIT:?set GOMEMLIMIT in .env for this machine shape}"
       - "ZG_GATEWAY_MAX_INFLIGHT=${ZG_GATEWAY_MAX_INFLIGHT:-}"
+      # The server-tool loop's sizing, as deploy/phala's compose has it (what each
+      # means is there). None turns a tool on: only a tool: entry of
+      # ZG_GATEWAY_SEAL_MODELS would.
+      #
+      # ⚠️ In this build ANY tool: entry in ZG_GATEWAY_SEAL_MODELS fails startup:
+      # the tool loop is not in it yet, so do not add one to .env.
+      #
+      # .env is measured (README "Measured"): changing any of these values there,
+      # or the seal list, changes the hash tapp records, so the trust configuration
+      # that pins it must be updated first, before the new .env is deployed.
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-8}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT:-4}"
+      - "ZG_GATEWAY_FILE_CACHE_TTL=${ZG_GATEWAY_FILE_CACHE_TTL:-1h0m0s}"
+      - "ZG_GATEWAY_FILE_CACHE_BYTES=${ZG_GATEWAY_FILE_CACHE_BYTES:-268435456}"
       # dstack-only inputs, off on tapp: no guest-agent socket, no identity file,
       # no evidence bundle, no quoter, no app-compose file.
       - "ZG_GATEWAY_DSTACK_SOCKET="
