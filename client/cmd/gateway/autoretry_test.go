@@ -1643,7 +1643,12 @@ func TestAutoRetryFirstAbortsWhileHeld(t *testing.T) {
 			if resp.StatusCode != http.StatusBadRequest {
 				t.Errorf("status = %d", resp.StatusCode)
 			}
-			if d := autoRoutedCount(autoGeneral, "none", model, "client_error") - bad; d != 1 {
+			// The count is taken in a defer once the handler returns, which can be
+			// after the caller already holds the whole answer: wait for it rather
+			// than read it once (CI caught the read landing first).
+			delta := func() float64 { return autoRoutedCount(autoGeneral, "none", model, "client_error") - bad }
+			waitFor(t, "auto_routed_total client_error to count the request", func() bool { return delta() >= 1 })
+			if d := delta(); d != 1 {
 				t.Errorf("auto_routed_total client_error delta %v, want 1", d)
 			}
 		})
