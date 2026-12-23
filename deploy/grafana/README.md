@@ -292,6 +292,13 @@ screen:
    not is a disagreement — the warn log names the provider, the image and which side
    decides. On staging, a `verdict` other than `pass` under enforce is a provider that was
    refused at quote verification, the way an unlisted boot chain was.
+   The third line is the providers of requests this gateway does not seal
+   (`deploy/phala/README.md`, "It covers the requests that are not sealed as well"):
+   `zg_gateway_cleartext_providers{verdict}`, how many providers in the router's catalog the
+   last sweep left under each verdict, and
+   `zg_gateway_cleartext_provider_checks_total{verdict}`, which of them served. Read both.
+   Under enforce a refused provider stops serving, so the second goes quiet and only the
+   first still shows it.
 9. **Warmer & DCAP collateral**: warmer last-success age (with alert-colored
    thresholds), sweep/provider outcomes, collateral cache + fetch latency.
 10. **Process runtime**: goroutines, resident memory, CPU. These are the panels
@@ -398,6 +405,11 @@ highest-signal ones:
   moved off its recorded deployment or off a release, or the release check cannot reach
   ghcr.io / Sigstore (`check="runtime_release"` and the log line say which). With
   enforce off it never fires.
+- `max(sum by(instance_id)(zg_gateway_cleartext_providers{verdict=~"no_record|refuted|unverified"})) > 0`
+  for 10m — a TEE provider in the router's catalog does not pass the provider checks: no
+  registry record for its compose (an upgrade, or a new machine, that was not registered
+  first), a build that is not a release, or no answer for its quote. With
+  `ZG_GATEWAY_PROVIDER_ENFORCE` on it is out of routing. The warn log names it.
 - `sum(rate(zg_gateway_cleartext_provider_checks_total{verdict=~"no_record|refuted|unverified"}[15m])) > 0`
   — a request that was not sealed was answered by a TEE provider that does not pass. With
   `ZG_GATEWAY_PROVIDER_ENFORCE` off (as deployed) this is part of the survey for turning

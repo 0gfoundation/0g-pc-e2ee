@@ -443,6 +443,14 @@ var (
 		Help: "Cleartext responses by the verdict on the provider that served them " +
 			"(pass|no_record|refuted|unverified|supply_line|gpu_outside_tee|unknown).",
 	}, []string{"verdict"})
+	// The providers those requests can reach, by the same verdict, as of the last sweep.
+	// The counter above cannot show a provider being refused: under enforce it stops
+	// serving, which is what nothing being wrong looks like there.
+	cleartextFleet = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "cleartext_providers",
+		Help: "Providers in the router's catalog, supply lines aside, by the last warmer sweep's verdict on them for cleartext requests " +
+			"(pass|no_record|refuted|unverified|gpu_outside_tee).",
+	}, []string{"verdict"})
 	// The compose a provider's CVM booted against its record in the registry
 	// (route/providerrecord.go), whether or not provider enforce acts on it. Counted once per
 	// quote verification and provider, however many requests share that verification, when
@@ -558,7 +566,7 @@ func init() {
 		previewAttempts, previewCalls, previewDuration, previewRetrySuppressed,
 		upstreamAttempts, upstreamDuration, streamTTFF, candidateFallbacks, keyRefreshes, walkBudgetExhausted,
 		signatureFetchCalls, signatureFetchDuration,
-		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals, cleartextProviders,
+		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals, cleartextProviders, cleartextFleet,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
 		logPushBatches, logPushDropped,
@@ -769,6 +777,11 @@ func ProviderOSRecord(verdict, list string) { providerOSRecord.WithLabelValues(v
 // CleartextProvider counts one cleartext response by the verdict on the provider that
 // served it (route/cleartext.go).
 func CleartextProvider(verdict string) { cleartextProviders.WithLabelValues(verdict).Inc() }
+
+// CleartextFleet records how many providers the last sweep left under a verdict.
+func CleartextFleet(verdict string, n int) {
+	cleartextFleet.WithLabelValues(verdict).Set(float64(n))
+}
 
 // OnChainGrounding records the outcome of one on-chain signer-grounding attempt.
 // outcome is a fixed low-cardinality label: ok, ok_stale, mismatch,
