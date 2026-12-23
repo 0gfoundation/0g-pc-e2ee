@@ -17,15 +17,20 @@ package route
 // WHO IS JUDGED. The providers of the last sweep's catalog, of every service type, that
 // claim a TEE deployment.
 // Two kinds claim none, so they have nothing a record could admit and are never named:
-//   - a supply line (supplyLineAddressPrefix), an API the router's operator runs;
+//   - a supply line, an API the router's operator runs: an address of its form
+//     (isSupplyLine) that the chain has no service for. The form alone would let a
+//     provider out of the check, as anybody can grind such an address and register it;
 //   - an SPML provider (chain.GPUOutsideTEE), whose GPU is outside the TEE. Being
 //     unsealable is its published property, not a failed check.
 // A provider the catalog gained since the last sweep is not known yet and is not named
-// until the next one.
+// until the next one. Neither is any before the first sweep completes: refusing every
+// unsealed request until then would take the supply lines down with each restart. A
+// blue/green cutover waits for that sweep (/readyz); a restart in place does not.
 
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -113,8 +118,16 @@ func (r *Router) CleartextProviders(logger *slog.Logger) CleartextProviders {
 	return r.cleartext
 }
 
+// known lists the providers the check judges.
+func (g *cleartextGate) known() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Sorted(maps.Keys(g.fleet))
+}
+
 // swept takes the catalog a completed sweep walked, and whether each provider runs its GPU
-// outside a TEE, for those the chain was read for. nil is a Router without the check.
+// outside a TEE, for those the chain has a service for and was read. nil is a Router
+// without the check.
 func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE map[string]bool) {
 	if g == nil {
 		return
@@ -141,12 +154,13 @@ func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE
 	}
 	for _, a := range addrs {
 		key := chain.ProviderKey(a)
-		if isSupplyLine(key) {
+		outside, read := gpuOutsideTEE[key]
+		was, ok := g.fleet[key]
+		if isSupplyLine(key) && !read && !ok {
 			continue
 		}
-		outside, read := gpuOutsideTEE[key]
 		p := &cleartextProvider{address: key, gpuOutsideTEE: outside, listedAt: now}
-		if was, ok := g.fleet[key]; ok {
+		if ok {
 			p.passedAt = was.passedAt
 			if !read {
 				p.gpuOutsideTEE = was.gpuOutsideTEE
@@ -227,13 +241,13 @@ func (g *cleartextGate) Served(address string) {
 
 func (g *cleartextGate) verdict(address string) cleartextVerdict {
 	key := chain.ProviderKey(address)
-	if isSupplyLine(key) {
-		return cleartextSupplyLine
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if p, ok := g.fleet[key]; ok {
 		return g.judge(p)
+	}
+	if isSupplyLine(key) {
+		return cleartextSupplyLine
 	}
 	return cleartextUnknown
 }
