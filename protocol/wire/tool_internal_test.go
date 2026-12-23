@@ -685,13 +685,16 @@ func toolCleartextCount(t *testing.T, msg map[string]json.RawMessage) int {
 // router.
 func TestToolCleartextBoundIsExact(t *testing.T) {
 	_, base := toolEnvCase{clear: map[string]string{"note": `""`}}.build(t)
-	pad := maxToolCleartext - toolCleartextCount(t, base)
+	// 16 KiB, as SPEC §7.8 writes it, not maxToolCleartext: the bound itself
+	// is what is tested.
+	const bound = 16384
+	pad := bound - toolCleartextCount(t, base)
 	for _, tc := range []struct {
 		pad    int
 		accept bool
 	}{{pad, true}, {pad + 1, false}} {
 		priv, env := toolEnvCase{clear: map[string]string{"note": `"` + strings.Repeat("a", tc.pad) + `"`}}.build(t)
-		if got := toolCleartextCount(t, env); got != maxToolCleartext+tc.pad-pad {
+		if got := toolCleartextCount(t, env); got != bound+tc.pad-pad {
 			t.Fatalf("premise: count %d", got)
 		}
 		_, openErr := OpenRequestFor(ProfileTool, priv, env)

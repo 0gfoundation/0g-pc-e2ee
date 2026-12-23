@@ -31,16 +31,31 @@ func FrameBinding(env map[string]json.RawMessage) (aad, ct []byte, err error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("envelope missing %q", e2eeKey)
 	}
+	// The ciphertext as a slice of rawE2EE, decoded without a copy when it is
+	// plain base64url, as every sealer writes it.
 	var meta struct {
-		Ciphertext string `json:"ciphertext"`
+		Ciphertext stringRef `json:"ciphertext"`
 	}
 	if err := json.Unmarshal(rawE2EE, &meta); err != nil {
 		return nil, nil, fmt.Errorf("decode %q for binding: %w", e2eeKey, err)
 	}
-	if meta.Ciphertext == "" {
-		return nil, nil, fmt.Errorf("envelope %q carries no ciphertext to bind", e2eeKey)
+	if plain, ok := plainB64String(meta.Ciphertext); ok {
+		if len(plain) == 0 {
+			return nil, nil, fmt.Errorf("envelope %q carries no ciphertext to bind", e2eeKey)
+		}
+		ct, err = decodeB64(plain)
+	} else {
+		var s string
+		if meta.Ciphertext != nil {
+			if err := json.Unmarshal(meta.Ciphertext, &s); err != nil {
+				return nil, nil, fmt.Errorf("decode %q for binding: %w", e2eeKey, err)
+			}
+		}
+		if s == "" {
+			return nil, nil, fmt.Errorf("envelope %q carries no ciphertext to bind", e2eeKey)
+		}
+		ct, err = b64.DecodeString(s)
 	}
-	ct, err = b64.DecodeString(meta.Ciphertext)
 	if err != nil {
 		return nil, nil, fmt.Errorf("decode ciphertext for binding: %w", err)
 	}
