@@ -284,3 +284,28 @@ func wideObjectJSON(n int) string {
 	b.WriteByte('}')
 	return b.String()
 }
+
+// Many small `_e2ee` members are refused by size without being decoded one by
+// one: allocation does not grow with their number.
+func TestCheckToolRequestDoesNotDecodeManyE2EEMembers(t *testing.T) {
+	_, pub, ephPub := speechKeys(t)
+	env, err := wire.SealRequestFor(wire.ProfileTool, pub, mustReq(t, sampleToolReq), nil, testProvider, ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.TrimSuffix(strings.TrimSpace(string(env["_e2ee"])), "}")
+	var b strings.Builder
+	b.WriteString(raw)
+	for i := 0; i < 200000; i++ {
+		fmt.Fprintf(&b, `,"x%d":0`, i)
+	}
+	b.WriteByte('}')
+	env["_e2ee"] = json.RawMessage(b.String())
+	var got error
+	if n := allocatedBy(func() { got = wire.CheckToolRequest(env) }); n > 1<<20 {
+		t.Errorf("CheckToolRequest allocated %d bytes on %d members", n, 200000)
+	}
+	if got == nil || !strings.Contains(got.Error(), "outside its ciphertext") {
+		t.Errorf("err = %v, want the size refusal", got)
+	}
+}

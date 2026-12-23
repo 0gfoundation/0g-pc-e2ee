@@ -106,7 +106,8 @@ func TestMatchToolResponseIgnoresMembersTheRequestDoesNotDefine(t *testing.T) {
 // holding it, and records the length it decodes to — escapes included, which it
 // reads in place.
 func TestB64ShapeAgreesWithTheDecoder(t *testing.T) {
-	alphabet := []byte("ABab09-_=+/ &\n\r")
+	alphabet := []byte("ABab09-_=+/ &\n\r\t\b\f")
+	short := map[byte]string{'\n': `\n`, '\r': `\r`, '\t': `\t`, '\b': `\b`, '\f': `\f`}
 	rng := rand.New(rand.NewSource(1))
 	for i := 0; i < 50000; i++ {
 		s := make([]byte, rng.Intn(13))
@@ -117,16 +118,18 @@ func TestB64ShapeAgreesWithTheDecoder(t *testing.T) {
 		// (as a hostile sender may) and the rest as json.Marshal would.
 		raw := []byte{'"'}
 		for _, c := range s {
-			if rng.Intn(4) == 0 || c == '\n' || c == '\r' {
-				if c == '\n' && rng.Intn(2) == 0 {
-					raw = append(raw, `\n`...)
+			esc, control := short[c]
+			if rng.Intn(4) == 0 || control {
+				if control && rng.Intn(2) == 0 {
+					raw = append(raw, esc...)
 					continue
 				}
-				if c == '\r' && rng.Intn(2) == 0 {
-					raw = append(raw, `\r`...)
-					continue
+				// Either case of hex digit, as a sender may write either.
+				format := `\u%04x`
+				if rng.Intn(2) == 0 {
+					format = `\u%04X`
 				}
-				raw = append(raw, []byte(fmt.Sprintf(`\u%04x`, c))...)
+				raw = append(raw, []byte(fmt.Sprintf(format, c))...)
 				continue
 			}
 			raw = append(raw, c)
@@ -171,6 +174,7 @@ type toolEnvCase struct {
 	sealed map[string]string // sealed object; nil = {"input":{"query":"q"}}
 	e2ee   map[string]string // `_e2ee` member edits; "" deletes
 	ct     string            // raw `ciphertext` value to put in place of the real one
+	pt     string            // raw plaintext to seal in place of the sealed object
 }
 
 func (c toolEnvCase) build(t *testing.T) (crypto.PrivateKey, Request) {
@@ -219,6 +223,9 @@ func (c toolEnvCase) build(t *testing.T) (crypto.PrivateKey, Request) {
 	}
 	env[e2eeKey] = rawJSON(t, e2ee)
 	ptRaw := rawJSON(t, pt)
+	if c.pt != "" {
+		ptRaw = json.RawMessage(c.pt)
+	}
 	aad, err := aadFromEnvelope(env)
 	if err != nil {
 		// An envelope whose AAD cannot be computed: no sealer could have made
@@ -310,25 +317,55 @@ var toolEnvCases = map[string]toolEnvCase{
 	"ciphertext empty":       {ct: `""`},
 	"ciphertext null":        {ct: `null`},
 	"ciphertext short":       {ct: `"AAAA"`},
-	"ciphertext 15 bytes":    {ct: `"AAAAAAAAAAAAAAAAAAAA"`},
-	"ciphertext escaped":     {ct: `"\u0041AAA"`},
-	"ciphertext newline":     {ct: `"AA\nAA"`},
-	"client_eph_pub zero":    {e2ee: map[string]string{"client_eph_pub": `"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"`}},
-	"client_eph_pub short":   {e2ee: map[string]string{"client_eph_pub": `"AAAA"`}},
-	"client_eph_pub bad":     {e2ee: map[string]string{"client_eph_pub": `"!!"`}},
-	"signer_addr bad":        {e2ee: map[string]string{"signer_addr": `"0x12"`}},
-	"key_id bad":             {e2ee: map[string]string{"key_id": `"AAAA"`}},
-	"_BIND beside":           {clear: map[string]string{"_BIND": `"x"`}},
-	"sealed set empty name":  {e2ee: map[string]string{"sealed_fields": `["input",""]`}},
-	"unbound null entry":     {e2ee: map[string]string{"unbound_fields": `[null]`}},
-	"v null":                 {e2ee: map[string]string{"v": `null`}},
-	"kem_id null":            {e2ee: map[string]string{"kem_id": `null`}},
-	"sealed_fields null":     {e2ee: map[string]string{"sealed_fields": `null`}},
-	"cleartext near limit":   {clear: map[string]string{"note": `"` + strings.Repeat("a", 15<<10) + `"`}},
-	"cleartext over limit":   {clear: map[string]string{"note": `"` + strings.Repeat("a", 17<<10) + `"`}},
-	"wide object":            {clear: map[string]string{"note": wideObject(5000)}},
-	"junk _e2ee members":     {e2ee: map[string]string{"x_junk": `"` + strings.Repeat("a", 17<<10) + `"`}},
-	"long unbound list":      {e2ee: map[string]string{"unbound_fields": `[` + strings.Repeat(`"model",`, 3000) + `"model"]`}},
+	// The smallest plaintext `{"input":0}` is 11 bytes: with the tag, 27.
+	"smallest plaintext":   {sealed: map[string]string{"input": `0`}},
+	"ciphertext tag only":  {ct: `"` + b64.EncodeToString(make([]byte, 16)) + `"`},
+	"ciphertext one short": {ct: `"` + b64.EncodeToString(make([]byte, 26)) + `"`},
+	// A name of one invalid byte decodes to U+FFFD (3 bytes): the smallest
+	// plaintext holding it is shorter than the decoded name suggests.
+	"invalid-UTF-8 name":           {sealed: map[string]string{"input": `0`, "\uFFFD": `0`}, pt: "{\"input\":0,\"\xff\":0}"},
+	"invalid-UTF-8 name one short": {sealed: map[string]string{"input": `0`, "\uFFFD": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len("{\"input\":0,\"\xff\":0}")-1)) + `"`},
+	"two invalid bytes":            {sealed: map[string]string{"input": `0`, "\uFFFD\uFFFD": `0`}, pt: "{\"input\":0,\"\xff\xff\":0}"},
+	"two invalid bytes one short":  {sealed: map[string]string{"input": `0`, "\uFFFD\uFFFD": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len("{\"input\":0,\"\xff\xff\":0}")-1)) + `"`},
+	"quote name":                   {sealed: map[string]string{"input": `0`, `"`: `0`}, pt: `{"input":0,"\"":0}`},
+	"quote name one short":         {sealed: map[string]string{"input": `0`, `"`: `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"input":0,"\"":0}`)-1)) + `"`},
+	"control name":                 {sealed: map[string]string{"input": `0`, "\x01": `0`}, pt: `{"input":0,"\u0001":0}`},
+	"control name one short":       {sealed: map[string]string{"input": `0`, "\x01": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"input":0,"\u0001":0}`)-1)) + `"`},
+	"newline name":                 {sealed: map[string]string{"input": `0`, "\n": `0`}, pt: `{"input":0,"\n":0}`},
+	"newline name one short":       {sealed: map[string]string{"input": `0`, "\n": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"input":0,"\n":0}`)-1)) + `"`},
+	"fullwidth name":               {sealed: map[string]string{"input": `0`, "ｉ": `0`}, pt: `{"input":0,"ｉ":0}`},
+	"fullwidth name one short":     {sealed: map[string]string{"input": `0`, "ｉ": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"input":0,"ｉ":0}`)-1)) + `"`},
+	// A multi-byte name counts at its bytes: `{"input":0,"ſ":0}` is 18.
+	"multi-byte name":           {sealed: map[string]string{"input": `0`, "ſ": `0`}},
+	"multi-byte name one short": {sealed: map[string]string{"input": `0`, "ſ": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"input":0,"ſ":0}`)-1)) + `"`},
+	// A top-level field named "" counts toward the bound like any other,
+	// declared unbound or not.
+	"empty name":           {clear: map[string]string{"": `"` + strings.Repeat("a", 17<<10) + `"`}},
+	"unbound empty name":   {clear: map[string]string{"": `"` + strings.Repeat("a", 17<<10) + `"`}, e2ee: map[string]string{"unbound_fields": `[null]`}},
+	"ciphertext 15 bytes":  {ct: `"AAAAAAAAAAAAAAAAAAAA"`},
+	"ciphertext escaped":   {ct: `"\u0041AAA"`},
+	"ciphertext newline":   {ct: `"AA\nAA"`},
+	"client_eph_pub zero":  {e2ee: map[string]string{"client_eph_pub": `"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"`}},
+	"client_eph_pub short": {e2ee: map[string]string{"client_eph_pub": `"AAAA"`}},
+	"key_id long":          {e2ee: map[string]string{"key_id": `"` + b64.EncodeToString(make([]byte, 9)) + `"`}},
+	// A request has no router-added trace: declared unbound, it still counts.
+	"big unbound trace": {clear: map[string]string{"x_0g_trace": `"` + strings.Repeat("a", 17<<10) + `"`}, e2ee: map[string]string{"unbound_fields": `["x_0g_trace"]`}},
+	// Names count as well as values.
+	"long name":             {clear: map[string]string{strings.Repeat("n", 17<<10): `0`}},
+	"client_eph_pub bad":    {e2ee: map[string]string{"client_eph_pub": `"!!"`}},
+	"signer_addr bad":       {e2ee: map[string]string{"signer_addr": `"0x12"`}},
+	"key_id bad":            {e2ee: map[string]string{"key_id": `"AAAA"`}},
+	"_BIND beside":          {clear: map[string]string{"_BIND": `"x"`}},
+	"sealed set empty name": {e2ee: map[string]string{"sealed_fields": `["input",""]`}},
+	"unbound null entry":    {e2ee: map[string]string{"unbound_fields": `[null]`}},
+	"v null":                {e2ee: map[string]string{"v": `null`}},
+	"kem_id null":           {e2ee: map[string]string{"kem_id": `null`}},
+	"sealed_fields null":    {e2ee: map[string]string{"sealed_fields": `null`}},
+	"cleartext near limit":  {clear: map[string]string{"note": `"` + strings.Repeat("a", 15<<10) + `"`}},
+	"cleartext over limit":  {clear: map[string]string{"note": `"` + strings.Repeat("a", 17<<10) + `"`}},
+	"wide object":           {clear: map[string]string{"note": wideObject(5000)}},
+	"junk _e2ee members":    {e2ee: map[string]string{"x_junk": `"` + strings.Repeat("a", 17<<10) + `"`}},
+	"long unbound list":     {e2ee: map[string]string{"unbound_fields": `[` + strings.Repeat(`"model",`, 3000) + `"model"]`}},
 }
 
 // wideObject is a JSON object with n members: cheap to send, and slow to put in
@@ -350,7 +387,9 @@ func wideObject(n int) string {
 var toolEnvAccepted = map[string]bool{
 	"honest": true, "final a string": true, "unknown member": true,
 	"unbound model": true, "unbound empty": true, "extra cleartext field": true,
-	"cleartext near limit": true,
+	"cleartext near limit": true, "smallest plaintext": true,
+	"invalid-UTF-8 name": true, "multi-byte name": true, "two invalid bytes": true,
+	"quote name": true, "control name": true, "newline name": true, "fullwidth name": true,
 	// `[null]` decodes to an empty name, which frees nothing; the enclave does
 	// not check unbound names at open time, on any profile.
 	"unbound null entry": true,
@@ -441,6 +480,7 @@ type toolFrameCase struct {
 	e2ee   map[string]string // `_e2ee` member edits; "" deletes
 	ct     string            // raw `ciphertext` to put in place of the real one
 	after  map[string]string // fields added after sealing (an intermediary's)
+	pt     string            // raw plaintext to seal in place of the sealed object
 }
 
 func (c toolFrameCase) build(t *testing.T) (crypto.PrivateKey, Response) {
@@ -491,7 +531,11 @@ func (c toolFrameCase) build(t *testing.T) (crypto.PrivateKey, Response) {
 	if err != nil {
 		e2ee["ciphertext"] = mustJSON(t, b64.EncodeToString(make([]byte, 32)))
 	} else {
-		ct, err := sealer.Seal(rawJSON(t, pt), aad)
+		ptRaw := rawJSON(t, pt)
+		if c.pt != "" {
+			ptRaw = json.RawMessage(c.pt)
+		}
+		ct, err := sealer.Seal(ptRaw, aad)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,60 +552,81 @@ func (c toolFrameCase) build(t *testing.T) (crypto.PrivateKey, Response) {
 }
 
 var toolFrameCases = map[string]toolFrameCase{
-	"honest":                     {},
-	"trace added":                {after: map[string]string{"x_0g_trace": `{"request_id":"r"}`}},
-	"zero units":                 {clear: map[string]string{"usage": `{"units":0}`}},
-	"extra cleartext field":      {clear: map[string]string{"note": `"x"`}},
-	"extra sealed field":         {sealed: map[string]string{"output": `{}`, "note": `"x"`}},
-	"unknown member":             {e2ee: map[string]string{"x_extra": `[1]`}},
-	"no unbound set":             {e2ee: map[string]string{"unbound_fields": ""}},
-	"v 2":                        {e2ee: map[string]string{"v": `2`}},
-	"v a string":                 {e2ee: map[string]string{"v": `"1"`}},
-	"enc not base64url":          {e2ee: map[string]string{"enc": `"a+b/"`}},
-	"enc zero point":             {e2ee: map[string]string{"enc": `"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"`}},
-	"enc short":                  {e2ee: map[string]string{"enc": `"AAAA"`}},
-	"enc missing":                {e2ee: map[string]string{"enc": ""}},
-	"ciphertext empty":           {ct: `""`},
-	"ciphertext null":            {ct: `null`},
-	"ciphertext short":           {ct: `"AAAA"`},
-	"ciphertext padded":          {ct: `"AAAA=="`},
-	"ciphertext a number":        {ct: `5`},
-	"not final":                  {e2ee: map[string]string{"final": `false`}},
-	"final a string":             {e2ee: map[string]string{"final": `"yes"`}},
-	"usage unbound":              {e2ee: map[string]string{"unbound_fields": `["usage","x_0g_trace"]`}},
-	"tool unbound":               {e2ee: map[string]string{"unbound_fields": `["tool","x_0g_trace"]`}},
-	"other unbound":              {e2ee: map[string]string{"unbound_fields": `["note","x_0g_trace"]`}},
-	"usage sealed":               {sealed: map[string]string{"output": `{}`, "usage": `{"units":1}`}, clear: map[string]string{"usage": ""}},
-	"tool sealed":                {sealed: map[string]string{"output": `{}`, "tool": `"web-search"`}, clear: map[string]string{"tool": ""}},
-	"output not sealed":          {sealed: map[string]string{"note": `"x"`}, clear: map[string]string{"output": `{}`}},
-	"output both":                {clear: map[string]string{"output": `{}`}},
-	"tool missing":               {clear: map[string]string{"tool": ""}},
-	"units missing":              {clear: map[string]string{"usage": `{}`}},
-	"units fractional":           {clear: map[string]string{"usage": `{"units":0.5}`}},
-	"Tool beside tool":           {clear: map[string]string{"Tool": `"web-fetch"`}},
-	"Units beside units":         {clear: map[string]string{"usage": `{"units":1,"Units":-7}`}},
-	"sealed Tool":                {sealed: map[string]string{"output": `{}`, "Tool": `"web-fetch"`}},
-	"Unbound_fields member":      {e2ee: map[string]string{"Unbound_fields": `["x_0g_trace"]`}},
-	"duplicate key in field":     {clear: map[string]string{"note": `{"a":1,"a":2}`}},
-	"lone surrogate":             {clear: map[string]string{"note": `"\ud800"`}},
-	"number out of range":        {clear: map[string]string{"note": `1e400`}},
-	"big trace added":            {after: map[string]string{"x_0g_trace": `"` + strings.Repeat("a", 100<<10) + `"`}},
-	"small bound trace":          {clear: map[string]string{"x_0g_trace": `{"a":1}`}, e2ee: map[string]string{"unbound_fields": ""}},
-	"big bound trace":            {clear: map[string]string{"x_0g_trace": wideObject(5000)}, e2ee: map[string]string{"unbound_fields": ""}},
-	"Unbound_fields frees trace": {clear: map[string]string{"x_0g_trace": wideObject(5000)}, e2ee: map[string]string{"unbound_fields": `[]`, "Unbound_fields": `["x_0g_trace"]`}},
-	"sealed set duplicated":      {e2ee: map[string]string{"sealed_fields": `["output","output"]`}},
-	"sealed set empty name":      {e2ee: map[string]string{"sealed_fields": `["output",""]`}},
-	"sealed set empty":           {e2ee: map[string]string{"sealed_fields": `[]`}},
-	"sealed set a string":        {e2ee: map[string]string{"sealed_fields": `"output"`}},
-	"sealed _e2ee":               {sealed: map[string]string{"output": `{}`, "_e2ee": `{}`}},
-	"unbound null entry":         {e2ee: map[string]string{"unbound_fields": `[null]`}},
-	"X_0g_trace beside":          {clear: map[string]string{"X_0g_trace": `{}`}},
-	"v null":                     {e2ee: map[string]string{"v": `null`}},
-	"final null":                 {e2ee: map[string]string{"final": `null`}},
-	"cleartext near limit":       {clear: map[string]string{"note": `"` + strings.Repeat("a", 15<<10) + `"`}},
-	"cleartext over limit":       {clear: map[string]string{"note": `"` + strings.Repeat("a", 17<<10) + `"`}},
-	"wide object":                {clear: map[string]string{"note": wideObject(5000)}},
-	"junk _e2ee members":         {e2ee: map[string]string{"x_junk": `"` + strings.Repeat("a", 17<<10) + `"`}},
+	"honest":                {},
+	"trace added":           {after: map[string]string{"x_0g_trace": `{"request_id":"r"}`}},
+	"zero units":            {clear: map[string]string{"usage": `{"units":0}`}},
+	"extra cleartext field": {clear: map[string]string{"note": `"x"`}},
+	"extra sealed field":    {sealed: map[string]string{"output": `{}`, "note": `"x"`}},
+	"unknown member":        {e2ee: map[string]string{"x_extra": `[1]`}},
+	"no unbound set":        {e2ee: map[string]string{"unbound_fields": ""}},
+	"v 2":                   {e2ee: map[string]string{"v": `2`}},
+	"v a string":            {e2ee: map[string]string{"v": `"1"`}},
+	"enc not base64url":     {e2ee: map[string]string{"enc": `"a+b/"`}},
+	"enc zero point":        {e2ee: map[string]string{"enc": `"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"`}},
+	"enc short":             {e2ee: map[string]string{"enc": `"AAAA"`}},
+	"enc missing":           {e2ee: map[string]string{"enc": ""}},
+	"ciphertext empty":      {ct: `""`},
+	"ciphertext null":       {ct: `null`},
+	"ciphertext short":      {ct: `"AAAA"`},
+	// `{"output":0}` is 12 bytes; `{"note":0,"output":0}` is 21.
+	"smallest plaintext":           {sealed: map[string]string{"output": `0`}},
+	"smallest two fields":          {sealed: map[string]string{"output": `0`, "note": `0`}},
+	"ciphertext tag only":          {ct: `"` + b64.EncodeToString(make([]byte, 16)) + `"`},
+	"ciphertext one short":         {ct: `"` + b64.EncodeToString(make([]byte, 27)) + `"`},
+	"invalid-UTF-8 name":           {sealed: map[string]string{"output": `0`, "\uFFFD": `0`}, pt: "{\"output\":0,\"\xff\":0}"},
+	"invalid-UTF-8 name one short": {sealed: map[string]string{"output": `0`, "\uFFFD": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len("{\"output\":0,\"\xff\":0}")-1)) + `"`},
+	"two invalid bytes":            {sealed: map[string]string{"output": `0`, "\uFFFD\uFFFD": `0`}, pt: "{\"output\":0,\"\xff\xff\":0}"},
+	"two invalid bytes one short":  {sealed: map[string]string{"output": `0`, "\uFFFD\uFFFD": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len("{\"output\":0,\"\xff\xff\":0}")-1)) + `"`},
+	"quote name":                   {sealed: map[string]string{"output": `0`, `"`: `0`}, pt: `{"output":0,"\"":0}`},
+	"quote name one short":         {sealed: map[string]string{"output": `0`, `"`: `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"output":0,"\"":0}`)-1)) + `"`},
+	"control name":                 {sealed: map[string]string{"output": `0`, "\x01": `0`}, pt: `{"output":0,"\u0001":0}`},
+	"control name one short":       {sealed: map[string]string{"output": `0`, "\x01": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"output":0,"\u0001":0}`)-1)) + `"`},
+	"newline name":                 {sealed: map[string]string{"output": `0`, "\n": `0`}, pt: `{"output":0,"\n":0}`},
+	"newline name one short":       {sealed: map[string]string{"output": `0`, "\n": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"output":0,"\n":0}`)-1)) + `"`},
+	"fullwidth name":               {sealed: map[string]string{"output": `0`, "ｉ": `0`}, pt: `{"output":0,"ｉ":0}`},
+	"fullwidth name one short":     {sealed: map[string]string{"output": `0`, "ｉ": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"output":0,"ｉ":0}`)-1)) + `"`},
+	"multi-byte name":              {sealed: map[string]string{"output": `0`, "ſ": `0`}},
+	"multi-byte name one short":    {sealed: map[string]string{"output": `0`, "ſ": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 16+len(`{"output":0,"ſ":0}`)-1)) + `"`},
+	"empty name":                   {clear: map[string]string{"": `"` + strings.Repeat("a", 17<<10) + `"`}},
+	"two fields one short":         {sealed: map[string]string{"output": `0`, "note": `0`}, ct: `"` + b64.EncodeToString(make([]byte, 36)) + `"`},
+	"ciphertext padded":            {ct: `"AAAA=="`},
+	"ciphertext a number":          {ct: `5`},
+	"not final":                    {e2ee: map[string]string{"final": `false`}},
+	"final a string":               {e2ee: map[string]string{"final": `"yes"`}},
+	"usage unbound":                {e2ee: map[string]string{"unbound_fields": `["usage","x_0g_trace"]`}},
+	"tool unbound":                 {e2ee: map[string]string{"unbound_fields": `["tool","x_0g_trace"]`}},
+	"other unbound":                {e2ee: map[string]string{"unbound_fields": `["note","x_0g_trace"]`}},
+	"usage sealed":                 {sealed: map[string]string{"output": `{}`, "usage": `{"units":1}`}, clear: map[string]string{"usage": ""}},
+	"tool sealed":                  {sealed: map[string]string{"output": `{}`, "tool": `"web-search"`}, clear: map[string]string{"tool": ""}},
+	"output not sealed":            {sealed: map[string]string{"note": `"x"`}, clear: map[string]string{"output": `{}`}},
+	"output both":                  {clear: map[string]string{"output": `{}`}},
+	"tool missing":                 {clear: map[string]string{"tool": ""}},
+	"units missing":                {clear: map[string]string{"usage": `{}`}},
+	"units fractional":             {clear: map[string]string{"usage": `{"units":0.5}`}},
+	"Tool beside tool":             {clear: map[string]string{"Tool": `"web-fetch"`}},
+	"Units beside units":           {clear: map[string]string{"usage": `{"units":1,"Units":-7}`}},
+	"sealed Tool":                  {sealed: map[string]string{"output": `{}`, "Tool": `"web-fetch"`}},
+	"Unbound_fields member":        {e2ee: map[string]string{"Unbound_fields": `["x_0g_trace"]`}},
+	"duplicate key in field":       {clear: map[string]string{"note": `{"a":1,"a":2}`}},
+	"lone surrogate":               {clear: map[string]string{"note": `"\ud800"`}},
+	"number out of range":          {clear: map[string]string{"note": `1e400`}},
+	"big trace added":              {after: map[string]string{"x_0g_trace": `"` + strings.Repeat("a", 100<<10) + `"`}},
+	"small bound trace":            {clear: map[string]string{"x_0g_trace": `{"a":1}`}, e2ee: map[string]string{"unbound_fields": ""}},
+	"big bound trace":              {clear: map[string]string{"x_0g_trace": wideObject(5000)}, e2ee: map[string]string{"unbound_fields": ""}},
+	"Unbound_fields frees trace":   {clear: map[string]string{"x_0g_trace": wideObject(5000)}, e2ee: map[string]string{"unbound_fields": `[]`, "Unbound_fields": `["x_0g_trace"]`}},
+	"sealed set duplicated":        {e2ee: map[string]string{"sealed_fields": `["output","output"]`}},
+	"sealed set empty name":        {e2ee: map[string]string{"sealed_fields": `["output",""]`}},
+	"sealed set empty":             {e2ee: map[string]string{"sealed_fields": `[]`}},
+	"sealed set a string":          {e2ee: map[string]string{"sealed_fields": `"output"`}},
+	"sealed _e2ee":                 {sealed: map[string]string{"output": `{}`, "_e2ee": `{}`}},
+	"unbound null entry":           {e2ee: map[string]string{"unbound_fields": `[null]`}},
+	"X_0g_trace beside":            {clear: map[string]string{"X_0g_trace": `{}`}},
+	"v null":                       {e2ee: map[string]string{"v": `null`}},
+	"final null":                   {e2ee: map[string]string{"final": `null`}},
+	"cleartext near limit":         {clear: map[string]string{"note": `"` + strings.Repeat("a", 15<<10) + `"`}},
+	"cleartext over limit":         {clear: map[string]string{"note": `"` + strings.Repeat("a", 17<<10) + `"`}},
+	"wide object":                  {clear: map[string]string{"note": wideObject(5000)}},
+	"junk _e2ee members":           {e2ee: map[string]string{"x_junk": `"` + strings.Repeat("a", 17<<10) + `"`}},
 }
 
 // toolFrameAccepted are the only cases a conforming client accepts.
@@ -569,6 +634,9 @@ var toolFrameAccepted = map[string]bool{
 	"honest": true, "trace added": true, "zero units": true, "extra cleartext field": true,
 	"extra sealed field": true, "unknown member": true, "no unbound set": true,
 	"big trace added": true, "cleartext near limit": true, "small bound trace": true,
+	"smallest plaintext": true, "smallest two fields": true,
+	"invalid-UTF-8 name": true, "multi-byte name": true, "two invalid bytes": true,
+	"quote name": true, "control name": true, "newline name": true, "fullwidth name": true,
 }
 
 // MatchToolResponse refuses a sealed response exactly when the client's opener
@@ -594,5 +662,42 @@ func TestMatchToolResponseAgreesWithTheOpener(t *testing.T) {
 	}
 	if accepted < 5 {
 		t.Errorf("only %d cases accepted: the corpus no longer tests agreement", accepted)
+	}
+}
+
+// toolCleartextCount counts a message the way SPEC §7.8 defines the bound,
+// independently of validateToolCleartextSize: every top-level name and raw
+// value, less the raw `ciphertext` value inside `_e2ee`.
+func toolCleartextCount(t *testing.T, msg map[string]json.RawMessage) int {
+	t.Helper()
+	n := 0
+	for k, v := range msg {
+		n += len(k) + len(v)
+	}
+	var e map[string]json.RawMessage
+	if err := json.Unmarshal(msg[e2eeKey], &e); err != nil {
+		t.Fatal(err)
+	}
+	return n - len(e["ciphertext"])
+}
+
+// The bound is inclusive at 16 KiB, and it is the same at the enclave and the
+// router.
+func TestToolCleartextBoundIsExact(t *testing.T) {
+	_, base := toolEnvCase{clear: map[string]string{"note": `""`}}.build(t)
+	pad := maxToolCleartext - toolCleartextCount(t, base)
+	for _, tc := range []struct {
+		pad    int
+		accept bool
+	}{{pad, true}, {pad + 1, false}} {
+		priv, env := toolEnvCase{clear: map[string]string{"note": `"` + strings.Repeat("a", tc.pad) + `"`}}.build(t)
+		if got := toolCleartextCount(t, env); got != maxToolCleartext+tc.pad-pad {
+			t.Fatalf("premise: count %d", got)
+		}
+		_, openErr := OpenRequestFor(ProfileTool, priv, env)
+		checkErr := CheckToolRequest(env)
+		if (openErr == nil) != tc.accept || (checkErr == nil) != tc.accept {
+			t.Errorf("count %d: enclave err = %v, check err = %v, want accepted = %v", toolCleartextCount(t, env), openErr, checkErr, tc.accept)
+		}
 	}
 }
