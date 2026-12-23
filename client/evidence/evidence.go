@@ -130,6 +130,10 @@ type Config struct {
 	// certificate comparison is an identity check against the quote, not a PKI
 	// decision, so the handshake deliberately does not depend on this.
 	Roots *x509.CertPool
+	// Revocation, when set, checks the served certificate against its CA's CRL
+	// (protocol/GATEWAY-EVIDENCE.md §6.4; NewRevocationChecker). A revoked
+	// certificate fails Pass. Nil: not checked, and Report.Revocation stays nil.
+	Revocation RevocationChecker
 	// AppCompose, when non-nil, is the app-compose.json bytes to check the quote's
 	// compose_hash against — an operator's deploy record, a release asset, or a copy
 	// pulled from the platform by hand. It takes precedence over BaseDomain.
@@ -453,6 +457,12 @@ type Report struct {
 	// deployment; not acceptable when auditing an endpoint you do not control.
 	ChainTrustErr error
 
+	// Revocation is the served certificate's CRL check (§6.4 of the gateway evidence
+	// spec), when Config.Revocation is set and a certificate was served. A revoked
+	// certificate fails Pass; an unknown one is the caller's to weigh, as chain
+	// trust is.
+	Revocation *RevocationCheck
+
 	// Code is the code-identity result: which configuration — and therefore which
 	// container images — the CVM booted (step 7). Only the checks the caller asked
 	// for are performed; see CodeIdentity.
@@ -654,14 +664,17 @@ func (c *Checker) note(rep *Report) string {
 	return strings.Join(notes, "; ")
 }
 
-// Pass reports whether every enforced check succeeded. Chain trust is deliberately
-// excluded — callers decide whether an untrusted chain is acceptable (it is, for an
+// Pass reports whether every enforced check succeeded, and that the served certificate
+// is not revoked when that was checked. Chain trust is deliberately excluded — callers decide whether an untrusted chain is acceptable (it is, for an
 // ACME-staging smoke test) by consulting ChainTrustErr.
 func (r Report) Pass() bool {
 	if r.ManifestErr != nil || r.QuoteErr != nil || r.BindingErr != nil || r.CertErr != nil {
 		return false
 	}
 	if !r.CertMatch.OK() || !r.Code.OK() || !r.OSImage.OK() {
+		return false
+	}
+	if r.Revocation != nil && r.Revocation.State == RevocationRevoked {
 		return false
 	}
 	if len(r.Files) == 0 {
@@ -1102,6 +1115,11 @@ func (c *Checker) checkServedCert(ctx context.Context, sess *session, host, name
 	rep.CertNotAfter = leaf.NotAfter
 	rep.CertMatch = compareCert(leaf, bundle)
 	rep.ChainTrustErr = verifyChainTrust(leaf, served[1:], name, c.cfg.Roots)
+	if c.cfg.Revocation != nil {
+		candidates := append(append([]*x509.Certificate(nil), served[1:]...), bundle...)
+		rc := c.cfg.Revocation(ctx, leaf, candidates)
+		rep.Revocation = &rc
+	}
 }
 
 // compareCert classifies the served leaf against the bundle chain. See CertMatch

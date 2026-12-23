@@ -618,3 +618,30 @@ func TestReportGateway_NoFallbackNoteWhenDiscovered(t *testing.T) {
 		t.Errorf("a healthy run carries the fallback hint:\n%s", out.String())
 	}
 }
+
+// The served certificate's CRL check (GATEWAY-EVIDENCE §6.4): revoked fails the run,
+// undecided leaves it incomplete, clear changes nothing, and not running it by request
+// is said on screen without making the run incomplete.
+func TestReportGateway_Revocation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rc   *evidence.RevocationCheck
+		code int
+		line string
+	}{
+		{"revoked", &evidence.RevocationCheck{State: evidence.RevocationRevoked, Detail: "revoked by the CA at 2026-12-23T10:00:00Z (cessationOfOperation)"}, 1, "✗ revocation         revoked by the CA"},
+		{"unknown", &evidence.RevocationCheck{State: evidence.RevocationUnknown, Detail: "CRL not obtained: timeout"}, 3, "- revocation         CRL not obtained"},
+		{"clear", &evidence.RevocationCheck{State: evidence.RevocationClear, Detail: "not on the CA's CRL"}, 0, "✓ revocation         not on the CA's CRL"},
+		{"not checked", nil, 0, "- revocation         not checked (-no-revocation)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := passing()
+			rep.Revocation = tc.rc
+			var out bytes.Buffer
+			code := reportGateway(context.Background(), &out, stubEvidence{rep: rep}, "pc-gateway.test", false, false, expectSource{}, chainCheck{})
+			if code != tc.code || !strings.Contains(out.String(), tc.line) {
+				t.Fatalf("exit %d, want %d; output lacks %q:\n%s", code, tc.code, tc.line, out.String())
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/certcheck"
+	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 )
 
 func TestCertArg(t *testing.T) {
@@ -99,5 +100,30 @@ func TestCertJSONKeepsStdoutClean(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "is not a directory") {
 		t.Errorf("stderr %q", stderr.String())
+	}
+}
+
+// A revoked certificate fails the run; an attested one whose revocation could not be
+// decided makes it incomplete; an expired one, which no CRL covers, does not.
+func TestCertCode(t *testing.T) {
+	rc := func(s evidence.RevocationState) *evidence.RevocationCheck { return &evidence.RevocationCheck{State: s} }
+	for _, tc := range []struct {
+		res  evidence.CertResult
+		want int
+	}{
+		{evidence.CertResult{Status: evidence.Attested}, 0},
+		{evidence.CertResult{Status: evidence.Attested, Revocation: rc(evidence.RevocationClear)}, 0},
+		{evidence.CertResult{Status: evidence.Attested, Revocation: rc(evidence.RevocationExpired)}, 0},
+		{evidence.CertResult{Status: evidence.Attested, Revocation: rc(evidence.RevocationUnknown)}, 3},
+		{evidence.CertResult{Status: evidence.Revoked, Revocation: rc(evidence.RevocationRevoked)}, 1},
+		{evidence.CertResult{Status: evidence.AttestationFailed, Revocation: rc(evidence.RevocationUnknown)}, 1},
+		{evidence.CertResult{Status: evidence.AttestationIncomplete, Revocation: rc(evidence.RevocationClear)}, 3},
+	} {
+		if got := certCode(tc.res); got != tc.want {
+			t.Errorf("%s with %+v: %d, want %d", tc.res.Status, tc.res.Revocation, got, tc.want)
+		}
+	}
+	if got := worstStatus([]certcheck.Report{{Status: "attestation_incomplete"}, {Status: "revoked"}}); got != "revoked" {
+		t.Errorf("worst of incomplete and revoked: %s", got)
 	}
 }

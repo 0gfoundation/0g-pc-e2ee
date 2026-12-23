@@ -19,8 +19,33 @@ var StepTitles = [len(evidence.StepNames)]string{"evidence", "quote", "binding",
 type Report struct {
 	Domain     string         `json:"domain"`
 	CertSHA256 string         `json:"cert_sha256"`
-	Status     string         `json:"status"`  // attested, attestation_incomplete, attestation_failed, no_record
+	Status     string         `json:"status"`  // attested, attestation_incomplete, attestation_failed, no_record, revoked
 	Records    []RecordReport `json:"records"` // passing records first: the status rests on them
+	// Revocation is the check against the CA's CRL (§6.4), when it ran: it needs a
+	// record holding the certificate, and is skipped by -no-revocation.
+	Revocation *RevocationReport `json:"revocation,omitempty"`
+}
+
+// RevocationReport is a certificate's §6.4 result.
+type RevocationReport struct {
+	State      string `json:"state"` // not_revoked, revoked, unknown, expired
+	URL        string `json:"url,omitempty"`
+	RevokedAt  string `json:"revoked_at,omitempty"`
+	Reason     string `json:"reason,omitempty"` // RFC 5280 CRLReason name
+	ThisUpdate string `json:"this_update,omitempty"`
+	NextUpdate string `json:"next_update,omitempty"`
+	Detail     string `json:"detail"`
+}
+
+// NewRevocationReport converts a §6.4 result; nil for nil.
+func NewRevocationReport(rc *evidence.RevocationCheck) *RevocationReport {
+	if rc == nil {
+		return nil
+	}
+	return &RevocationReport{
+		State: string(rc.State), URL: rc.URL, RevokedAt: rfc3339(rc.RevokedAt), Reason: rc.Reason,
+		ThisUpdate: rfc3339(rc.ThisUpdate), NextUpdate: rfc3339(rc.NextUpdate), Detail: rc.Detail,
+	}
 }
 
 // Document is the whole output of `pcverify cert -json`: the reports and what produced
@@ -31,8 +56,9 @@ type Document struct {
 	Domain       string   `json:"domain"`
 	Environment  string   `json:"environment,omitempty"` // the registry's environment, when known
 	GeneratedAt  string   `json:"generated_at"`
-	Online       bool     `json:"online"` // whether quotes were also checked against today's collateral
-	Status       string   `json:"status"` // the worst certificate's
+	Online       bool     `json:"online"`     // whether quotes were also checked against today's collateral
+	Revocation   bool     `json:"revocation"` // whether certificates were checked against their CA's CRL
+	Status       string   `json:"status"`     // the worst certificate's
 	Certificates []Report `json:"certificates"`
 }
 
@@ -97,7 +123,8 @@ type ApprovalReport struct {
 
 // NewReport converts a result.
 func NewReport(res evidence.CertResult) Report {
-	rep := Report{Domain: res.Domain, CertSHA256: res.CertSHA256, Status: string(res.Status), Records: []RecordReport{}}
+	rep := Report{Domain: res.Domain, CertSHA256: res.CertSHA256, Status: string(res.Status), Records: []RecordReport{},
+		Revocation: NewRevocationReport(res.Revocation)}
 	recs := append([]evidence.RecordResult(nil), res.Records...)
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].Outcome == evidence.Pass && recs[j].Outcome != evidence.Pass })
 	for _, r := range recs {

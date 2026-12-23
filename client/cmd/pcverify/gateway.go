@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ type gatewayConfig struct {
 	noCloudAPI         bool
 	noEndpointCompose  bool
 	noDNSDiscovery     bool
+	noRevocation       bool
 	osImagesPath       string
 	expectComposePath  string
 	releases           int
@@ -124,6 +126,9 @@ func newEvidenceChecker(ctx context.Context, out io.Writer, g gatewayConfig) (*e
 		NoEndpointCompose: g.noEndpointCompose,
 		NoDNSDiscovery:    g.noDNSDiscovery,
 	}
+	if !g.noRevocation {
+		cfg.Revocation = evidence.NewRevocationChecker(&http.Client{Timeout: g.timeout}, nil)
+	}
 	if p := strings.TrimSpace(g.osImagesPath); p != "" {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -213,6 +218,11 @@ func incompleteReason(rep evidence.Report, expect expectSource) string {
 	// untrusted host wrote. An empty allowlist reports "not pinned" and passes.
 	if !rep.OSImage.Configured {
 		return "the OS image was not pinned"
+	}
+	// A revoked certificate fails Pass; one whose status could not be decided is a
+	// check that did not run.
+	if rc := rep.Revocation; rc != nil && rc.State == evidence.RevocationUnknown {
+		return "whether the CA revoked the served certificate could not be decided"
 	}
 	// Mirrors reportCodeIdentity's branches, in its order.
 	code := rep.Code
@@ -333,6 +343,19 @@ func reportGateway(ctx context.Context, out io.Writer, ec evidenceChecker, domai
 		fmt.Fprintf(out, "%s chain trust        %v (waived: -allow-untrusted-cert)\n", mark(true), rep.ChainTrustErr)
 	default:
 		fmt.Fprintf(out, "%s chain trust        %v\n", mark(false), rep.ChainTrustErr)
+	}
+	// The served certificate against its CA's CRL (GATEWAY-EVIDENCE §6.4): a release
+	// that has been retired has its certificates revoked, so a revoked one is a fail.
+	switch rc := rep.Revocation; {
+	case rc == nil && rep.CertErr == nil:
+		fmt.Fprintf(out, "- revocation         not checked (-no-revocation)\n")
+	case rc == nil:
+	case rc.State == evidence.RevocationRevoked:
+		fmt.Fprintf(out, "%s revocation         %s\n", mark(false), rc.Detail)
+	case rc.State == evidence.RevocationClear:
+		fmt.Fprintf(out, "%s revocation         %s\n", mark(true), rc.Detail)
+	default:
+		fmt.Fprintf(out, "- revocation         %s\n", rc.Detail)
 	}
 
 	// Step 6 — the OS image that enforces step 7's binding. The boot-chain registers

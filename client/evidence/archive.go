@@ -46,6 +46,8 @@ const (
 	AttestationIncomplete Status = "attestation_incomplete"
 	AttestationFailed     Status = "attestation_failed"
 	NoRecord              Status = "no_record"
+	// Revoked: the CA has revoked the certificate (§6.4), whatever its records say.
+	Revoked Status = "revoked"
 )
 
 // Step names, in order (§6.2).
@@ -108,6 +110,10 @@ type ArchiveConfig struct {
 	// OSImages are the approved OS images (§8 stand-in). Empty leaves V4 incomplete
 	// when the stand-in decides.
 	OSImages []OSImage
+	// Revocation, when set, checks the certificate against its CA's CRL (§6.4): leaf,
+	// and the certificates its records carry, one of which should be its issuer. Nil:
+	// not checked (tests, offline runs); CertResult.Revocation is then nil.
+	Revocation func(leaf *x509.Certificate, candidates []*x509.Certificate) RevocationCheck
 	// Registry, when set, checks a record against the registry (§8) for a certificate
 	// issued at issued (zero: the leaf embeds no SCT). It decides V4 and V6 for every
 	// certificate it covers; the stand-in decides the rest. Nil: the stand-in decides
@@ -149,6 +155,10 @@ type RecordResult struct {
 	// the registry's verdict, or nil for the stand-in.
 	ComposeApproval *registry.Verdict
 	OSImageApproval *registry.Verdict
+
+	// chain is the record's certificate file, leaf first, once V1 has found that it
+	// holds the certificate under test: where §6.4 looks for the issuer.
+	chain []*x509.Certificate
 }
 
 // CertResult is the verification of one certificate (§6.3).
@@ -156,6 +166,9 @@ type CertResult struct {
 	Domain, CertSHA256 string
 	Status             Status
 	Records            []RecordResult
+	// Revocation is the §6.4 check, when it ran: it needs a record holding the
+	// certificate, and ArchiveConfig.Revocation.
+	Revocation *RevocationCheck
 }
 
 // VerifyArchivedCert verifies the certificate with SHA-256 certSHA256 for domain from
@@ -185,7 +198,35 @@ func VerifyArchivedCert(fsys fs.FS, domain, certSHA256 string, cfg ArchiveConfig
 		res.Records = append(res.Records, verifyRecord(fsys, domain, certSHA256, q.Name(), cfg))
 	}
 	res.Status = certStatus(res.Records)
+	if cfg.Revocation != nil {
+		if leaf, candidates := revocationInput(res.Records); leaf != nil {
+			rc := cfg.Revocation(leaf, candidates)
+			res.Revocation = &rc
+			if rc.State == RevocationRevoked {
+				res.Status = Revoked
+			}
+		}
+	}
 	return res, nil
+}
+
+// revocationInput is the certificate under test and every other certificate its
+// records carry, from the records whose V1 found the certificate. Anyone can file a
+// record, so a record's chain is only a list of candidates: §6.4 takes as issuer the
+// one whose key verifies the leaf.
+func revocationInput(recs []RecordResult) (*x509.Certificate, []*x509.Certificate) {
+	var leaf *x509.Certificate
+	var candidates []*x509.Certificate
+	for _, r := range recs {
+		if len(r.chain) == 0 {
+			continue
+		}
+		if leaf == nil {
+			leaf = r.chain[0]
+		}
+		candidates = append(candidates, r.chain[1:]...)
+	}
+	return leaf, candidates
 }
 
 // certStatus aggregates record outcomes (§6.3).
@@ -272,6 +313,7 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 		if c := hex.EncodeToString(certSum[:]); c != certDir {
 			return failf("filed under certificate %s but holds %s", certDir, c)
 		}
+		r.chain = chain
 		if q := hex.EncodeToString(quoteSum[:]); q != quoteDir {
 			return failf("filed under quote %s but holds %s", quoteDir, q)
 		}
