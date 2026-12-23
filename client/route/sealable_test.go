@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -180,6 +181,39 @@ func TestSealable_KeepsTheFirstAnswer(t *testing.T) {
 	cands, err := slNew(t, s).Resolve(context.Background(), endpoint.Chat, wire.Request{})
 	if err != nil || cands.Len() != 1 {
 		t.Errorf("Resolve = %v, %v; want the TEE provider", cands, err)
+	}
+}
+
+// Supply lines alone in the first answer are already an answer: nobody to seal to, so the
+// request goes the way its caller chose. Asking for a provider ranked behind them must not
+// turn that into a failure, nor hold it up when the router hangs.
+func TestSealable_SupplyLinesStandWhenAskingAgainFails(t *testing.T) {
+	for name, again := range map[string]http.HandlerFunc{
+		"rate limited": slError(429, "rate_limit_exceeded"),
+		"5xx":          slError(500, "internal_error"),
+		"policy":       slError(503, "routing_policy_unavailable"),
+		"hangs": func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body) // or the server does not notice the client leaving
+			<-r.Context().Done()
+		},
+	} {
+		for permits, want := range map[bool]error{true: core.ErrNoEncryptedProvider, false: core.ErrNoSealableProvider} {
+			t.Run(fmt.Sprintf("%s, plaintext permitted %v", name, permits), func(t *testing.T) {
+				t.Parallel()
+				s := &slRouter{ranked: slAddrs("00000000", 2), again: again}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*morePreviewTimeout)
+				defer cancel()
+				if permits {
+					ctx = core.WithPlaintextPermitted(ctx)
+				}
+				_, err := core.NewWithResolver(slNew(t, s)).Complete(ctx, wire.Request{
+					"model": json.RawMessage(`"m"`), "messages": json.RawMessage(`[{"role":"user","content":"hi"}]`),
+				})
+				if !errors.Is(err, want) {
+					t.Errorf("err = %v, want %v", err, want)
+				}
+			})
+		}
 	}
 }
 
