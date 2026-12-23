@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,6 +17,111 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 )
+
+// Every tool loop label takes a value from its fixed set (design v3 L2): a
+// round is clamped, and anything outside a set is "other", so no caller can
+// grow a label's values.
+func TestToolLoopLabelsAreBounded(t *testing.T) {
+	count := func(c prometheus.Counter, do func()) float64 {
+		before := testutil.ToFloat64(c)
+		do()
+		return testutil.ToFloat64(c) - before
+	}
+	for _, tc := range []struct {
+		round int
+		label string
+	}{{-1, "0"}, {0, "0"}, {3, "3"}, {6, "6"}, {99, "6"}} {
+		c := toolLoopCalls.WithLabelValues("web-search", "success", tc.label)
+		if got := count(c, func() { ToolLoopCall("web-search", "success", tc.round) }); got != 1 {
+			t.Errorf("round %d: label %q counted %v", tc.round, tc.label, got)
+		}
+	}
+	if got := count(toolLoopCalls.WithLabelValues("other", "other", "1"), func() { ToolLoopCall("model", "a query", 1) }); got != 1 {
+		t.Errorf("a call of no tool, with an unknown outcome: counted %v as other/other", got)
+	}
+	if got := count(toolLoopResults.WithLabelValues("completed", "", "2", "true", "chat"), func() { ToolLoopResult("completed", "", 2, true, "chat") }); got != 1 {
+		t.Errorf("a completed result: %v", got)
+	}
+	if got := count(toolLoopResults.WithLabelValues("other", "other", "6", "false", "other"), func() { ToolLoopResult("glm-5", "E99", 42, false, "responses") }); got != 1 {
+		t.Errorf("a result outside every set: %v", got)
+	}
+	if got := count(toolLoopFailedCharged.WithLabelValues("maybe", "E12", "true", "messages"), func() { ToolLoopFailedCharged("maybe", "E12", true, "messages") }); got != 1 {
+		t.Errorf("a failed charged request: %v", got)
+	}
+	for _, tool := range []string{ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse} {
+		for _, reason := range []string{ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable} {
+			if got := count(toolRefusals.WithLabelValues(tool, reason), func() { ToolResponseRefusal(tool, reason) }); got != 1 {
+				t.Errorf("%s %s: counted %v", tool, reason, got)
+			}
+		}
+	}
+	if got := count(toolRefusals.WithLabelValues("other", "other"), func() { ToolResponseRefusal(ToolKindModel, "because") }); got != 1 {
+		t.Errorf("a refusal of no tool, for an unknown reason: %v", got)
+	}
+	if got := count(toolRefusals.WithLabelValues("web-fetch", "other"), func() { ToolResponseRefusal("web-fetch", "because") }); got != 1 {
+		t.Errorf("an unknown reason: %v", got)
+	}
+	if got := count(toolRefusals.WithLabelValues("other", "unusable"), func() { ToolResponseRefusal("glm-5", "unusable") }); got != 1 {
+		t.Errorf("an unknown tool: %v", got)
+	}
+}
+
+// A failed request's call is counted, and its cost added under its currency;
+// a cost in no currency of the set, or none, is counted as unknown instead of
+// being added (design v3 L7 question 3).
+func TestToolLoopFailedCall(t *testing.T) {
+	calls := toolLoopFailedCalls.WithLabelValues("web-search", "charged")
+	cost := toolLoopFailedCost.WithLabelValues("web-search", "usd")
+	unknown := toolLoopFailedCostUnknown.WithLabelValues("web-search")
+	c0, k0, u0 := testutil.ToFloat64(calls), testutil.ToFloat64(cost), testutil.ToFloat64(unknown)
+	ToolLoopFailedCall("web-search", "charged", "usd", 1500)
+	ToolLoopFailedCall("web-search", "charged", "usd", 0)
+	ToolLoopFailedCall("web-search", "charged", "", 0)
+	ToolLoopFailedCall("web-search", "charged", "eur", 7)
+	ToolLoopFailedCall("web-search", "charged", "usd", math.NaN())
+	ToolLoopFailedCall("web-search", "charged", "usd", math.Inf(1))
+	ToolLoopFailedCall("web-search", "charged", "usd", math.Inf(-1))
+	ToolLoopFailedCall("web-search", "charged", "usd", -2)
+	if got := testutil.ToFloat64(calls) - c0; got != 8 {
+		t.Errorf("calls +%v, want 8", got)
+	}
+	if got := testutil.ToFloat64(cost) - k0; got != 1500 {
+		t.Errorf("usd cost +%v, want 1500 (NaN, ±Inf and a negative cost add nothing)", got)
+	}
+	// An unknown currency adds nothing: no cost series outside the set.
+	ch := make(chan prometheus.Metric, 64)
+	toolLoopFailedCost.Collect(ch)
+	close(ch)
+	for m := range ch {
+		var pb dto.Metric
+		if err := m.Write(&pb); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range pb.GetLabel() {
+			if l.GetName() == "currency" && !toolCurrencies[l.GetValue()] {
+				t.Errorf("a cost series for currency %q", l.GetValue())
+			}
+		}
+	}
+	if got := testutil.ToFloat64(unknown) - u0; got != 6 {
+		t.Errorf("unknown cost calls +%v, want 6", got)
+	}
+}
+
+// The tool loop's two gauges are on /metrics whether or not a tool is on, so
+// a panel reads 0 rather than no data (design v3 K6a). They are one of the two
+// additions a gateway with no tool on shows on /metrics, the other being the
+// route label "/v1/tools/" (TestRouteLabel); a counter with no series
+// shows nothing.
+func TestToolLoopGaugesAreServed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, name := range []string{"zg_gateway_tool_loop_inflight ", "zg_gateway_tool_loop_inflight_limit "} {
+		if !strings.Contains(rec.Body.String(), "\n"+name) {
+			t.Errorf("/metrics has no %s", name)
+		}
+	}
+}
 
 // RouteLabel must map only the known served routes to themselves and collapse
 // everything else to "other", so a raw (possibly caller-controlled or sensitive)
@@ -37,6 +143,20 @@ func TestRouteLabel(t *testing.T) {
 		"/evidences/quote.json":          "/evidences/",
 		"/evidences/cert-example.io.pem": "/evidences/",
 		"/evidences/../etc/passwd":       "/evidences/",
+		"/v1/tools":                      "other",      // the catalog, forwarded in the clear as on main
+		"/v1/tools/web-fetch":            "/v1/tools/", // refused by the gateway, caller-chosen
+		"/v1/tools/file-parse":           "/v1/tools/",
+		"/v1/tools/":                     "/v1/tools/",
+		"//v1/Tools/x":                   "/v1/tools/",
+		"/V1/Tools":                      "/v1/tools/", // not the catalog's spelling
+		"/V1/Tools/Web-Search/":          "/v1/tools/",
+		"/v1/toolset":                    "other", // another name, forwarded as on main
+		"/v1/tools-x":                    "other", // not under /v1/tools/: forwarded as on main
+		"/v1/tools.":                     "other",
+		"/v1/tools;x/run":                "other",
+		"/v1/tools ":                     "other",
+		"/evidences/../v1/tools/run":     "/evidences/", // the evidence route's, which comes first
+		"/v1/tool":                       "other",
 		"/evidencesfoo":                  "other", // prefix match must not be a substring match
 	}
 	// Every sealed surface gets its own label — asserted over the table so a new

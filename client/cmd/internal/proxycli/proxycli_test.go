@@ -2,15 +2,22 @@ package proxycli
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +25,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
 // testLogger discards output; the shutdown tests assert on serve's return value
@@ -511,3 +519,126 @@ func TestCleartextProviders(t *testing.T) {
 		}
 	}
 }
+
+// ServesTools builds a client for each tool named, under that tool's row, and
+// none for a tool not named (design v3 K2); without it, or in direct-broker
+// mode, there are none. The surfaces' clients are what they are without it.
+func TestBuildToolClients(t *testing.T) {
+	// A router that answers no preview and lists no provider, recording what
+	// each was asked: the preview's model names the row a client is for, and
+	// the catalog queries are what the warmer warms.
+	var mu sync.Mutex
+	var previews, listings []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/routing/preview"):
+			var body struct {
+				Model       string `json:"model"`
+				ServiceType string `json:"service_type"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			previews = append(previews, body.ServiceType+"/"+body.Model)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v1/providers"):
+			listings = append(listings, r.URL.RawQuery)
+			_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			return
+		}
+		http.Error(w, "no", http.StatusBadRequest)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		tools  []string
+		want   []string
+		verify bool
+		// more is a second ServesTools call after the first.
+		more []string
+	}{
+		{"not asked", nil, nil, nil, false, nil},
+		{"none named", nil, []string{}, nil, false, nil},
+		{"a second call with none", nil, []string{"web-search"}, []string{"web-search"}, false, []string{}},
+		{"a second call with names", nil, []string{"web-search"}, []string{"web-fetch"}, false, []string{"web-fetch"}},
+		{"one", []string{"-verify-responses", "-attest"}, []string{"web-search"}, []string{"web-search"}, true, nil},
+		{"two of three", []string{"-attest"}, []string{"web-fetch", "file-parse"}, []string{"web-fetch", "file-parse"}, false, nil},
+		{"all", nil, []string{"web-search", "web-fetch", "file-parse"}, []string{"web-search", "web-fetch", "file-parse"}, false, nil},
+		{"an unknown name", nil, []string{"web_search"}, nil, false, nil},
+		{"direct-broker mode", []string{"-provider-url", "https://broker.example/v1"}, []string{"web-search"}, nil, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("t", flag.ContinueOnError)
+			f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
+			if err := fs.Parse(append([]string{"-router-url", srv.URL}, tc.args...)); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if f.VerifiesResponses() != tc.verify {
+				t.Errorf("VerifiesResponses = %v", f.VerifiesResponses())
+			}
+			opts := []BuildOption{Serves(endpoint.All...)}
+			if tc.tools != nil {
+				opts = append(opts, ServesTools(tc.tools...))
+			}
+			if tc.more != nil {
+				opts = append(opts, ServesTools(tc.more...))
+			}
+			built := f.Build("test", testLogger(), opts...)
+			if len(built.ToolClients) != len(tc.want) {
+				t.Fatalf("tool clients %v, want %v", built.ToolClients, tc.want)
+			}
+			for _, name := range tc.want {
+				c := built.ToolClients[name]
+				if c == nil {
+					t.Errorf("no %s client", name)
+					continue
+				}
+				// The client is that tool's row: its preview names the tool.
+				mu.Lock()
+				previews = nil
+				mu.Unlock()
+				req := wire.Request{"tool": json.RawMessage(strconv.Quote(name)), "input": json.RawMessage(`{}`)}
+				_ = c.Sealable(context.Background(), req)
+				mu.Lock()
+				got := previews
+				mu.Unlock()
+				if len(got) == 0 || got[0] != "tool/"+name {
+					t.Errorf("%s client previews %v, want tool/%s", name, got, name)
+				}
+			}
+			if tc.name != "direct-broker mode" && len(built.Clients) != len(endpoint.All) {
+				t.Errorf("%d surface clients", len(built.Clients))
+			}
+			// The warmer (on under -attest) lists the enabled tools' providers,
+			// one canonical_id each, and no other tool's nor the whole type.
+			if built.router == nil || !slices.Contains(tc.args, "-attest") {
+				return
+			}
+			mu.Lock()
+			listings = nil
+			mu.Unlock()
+			built.router.WarmOnce(context.Background(), noEndpoints{})
+			mu.Lock()
+			var tools []string
+			for _, q := range listings {
+				v, _ := url.ParseQuery(q)
+				if v.Get("service_type") == "tool" {
+					tools = append(tools, v.Get("canonical_id"))
+				}
+			}
+			mu.Unlock()
+			if !slices.Equal(tools, tc.want) {
+				t.Errorf("warmer listed tool canonical_ids %q, want %q", tools, tc.want)
+			}
+		})
+	}
+}
+
+// noEndpoints resolves no provider.
+type noEndpoints struct{}
+
+func (noEndpoints) ServiceInfo(context.Context, string) (chain.ServiceInfo, error) {
+	return chain.ServiceInfo{}, errors.New("none")
+}
+
+func (noEndpoints) Services(context.Context) ([]chain.Service, error) { return nil, nil }

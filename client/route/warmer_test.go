@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 )
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -600,5 +604,300 @@ func TestWarmer_DuplicateServiceTypesAreEnumeratedOnce(t *testing.T) {
 	}
 	if len(hits) != len(want) {
 		t.Errorf("enumerated %d distinct service types (%v), want %d (%v)", len(hits), hits, len(want), want)
+	}
+}
+
+// addrResolver resolves the addresses it lists and fails the rest.
+type addrResolver map[string]string
+
+func (a addrResolver) ServiceInfo(_ context.Context, addr string) (chain.ServiceInfo, error) {
+	if u, ok := a[addr]; ok {
+		return chain.ServiceInfo{URL: u, Signer: qvSignerStr, Acknowledged: true}, nil
+	}
+	return chain.ServiceInfo{}, errors.New("not registered")
+}
+
+func (addrResolver) Services(context.Context) ([]chain.Service, error) { return nil, nil }
+
+// countingResolver is addrResolver counting the lookups of each address.
+type countingResolver struct {
+	addrResolver
+	mu   sync.Mutex
+	hits map[string]int
+}
+
+func (c *countingResolver) ServiceInfo(ctx context.Context, addr string) (chain.ServiceInfo, error) {
+	c.mu.Lock()
+	c.hits[addr]++
+	c.mu.Unlock()
+	return c.addrResolver.ServiceInfo(ctx, addr)
+}
+
+func (c *countingResolver) count(addr string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hits[addr]
+}
+
+// An extra warm list's providers are prepared, but readiness is what it would
+// be without them: here no chat provider can be used, and a usable tool
+// provider does not make the gateway ready, nor moves a warmer counter. Only
+// the canonical ids named are warmed, not the service type's every provider; a
+// provider listed under both is warmed once, as the counted one; a catalog
+// that cannot list the extra one fails nothing.
+func TestWarmer_ExtraWarmModelsAreWarmedNotCounted(t *testing.T) {
+	var quotes atomic.Int32
+	var toolStatus atomic.Int32
+	var asked sync.Map // canonical_id values asked of the tool type
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/providers", func(w http.ResponseWriter, r *http.Request) {
+		type entry struct {
+			Address     string `json:"address"`
+			CanonicalID string `json:"canonical_id,omitempty"`
+		}
+		q := r.URL.Query()
+		var data []entry
+		switch q.Get("service_type") {
+		case DefaultServiceType:
+			data = []entry{{Address: "0xa"}}
+		case "tool":
+			if toolStatus.Load() != 0 {
+				http.Error(w, "boom", int(toolStatus.Load()))
+				return
+			}
+			asked.Store(q.Get("canonical_id"), true)
+			// A catalog that does not filter on canonical_id: the warmer drops
+			// the entry that names another tool, and the one that names none.
+			data = []entry{{Address: "0xT", CanonicalID: "web-search"}, {Address: "0xA", CanonicalID: "web-search"},
+				{Address: "0xF", CanonicalID: "web-fetch"}, {Address: "0xE"}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	})
+	mux.HandleFunc("GET /v1/quote", func(w http.ResponseWriter, r *http.Request) {
+		quotes.Add(1)
+		_, _ = w.Write([]byte(`{"quote":"00"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	// The chat provider 0xa cannot be resolved; the tool providers can.
+	res := &countingResolver{addrResolver: addrResolver{"0xT": srv.URL, "0xA": srv.URL, "0xF": srv.URL, "0xE": srv.URL}, hits: map[string]int{}}
+	reg := &countingRegistry{signer: qvSignerStr, ack: true}
+
+	r := New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithOnChainVerification(reg, false, discardLogger()),
+		WithWarmServiceTypes(DefaultServiceType), WithExtraWarmModels("tool", "web-search"))
+	r.logger = discardLogger()
+	okBefore, failedBefore := providerRefreshes(t, "ok"), providerRefreshes(t, "endpoint_failed")
+	signerBefore := signerRefreshes(t)
+	r.WarmOnce(context.Background(), res)
+	if s := r.WarmState(); s.Ready != 0 || s.Total != 1 {
+		t.Errorf("WarmState = %+v, want Ready 0 of 1: the tool provider is not counted", s)
+	}
+	if _, ok := asked.Load("web-search"); !ok {
+		t.Error("the catalog was not asked for canonical_id=web-search")
+	}
+	if quotes.Load() != 1 || res.count("0xT") != 1 || atomic.LoadInt32(&reg.refreshes) != 1 {
+		t.Errorf("quotes %d, 0xT resolved %d, signers refreshed %d: want the tool provider warmed once",
+			quotes.Load(), res.count("0xT"), atomic.LoadInt32(&reg.refreshes))
+	}
+	// Another tool's provider is not warmed, nor one that names no tool, and
+	// one the counted list has already (0xa, here as 0xA) is not warmed again
+	// as an extra one.
+	if res.count("0xF") != 0 || res.count("0xE") != 0 || res.count("0xA") != 0 {
+		t.Errorf("resolved 0xF %d times, 0xE %d times, 0xA %d times, want none", res.count("0xF"), res.count("0xE"), res.count("0xA"))
+	}
+	// Nor is it in the warmer's metrics: only the chat provider's failure is,
+	// and the tool provider's signer refresh is in none.
+	if ok, failed := providerRefreshes(t, "ok")-okBefore, providerRefreshes(t, "endpoint_failed")-failedBefore; ok != 0 || failed != 1 {
+		t.Errorf("refreshes counted: ok +%v, endpoint_failed +%v, want +0 and +1 (the chat provider's)", ok, failed)
+	}
+	if got := signerRefreshes(t) - signerBefore; got != 0 {
+		t.Errorf("signer refreshes counted +%v, want +0", got)
+	}
+
+	// Its catalog failing changes nothing the sweep reports.
+	toolStatus.Store(http.StatusInternalServerError)
+	r.WarmOnce(context.Background(), res)
+	if s := r.WarmState(); s.Ready != 0 || s.Total != 1 || s.At.IsZero() {
+		t.Errorf("WarmState = %+v after the extra list failed to list", s)
+	}
+
+	// Listed among the counted types, the same providers would make it ready,
+	// and be counted.
+	r = New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithOnChainVerification(reg, false, discardLogger()),
+		WithWarmServiceTypes(DefaultServiceType, "tool"))
+	r.logger = discardLogger()
+	toolStatus.Store(0)
+	signerBefore = signerRefreshes(t)
+	r.WarmOnce(context.Background(), res)
+	if s := r.WarmState(); s.Ready != 3 || s.Total != 4 {
+		t.Errorf("counted: WarmState = %+v, want Ready 3 of 4", s)
+	}
+	if got := signerRefreshes(t) - signerBefore; got != 3 {
+		t.Errorf("counted: signer refreshes +%v, want +3", got)
+	}
+}
+
+// The extra lists are listed and prepared only once the sweep has published
+// its result, so readiness never waits on them; and a shutdown while they are
+// prepared leaves that result standing.
+func TestWarmer_ExtraWarmModelsAfterTheSweep(t *testing.T) {
+	var toolListed atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/providers", func(w http.ResponseWriter, r *http.Request) {
+		type entry struct {
+			Address     string `json:"address"`
+			CanonicalID string `json:"canonical_id,omitempty"`
+		}
+		var data []entry
+		switch r.URL.Query().Get("service_type") {
+		case DefaultServiceType:
+			data = []entry{{Address: "0xa"}}
+		case "tool":
+			toolListed.Store(true)
+			data = []entry{{Address: "0xT", CanonicalID: "web-search"}, {Address: "0xU", CanonicalID: "web-search"}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	})
+	mux.HandleFunc("GET /v1/quote", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"quote":"00"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	r := New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()),
+		WithWarmServiceTypes(DefaultServiceType), WithExtraWarmModels("tool", "web-search"))
+	r.logger = discardLogger()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var (
+		mu        sync.Mutex
+		atExtra   []WarmState
+		listedYet []bool
+	)
+	res := &hookResolver{addrResolver: addrResolver{"0xa": srv.URL, "0xT": srv.URL, "0xU": srv.URL}, hook: func(addr string) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch addr {
+		case "0xa":
+			listedYet = append(listedYet, toolListed.Load())
+		case "0xT":
+			// The counted result is out before the first extra provider is
+			// prepared, gauge included; then the gateway shuts down.
+			atExtra = append(atExtra, r.WarmState())
+			if g := warmerReadyGauge(t); g != 1 {
+				t.Errorf("ready-providers gauge = %v as the extras start, want 1", g)
+			}
+			cancel()
+		case "0xU":
+			t.Error("an extra provider was prepared after the shutdown")
+		}
+	}}
+	r.WarmOnce(ctx, res)
+	if len(listedYet) != 1 || listedYet[0] {
+		t.Errorf("the extra list was read before the counted providers were prepared (%v)", listedYet)
+	}
+	if len(atExtra) != 1 || atExtra[0].Ready != 1 || atExtra[0].Total != 1 || atExtra[0].At.IsZero() {
+		t.Fatalf("WarmState as the extras start = %+v, want the sweep's result, Ready 1 of 1", atExtra)
+	}
+	if s := r.WarmState(); s.Ready != 1 || s.Total != 1 || !s.At.Equal(atExtra[0].At) {
+		t.Errorf("WarmState after a shutdown among the extras = %+v, want %+v", s, atExtra[0])
+	}
+}
+
+// warmerReadyGauge is the ready-providers gauge, as /metrics shows it.
+func warmerReadyGauge(t *testing.T) float64 {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	m := regexp.MustCompile(`(?m)^zg_gateway_warmer_ready_providers (\S+)$`).FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		t.Fatal("no warmer_ready_providers gauge in /metrics")
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// hookResolver is addrResolver calling hook before each lookup.
+type hookResolver struct {
+	addrResolver
+	hook func(addr string)
+}
+
+func (h *hookResolver) ServiceInfo(ctx context.Context, addr string) (chain.ServiceInfo, error) {
+	h.hook(addr)
+	return h.addrResolver.ServiceInfo(ctx, addr)
+}
+
+// The extra warm lists, as the option builds them: empty values dropped,
+// each list once, calls adding up.
+func TestWithExtraWarmModels(t *testing.T) {
+	r := New("http://router.invalid", WithExtraWarmModels("tool", "web-search", "", "web-search"),
+		WithExtraWarmModels("tool", "file-parse"), WithExtraWarmModels("", "x"))
+	want := []extraWarmList{{"tool", "web-search"}, {"tool", "file-parse"}}
+	if !slices.Equal(r.extraWarm, want) {
+		t.Errorf("extraWarm = %v, want %v", r.extraWarm, want)
+	}
+}
+
+// signerRefreshes is the warmer's signer refresh counter, every result
+// summed, as /metrics shows it.
+func signerRefreshes(t *testing.T) float64 {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	re := regexp.MustCompile(`(?m)^zg_gateway_warmer_signer_refreshes_total\{result="[^"]*"\} (\S+)$`)
+	sum := 0.0
+	for _, m := range re.FindAllStringSubmatch(rec.Body.String(), -1) {
+		v, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum += v
+	}
+	return sum
+}
+
+// providerRefreshes is the warmer's per-provider refresh counter for result,
+// as /metrics shows it.
+func providerRefreshes(t *testing.T, result string) float64 {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	re := regexp.MustCompile(`(?m)^zg_gateway_warmer_provider_refreshes_total\{result="` + result + `"\} (\S+)$`)
+	m := re.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// A provider that is never sealed to is counted as a refresh that failed when a
+// counted sweep reads it, the cleartext check's included, and in nothing when
+// only an extra warm list names it.
+func TestWarmProviderCountsOnlyCountedProviders(t *testing.T) {
+	r := New("http://router.invalid")
+	r.logger = discardLogger()
+	for result, info := range map[string]chain.ServiceInfo{
+		"endpoint_failed": {},
+		"gpu_outside_tee": {URL: "http://provider.invalid", Verifiability: chain.VerifiabilitySPML},
+	} {
+		before := providerRefreshes(t, result)
+		if r.warmProvider(context.Background(), "0xT", info, false) {
+			t.Errorf("%s: prepared", result)
+		}
+		if got := providerRefreshes(t, result) - before; got != 0 {
+			t.Errorf("%s: an extra list's provider counted +%v, want +0", result, got)
+		}
+		r.verifyCleartext(context.Background(), []*cleartextProvider{{address: "0xT", service: info}}, false)
+		if got := providerRefreshes(t, result) - before; got != 1 {
+			t.Errorf("%s: the cleartext check's provider counted +%v, want +1", result, got)
+		}
 	}
 }
