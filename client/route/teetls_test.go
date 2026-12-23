@@ -309,7 +309,7 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || p.AsyncRoute == nil || p.AsyncRoute.Vendor != vendor || len(p.AsyncRoute.Pins) != 1 || p.AsyncRoute.Pins[0] != l.Vendors[vendor][0] || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
+			if err != nil || p.TeeRoute == nil || p.TeeRoute.Vendor != vendor || len(p.TeeRoute.Pins) != 1 || p.TeeRoute.Pins[0] != l.Vendors[vendor][0] || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
 				t.Fatalf("attested signer %q: %v", p.SignerAddr, err)
 			}
 			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", p.EncPubKey)

@@ -170,8 +170,8 @@ func (l *teeLine) materialize(ctx context.Context, p previewProvider, up string,
 	// Refreshing the cache must not change the signer for an in-flight request.
 	vendor := l.vendor(p.ProviderIdentity)
 	return core.Provider{
-		AsyncRoute: &core.AsyncRoutePolicy{Vendor: vendor, Pins: l.Vendors[vendor]},
-		URL:        up, Endpoint: l.Endpoint, Address: p.Address,
+		TeeRoute: &core.TeeRoutePolicy{Vendor: vendor, Pins: l.Vendors[vendor]},
+		URL:      up, Endpoint: l.Endpoint, Address: p.Address,
 		RouterProviderIdentity: p.ProviderIdentity, Model: p.CanonicalID,
 		EncPubKey: q.encPub, SignerAddr: q.signer, BindResponse: true,
 	}, nil

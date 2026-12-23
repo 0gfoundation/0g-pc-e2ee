@@ -130,7 +130,7 @@ func TestAsyncTeeRouteSealed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Provider{EncPubKey: pub, SignerAddr: "0x000000000000000000000000000000000000dEaD", AsyncRoute: &AsyncRoutePolicy{Vendor: "vendor", Pins: []string{strings.Repeat("a", 64)}}}
+	p := Provider{EncPubKey: pub, SignerAddr: "0x000000000000000000000000000000000000dEaD", TeeRoute: &TeeRoutePolicy{Vendor: "vendor", Pins: []string{strings.Repeat("a", 64)}}}
 	c := NewWithResolver(fixedResolver{listCandidates{p}}, WithEndpoint(endpoint.AsyncImage))
 	req, err := wire.AttachAsyncBind(asyncSubmitReq(), eph)
 	if err != nil {
@@ -147,8 +147,8 @@ func TestAsyncTeeRouteSealed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var policy AsyncRoutePolicy
-	if json.Unmarshal(clear["_teetls_route"], &policy) != nil || policy.Vendor != p.AsyncRoute.Vendor || len(policy.Pins) != 1 || policy.Pins[0] != p.AsyncRoute.Pins[0] {
+	var policy TeeRoutePolicy
+	if json.Unmarshal(clear["_teetls_route"], &policy) != nil || policy.Vendor != p.TeeRoute.Vendor || len(policy.Pins) != 1 || policy.Pins[0] != p.TeeRoute.Pins[0] {
 		t.Fatal("incorrect sealed route")
 	}
 	req["_teetls_route"] = json.RawMessage(`{}`)

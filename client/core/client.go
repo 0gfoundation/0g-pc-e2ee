@@ -185,11 +185,11 @@ func resolveErr(err error) error {
 	return &Error{Stage: StageUpstream, Err: fmt.Errorf("resolve provider: %w", err)}
 }
 
-// AsyncRoutePolicy is sent only inside a sealed async submission. The
-// stateless poller has no candidate to compare a later TLS proof against.
-type AsyncRoutePolicy struct {
+// TeeRoutePolicy binds the expected public vendor to a sealed TeeTLS request.
+// Only async jobs need pins in the envelope because polling is stateless.
+type TeeRoutePolicy struct {
 	Vendor string   `json:"vendor"`
-	Pins   []string `json:"pins"`
+	Pins   []string `json:"pins,omitempty"`
 }
 
 // Provider identifies the enclave the client seals to. In production EncPubKey
@@ -210,7 +210,7 @@ type AsyncRoutePolicy struct {
 // RouterProviderIdentity completes that routing pin; see its own comment for why
 // an address alone no longer names one provider row.
 type Provider struct {
-	AsyncRoute *AsyncRoutePolicy
+	TeeRoute   *TeeRoutePolicy
 	URL        string           // OpenAI-shaped endpoint (router or broker) the sealed request POSTs to
 	EncPubKey  crypto.PublicKey // provider HPKE recipient key
 	SignerAddr string           // on-chain TEE signer; sealed into _e2ee.signer_addr, verifies responses
@@ -1043,14 +1043,17 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 	req = withModel(req, provider.Model)
 	req = withStreamUsage(c.ep.Profile, req)
 	fields := c.sealedFieldsFor(req)
-	if c.ep.Profile == wire.ProfileAsyncImage && provider.AsyncRoute != nil {
+	if provider.TeeRoute != nil {
 		const field = "_teetls_route"
-		policy := provider.AsyncRoute
-		if policy.Vendor == "" || len(policy.Pins) == 0 {
-			return nil, fmt.Errorf("missing async route policy")
+		policy := *provider.TeeRoute
+		if policy.Vendor == "" || (c.ep.Profile == wire.ProfileAsyncImage && len(policy.Pins) == 0) {
+			return nil, fmt.Errorf("missing TeeTLS route policy")
 		}
 		if _, exists := req[field]; exists {
-			return nil, fmt.Errorf("reserved async route field")
+			return nil, fmt.Errorf("reserved TeeTLS route field")
+		}
+		if c.ep.Profile != wire.ProfileAsyncImage {
+			policy.Pins = nil
 		}
 		raw, err := json.Marshal(policy)
 		if err != nil {

@@ -1,6 +1,6 @@
 # TeeTLS on the staging Gateway
 
-The checked-in profile is disabled. Keep it disabled for the isolated, fake-key injection rehearsal. Before using real traffic, verify that the Shell enforces the Gateway's intended upstream before forwarding a synchronous prompt. Checking a routing proof after forwarding cannot prevent disclosure to a different upstream.
+The checked-in profile is disabled. Keep it disabled for the isolated, fake-key injection rehearsal. Deploy a matching Shell and Gateway before enabling the line. Both must support the sealed `_teetls_route.vendor` field for synchronous requests. Verify in isolation that rewriting the model to a different public vendor returns HTTP 403 with zero upstream calls.
 
 ## Prepare the trust policy
 
