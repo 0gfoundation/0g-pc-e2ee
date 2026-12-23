@@ -477,7 +477,8 @@ var (
 	// signal, since it means a quote-bound signer disagreed with the chain.
 	// gpu_outside_tee is neither: the chain says the provider's model does not run in a
 	// TEE (SPML), and it is skipped in both modes, counted once per candidate dropped. A
-	// steady rate means the router offers such providers for models this gateway seals.
+	// steady rate means requests for a model only such providers serve, or a router that
+	// does not honour their exclusion (route/sealable.go).
 	onchainGrounding = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "onchain_grounding_total",
 		Help: "On-chain signer grounding attempts by outcome " +

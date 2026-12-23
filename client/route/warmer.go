@@ -356,12 +356,14 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 		// warm. And nothing to publish: its broker's quote would pass every check a
 		// panel shows, and say nothing about the GPU that reads the prompt.
 		metrics.WarmerProviderRefresh("gpu_outside_tee")
+		r.spml.add(addr)
 		if quoteURL, err := deriveQuoteURL(info.URL); err == nil {
 			r.forgetWarmedProviderIdentity(addr, quoteURL)
 		}
 		r.cleartext.warmed(addr)
 		return false
 	}
+	r.spml.remove(addr)
 	prepared = true
 	verified, quoteURL, err := r.refreshQuote(ctx, info.URL)
 	// Tracked apart from prepared, which the on-chain block below also lowers: only

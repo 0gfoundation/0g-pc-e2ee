@@ -22,52 +22,94 @@ import (
 const ProviderBlockHeader = "X-0G-Provider-Block"
 
 const (
-	// maxPreviewsPastSPML is how many more previews one request asks for while every
-	// provider it was offered is one nothing can be sealed to. The router offers 4 at a
-	// time, so this gets past 16 of them ranked ahead of the first that can be.
-	maxPreviewsPastSPML = 3
+	// maxMorePreviews is how many more previews one request asks for to get past providers
+	// nothing can be sealed to. The router offers 4 at a time, so this gets past 16 of them
+	// ranked ahead of the first that can be.
+	maxMorePreviews = 3
 	// gpuLookupTimeout bounds reading where the candidates of one preview run their GPUs.
 	// Usually the signer cache answers. A candidate not read in time stays a candidate:
 	// materialize asks again before anything is sealed to it.
 	gpuLookupTimeout = 3 * time.Second
+	// spmlTTL is how long a provider read as SPML is left out of the first preview without
+	// being read again. The warmer reads the ones it knows more often than that.
+	spmlTTL = 5 * time.Minute
+	// maxKnownSPML leaves a caller most of the router's 100 entries.
+	maxKnownSPML = 32
 )
 
-// sealable drops the previewed candidates nothing can be sealed to: supply lines, and
-// providers whose GPU is outside the TEE (SPML), which the router ranks among the rest.
-//
-// The router offers only its best few. When all of those are dropped and an SPML provider
-// is among them, a TEE provider may be ranked right behind, so it is asked again with the
-// ones it offered excluded, until it offers one that can be sealed to or has nobody left.
-// In that case the list is empty, which core ends as a request nobody could be sealed for:
-// refused, or sent in the clear if the caller permits that.
-func (r *Router) sealable(ctx context.Context, ep endpoint.Endpoint, req wire.Request,
-	offered []previewProvider, transit string) ([]previewProvider, string, error) {
-	out, spml := r.dropGPUOutsideTEE(ctx, dropSupplyLines(offered))
-	if spml == 0 {
-		return out, transit, nil
+// spmlProviders remembers which providers the chain said run their GPU outside the TEE, so
+// that a preview can leave them out from the start. The zero value is empty.
+type spmlProviders struct {
+	mu sync.Mutex
+	at map[string]time.Time // when each was last read, by chain.ProviderKey
+}
+
+func (s *spmlProviders) add(address string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.at == nil {
+		s.at = map[string]time.Time{}
 	}
-	var exclude []string
-	for range maxPreviewsPastSPML {
-		if len(out) > 0 {
-			break
+	s.at[chain.ProviderKey(address)] = time.Now()
+}
+
+func (s *spmlProviders) remove(address string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.at, chain.ProviderKey(address))
+}
+
+// list is the ones read within spmlTTL, sorted, and forgets the others.
+func (s *spmlProviders) list() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for key, at := range s.at {
+		if time.Since(at) >= spmlTTL {
+			delete(s.at, key)
+			continue
 		}
-		had := len(exclude)
-		for _, p := range offered {
-			if key := chain.ProviderKey(p.Address); isAddress(key) && !slices.Contains(exclude, key) {
-				exclude = append(exclude, key)
-			}
+		out = append(out, key)
+	}
+	slices.Sort(out)
+	return out[:min(len(out), maxKnownSPML)]
+}
+
+// previewSealable previews req and returns the candidates that can be sealed to: not supply
+// lines, and not providers whose GPU is outside the TEE (SPML), both of which the router
+// ranks among the rest.
+//
+// The router offers only its best few, so each of those takes the place of one that can be
+// sealed to. The SPML providers already known are therefore excluded from the start, and
+// when one not known turns up, or nobody that can be sealed to does, the router is asked
+// again without the ones dropped. If it then has nobody left the list is empty, which core
+// ends as a request nobody could be sealed for: refused, or sent in the clear if the caller
+// permits that.
+func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req wire.Request) ([]previewProvider, string, error) {
+	exclude := r.spml.list()
+	offered, transit, err := r.previewExcluding(ctx, ep, req, exclude)
+	if len(exclude) > 0 && err != nil && noOtherProvider(err) {
+		// Either only they serve this model or the request is at fault; without them
+		// excluded the router tells which.
+		offered, transit, err = r.previewTransit(ctx, ep, req)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	out, lines, spml := r.dropUnsealable(ctx, offered)
+	for range maxMorePreviews {
+		more := notIn(spml, exclude)
+		if len(out) == 0 {
+			more = append(more, notIn(lines, exclude)...)
 		}
-		if len(exclude) == had {
-			break // the router does not honour the header
+		if len(more) == 0 {
+			break // nobody new to get past, or the router does not honour the header
 		}
-		h := core.ForwardedHeadersFrom(ctx).Clone()
-		if h == nil {
-			h = http.Header{}
-		}
-		BlockProviders(h, exclude)
-		more, t, err := r.previewTransit(core.WithForwardedHeaders(ctx, h), ep, req)
+		exclude = append(exclude, more...)
+		var t string
+		offered, t, err = r.previewExcluding(ctx, ep, req, exclude)
 		if err != nil {
-			if noOtherProvider(err) {
+			if len(out) > 0 || noOtherProvider(err) {
 				break
 			}
 			return nil, "", err
@@ -75,24 +117,59 @@ func (r *Router) sealable(ctx context.Context, ep endpoint.Endpoint, req wire.Re
 		if t == core.TransitRequired {
 			transit = t // a veto, whichever answer has it
 		}
-		offered = more
-		out, _ = r.dropGPUOutsideTEE(ctx, dropSupplyLines(offered))
+		var next []previewProvider
+		if next, lines, spml = r.dropUnsealable(ctx, offered); len(next) > 0 {
+			out = next
+		}
 	}
 	return out, transit, nil
 }
 
-// dropGPUOutsideTEE removes the candidates the chain says run their GPU outside a TEE,
-// keeping the order of the rest, and counts them. One the chain could not be read for is
-// kept. Without a registry there is nothing to ask.
-func (r *Router) dropGPUOutsideTEE(ctx context.Context, providers []previewProvider) ([]previewProvider, int) {
-	if r.registry == nil || len(providers) == 0 {
-		return providers, 0
+// previewExcluding is previewTransit with exclude added to the providers the caller
+// excludes.
+func (r *Router) previewExcluding(ctx context.Context, ep endpoint.Endpoint, req wire.Request, exclude []string) ([]previewProvider, string, error) {
+	if len(exclude) > 0 {
+		h := core.ForwardedHeadersFrom(ctx).Clone()
+		if h == nil {
+			h = http.Header{}
+		}
+		BlockProviders(h, exclude)
+		ctx = core.WithForwardedHeaders(ctx, h)
+	}
+	return r.previewTransit(ctx, ep, req)
+}
+
+// notIn is the well-formed addresses of providers that list does not have, each once.
+func notIn(providers []previewProvider, list []string) (out []string) {
+	for _, p := range providers {
+		if key := chain.ProviderKey(p.Address); isAddress(key) && !slices.Contains(list, key) && !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// dropUnsealable splits providers into the ones that can be sealed to, in their order, the
+// supply lines, and the ones the chain says run their GPU outside a TEE, which it counts and
+// remembers. One the chain could not be read for is kept. Without a registry there is
+// nothing to ask.
+func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider) (out, lines, spml []previewProvider) {
+	out = dropSupplyLines(providers)
+	if len(out) < len(providers) {
+		for _, p := range providers {
+			if isSupplyLine(p.Address) {
+				lines = append(lines, p)
+			}
+		}
+	}
+	if r.registry == nil || len(out) == 0 {
+		return out, lines, nil
 	}
 	lctx, cancel := context.WithTimeout(ctx, gpuLookupTimeout)
 	defer cancel()
-	outside := make([]bool, len(providers))
+	outside := make([]bool, len(out))
 	var wg sync.WaitGroup
-	for i, p := range providers {
+	for i, p := range out {
 		if !isAddress(p.Address) {
 			continue
 		}
@@ -103,15 +180,17 @@ func (r *Router) dropGPUOutsideTEE(ctx context.Context, providers []previewProvi
 		}()
 	}
 	wg.Wait()
-	out := providers[:0:0]
-	for i, p := range providers {
+	var kept []previewProvider
+	for i, p := range out {
 		if outside[i] {
 			metrics.OnChainGrounding(string(groundingGPUOutsideTEE))
+			r.spml.add(p.Address)
+			spml = append(spml, p)
 			continue
 		}
-		out = append(out, p)
+		kept = append(kept, p)
 	}
-	return out, len(providers) - len(out)
+	return kept, lines, spml
 }
 
 // gpuOutsideTEE reports whether the chain says the provider runs its GPU outside a TEE. As
