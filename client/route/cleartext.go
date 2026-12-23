@@ -38,7 +38,7 @@ import (
 // CleartextProviders is what the gateway's cleartext proxy asks about providers.
 type CleartextProviders interface {
 	// Blocked lists the providers a cleartext request must not be routed to, sorted.
-	// It is empty unless the check is enforced.
+	// It is empty without WithProviderEnforce.
 	Blocked() []string
 	// Served counts a cleartext response by the verdict on the provider the router
 	// says answered it.
@@ -80,10 +80,9 @@ func (v cleartextVerdict) refused() bool {
 
 // cleartextGate is CleartextProviders over a Router's records.
 type cleartextGate struct {
-	router  *Router
-	enforce bool
-	logger  *slog.Logger
-	now     func() time.Time
+	router *Router
+	logger *slog.Logger
+	now    func() time.Time
 
 	mu sync.Mutex
 	// fleet is the last completed sweep's catalog, without the supply lines, by
@@ -105,12 +104,12 @@ type cleartextProvider struct {
 // CleartextProviders turns on the check for cleartext requests and returns it. It judges
 // from what the warmer records, so it is meaningful only on a Router whose warmer runs,
 // with quote and on-chain verification and provider records. Call it before the warmer
-// starts. Without enforce it only counts and logs.
-func (r *Router) CleartextProviders(enforce bool, logger *slog.Logger) CleartextProviders {
+// starts. Without WithProviderEnforce it only counts and logs.
+func (r *Router) CleartextProviders(logger *slog.Logger) CleartextProviders {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	r.cleartext = &cleartextGate{router: r, enforce: enforce, logger: logger, now: time.Now}
+	r.cleartext = &cleartextGate{router: r, logger: logger, now: time.Now}
 	return r.cleartext
 }
 
@@ -167,7 +166,7 @@ func (g *cleartextGate) swept(ctx context.Context, addrs []string, gpuOutsideTEE
 	if list := strings.Join(refused, " "); list != g.logged {
 		g.logged = list
 		g.logger.Warn("providers that do not pass the provider checks for cleartext requests changed",
-			"enforce", g.enforce, "count", len(refused), "providers", list)
+			"enforce", g.router.providerEnforce, "count", len(refused), "providers", list)
 	}
 }
 
@@ -200,7 +199,7 @@ func (g *cleartextGate) judge(p *cleartextProvider) cleartextVerdict {
 }
 
 func (g *cleartextGate) Blocked() []string {
-	if !g.enforce {
+	if !g.router.providerEnforce {
 		return nil
 	}
 	g.mu.Lock()

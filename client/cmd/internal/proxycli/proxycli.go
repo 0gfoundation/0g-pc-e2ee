@@ -274,7 +274,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 		runtimeReleases: fs.Bool("runtime-releases", envBool(env("RUNTIME_RELEASES"), true),
 			fmt.Sprintf("with -attest, judge the broker build each provider's CVM runs now (its RTMR3 runtime records) against the broker's signed release provenance (client/provenance/policy.json), fetching it from ghcr.io and Sigstore's trust root from tuf-repo-cdn.sigstore.dev in the background; observed and logged, and a gate only under -provider-enforce. false for a host with no egress to those (env %s)", env("RUNTIME_RELEASES"))),
 		providerEnforce: fs.Bool("provider-enforce", envBool(env("PROVIDER_ENFORCE"), false),
-			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. Turn it on only once every provider being routed to has a record and is on a release (env %s)", env("PROVIDER_ENFORCE"))),
+			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. In the gateway it covers requests that are not sealed too: the router is told not to send them to a TEE provider that does not pass, which also requires -warm. Turn it on only once every TEE provider has a record and is on a release, those of unsealed models included (env %s)", env("PROVIDER_ENFORCE"))),
 		providerReg: fs.String("provider-registry", envOr(env("PROVIDER_REGISTRY"), ""),
 			fmt.Sprintf("with -attest, judge each provider's compose against the PROVIDER_COMPOSE records of this environment's 0G Private Computer registry: an environment (%s), or a gateway domain pinned to one (%s), so the registry follows the domain the gateway's certificate is for. A domain pinned to none leaves the check off. Observed and logged, and a gate only under -provider-enforce. Empty: off (env %s)", strings.Join(registryEnvironments(), ", "), strings.Join(certcheck.PinnedDomains(), ", "), env("PROVIDER_REGISTRY"))),
 		providerRegRPC: fs.String("provider-registry-rpc-url", envOr(env("PROVIDER_REGISTRY_RPC_URL"), ""),
@@ -346,23 +346,20 @@ func (b *Built) ProviderIdentities() route.ProviderIdentitySource {
 
 // CleartextProviders applies the provider checks to the requests a binary forwards
 // unsealed (route/cleartext.go); only the gateway forwards any. Call it before
-// StartWarmer, whose sweeps it judges from.
+// StartWarmer, whose sweeps it judges from. -provider-enforce makes it a gate, as it does
+// the checks on sealed requests.
 //
-// It returns nil when there is nothing to judge from: no registry (-provider-registry),
-// or no warmer. enforce is refused there, and without -provider-enforce: that brings the
-// rest of what the verdicts need, and a gateway that seals to a provider it would not
-// forward to has the two the wrong way round.
-func (b *Built) CleartextProviders(enforce bool, logger *slog.Logger) (route.CleartextProviders, error) {
-	judges := b.router != nil && b.checksProviders && b.resolver != nil && b.warmInterval > 0
-	switch {
-	case enforce && !b.providerEnforce:
-		return nil, errors.New("requires -provider-enforce (sealed requests come first)")
-	case enforce && !judges:
-		return nil, errors.New("requires -warm (the warmer verifies the providers it judges)")
-	case !judges:
+// It returns nil when there is nothing to judge from: no registry (-provider-registry), or
+// no warmer. Under -provider-enforce, which brings the registry, a missing warmer is an
+// error instead: the gate would cover sealed requests and silently not the others.
+func (b *Built) CleartextProviders(logger *slog.Logger) (route.CleartextProviders, error) {
+	if b.router == nil || !b.checksProviders || b.resolver == nil || b.warmInterval <= 0 {
+		if b.providerEnforce {
+			return nil, errors.New("-provider-enforce requires -warm here (requests that are not sealed are judged by what the warmer verified)")
+		}
 		return nil, nil
 	}
-	return b.router.CleartextProviders(enforce, logger), nil
+	return b.router.CleartextProviders(logger), nil
 }
 
 // BuildOption states something about the BINARY that Build cannot infer from the

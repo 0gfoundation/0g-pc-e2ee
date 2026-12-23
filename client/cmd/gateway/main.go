@@ -201,11 +201,6 @@ func main() {
 		"send a \"0g/auto\" request that the chosen model refused as too long, or for a parameter it does not take, "+
 			"once more to another model. A request that was sealed may then go out in the clear, if the router picks a model "+
 			"this gateway does not seal, unless encrypted_transit=required applies to it (env ZG_GATEWAY_AUTO_RETRY)")
-	providerEnforceCleartext := flag.Bool("provider-enforce-cleartext", proxycli.EnvBool("ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT", false),
-		"apply -provider-enforce to requests this gateway does not seal too: tell the router not to send them to a TEE "+
-			"provider with no registry record in force, or whose other checks do not pass. Off, such responses are only "+
-			"counted and logged. Turn it on only once every TEE provider has a record, those of unsealed models included; "+
-			"requires -provider-enforce and -warm (env ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT)")
 	// Directory holding the public attestation evidence bundle to serve at
 	// /evidences/ — in the TEE deployment, the `evidences` volume dstack-ingress
 	// writes, mounted read-only. Empty (the default) mounts no such route, which is
@@ -509,9 +504,9 @@ func main() {
 	// record by) or -attest off (nothing verified).
 	providerIdentities := built.ProviderIdentities()
 
-	cleartextProviders, err := built.CleartextProviders(*providerEnforceCleartext, logger)
+	cleartextProviders, err := built.CleartextProviders(logger)
 	if err != nil {
-		logger.Error("-provider-enforce-cleartext " + err.Error())
+		logger.Error(err.Error())
 		exit(1)
 	}
 

@@ -623,13 +623,12 @@ services:
       # gate, fail-closed. OFF: no provider's compose is admitted yet, so it would refuse
       # the whole fleet. Needs ZG_GATEWAY_ONCHAIN_ENFORCE (above), which binds the address
       # the record is keyed by. README "Provider identity" says when to turn it on.
-      # - "ZG_GATEWAY_PROVIDER_ENFORCE=true"
       #
-      # The same rule for requests this gateway does NOT seal (a model outside
+      # It covers requests this gateway does NOT seal too (a model outside
       # ZG_GATEWAY_SEAL_MODELS): the router is told not to send them to a TEE provider that
-      # does not pass. OFF: those providers have no record yet either. Such responses are
-      # counted by verdict in the meantime. Needs ZG_GATEWAY_PROVIDER_ENFORCE.
-      # - "ZG_GATEWAY_PROVIDER_ENFORCE_CLEARTEXT=true"
+      # does not pass. So those models' providers need a record as well before this is on;
+      # until then their responses are counted by verdict.
+      # - "ZG_GATEWAY_PROVIDER_ENFORCE=true"
     volumes:
       # Identity in, read-only, as a plain JSON file — deliberately not the
       # guest-agent socket, which also derives keys and issues quotes.
