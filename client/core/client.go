@@ -129,6 +129,17 @@ type Error struct {
 	// only on a tool row, and where it always was (a 200 that is not an event
 	// stream); ResponseMeta.AnswerHeader has it on every row.
 	Unusable bool
+	// Unfinished says the call got a 200 but the caller's context (its
+	// deadline, or the caller gone) ended it before the answer was complete.
+	// Complete sets it when that context cuts the body being read, or the §8
+	// signature being fetched; CompleteStream only when it cuts the stream's
+	// §8 signature being fetched. A stream the caller's context cuts while its
+	// frames are still being read ends in a plain StageUpstream Error with
+	// neither Unfinished nor Unusable set (design v3 §9, PR3 待办).
+	// It is no answer to judge (the call may have been charged; design v3
+	// T2): a caller that tells a deadline from a bad answer reads it before
+	// Unusable, which a verification cut so also sets, as it always did.
+	Unfinished bool
 
 	// answerHeader is the response header of the attempt this error is the
 	// answer of, nil when it got none (ResponseMeta.AnswerHeader). Unlike
@@ -156,6 +167,12 @@ func (e *Error) Source() string {
 // that tool, only of others. Nothing was sent.
 var ErrNoToolProvider = errors.New("the route preview offered no provider of this tool")
 
+// ErrToolResponseMembers: on a tool row, a 200 whose body has more top-level
+// members than the tool profile allows (wire.CheckToolMembers), refused before
+// it was decoded and not tried on another provider. It comes as an Error with
+// Unusable set: the router answered, and charges a tool row before its 200.
+var ErrToolResponseMembers = errors.New("the tool response has too many top-level members")
+
 func stageErr(stage string, err error) error { return &Error{Stage: stage, Err: err} }
 
 // unusableErr is a StageUpstream failure of a 200, with Error.Unusable set. On
@@ -168,6 +185,17 @@ func (c *Client) unusableErr(h http.Header, err error) error {
 		e.Header = h.Clone()
 	}
 	return e
+}
+
+// unfinishedIf is err, an *Error, marked Unfinished when cut is true: a
+// verification the caller's context ended before it concluded (verifyOutcome's
+// UpstreamCanceled).
+func unfinishedIf(cut bool, err error) error {
+	var e *Error
+	if cut && errors.As(err, &e) {
+		e.Unfinished = true
+	}
+	return err
 }
 
 // answerHeaderOf is the answerHeader of the *Error in err's chain, if any.
@@ -1069,9 +1097,9 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// surfaced to the caller (Body / passthrough), so a broken or hostile
 		// upstream must not force an unbounded read. (The 2xx sealed body below is
 		// intentionally unbounded — a completion can legitimately be large — but on
-		// a tool row.) Fall back only on a transient status (429 / 5xx), and on a
-		// tool row or under WithoutRetryAfterAnswer only on one that cannot have
-		// been charged.
+		// a tool row, and for a caller that bounds it, WithResponseLimit.) Fall
+		// back only on a transient status (429 / 5xx), and on a tool row or under
+		// WithoutRetryAfterAnswer only on one that cannot have been charged.
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamErrorBytes))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
 		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Answer: true, Header: resp.Header.Clone(),
@@ -1102,11 +1130,23 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// A tool's answer has a size it cannot honestly exceed (endpoint.
 		// Endpoint.MaxResponseBytes): read no more than that, and refuse one
 		// past it as a 200 that cannot be used. Every other row reads its 200
-		// whole, as before: a completion can be large.
+		// whole, as before (a completion can be large), unless the caller
+		// bounds it (WithResponseLimit).
 		respBody, err = io.ReadAll(io.LimitReader(resp.Body, c.ep.MaxResponseBytes+1))
 		if err == nil && int64(len(respBody)) > c.ep.MaxResponseBytes {
 			outcome = UpstreamBody
 			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("tool response is larger than %d bytes", c.ep.MaxResponseBytes))
+		}
+	} else if limit := responseLimit(parent); limit > 0 {
+		// The caller bounds what it holds (WithResponseLimit): a 200 past it
+		// is one it cannot use.
+		respBody, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err == nil && int64(len(respBody)) > limit {
+			outcome = UpstreamBody
+			// Not tried again, with or without WithoutRetryAfterAnswer: the
+			// router may have charged for this 200, and another provider's
+			// would be charged too.
+			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("provider response is larger than %d bytes", limit))
 		}
 	} else {
 		respBody, err = io.ReadAll(resp.Body)
@@ -1119,11 +1159,23 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// on canceledBy either way).
 		outcome = upstreamFailureOutcome(parent, ctx, err, UpstreamBody)
 		if canceledBy(parent) {
-			return nil, retry, &Error{Stage: StageUpstream, Err: fmt.Errorf("read provider response: %w", err), answerHeader: resp.Header.Clone()}
+			return nil, retry, &Error{Stage: StageUpstream, Err: fmt.Errorf("read provider response: %w", err), Unfinished: true, answerHeader: resp.Header.Clone()}
 		}
 		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("read provider response: %w", err))
 	}
 
+	if c.ep.Tool != "" {
+		// A tool's answer comes from a provider, which is not trusted: count its
+		// top-level members on the bytes before decoding them (wire.CheckToolMembers,
+		// design v3 L5a), since decoding many small members costs many times the
+		// body's size. A body that is not a JSON object at all is left to the
+		// decode below, as on every row. Either refusal is final on a tool row
+		// (retry is false there): the 200 was charged.
+		if err := wire.CheckToolMembers(respBody); err != nil && !errors.Is(err, wire.ErrNotJSONObject) {
+			outcome = UpstreamUndecodable
+			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("%w: %w", ErrToolResponseMembers, err))
+		}
+	}
 	var sealedResp wire.Response
 	if err := json.Unmarshal(respBody, &sealedResp); err != nil {
 		// A 2xx whose body will not decode/open is a provider fault with nothing
@@ -1150,7 +1202,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	if c.verifyEnabled() {
 		if vo, err := c.verifyNonStream(ctx, provider, resp.Header, sealed, sealedResp); err != nil {
 			outcome = verifyOutcome(parent, ctx, vo)
-			return nil, false, c.unusableErr(resp.Header, err)
+			return nil, false, unfinishedIf(outcome == UpstreamCanceled, c.unusableErr(resp.Header, err))
 		}
 	}
 	// Surface this response's ZG-Res-Key handle (and header block) to a caller that

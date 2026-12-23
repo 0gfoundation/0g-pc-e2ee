@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
@@ -37,6 +38,21 @@ func WithResponseVerification(fetch SignatureFetcher, recover proof.RecoverFunc)
 		c.sigFetcher = fetch
 		c.recover = recover
 	}
+}
+
+// VerifiesResponses reports whether this client verifies every sealed
+// response's §8 signature (WithResponseVerification). The gateway's tool loop
+// runs only on clients that do: without it nothing authenticates a response's
+// `tool`, nor that an enclave produced the response at all.
+func (c *Client) VerifiesResponses() bool { return c != nil && c.verifyEnabled() }
+
+// Endpoint is the row this client seals for (WithEndpoint): a tool row names
+// its tool in Tool. A nil client has none (the zero Endpoint).
+func (c *Client) Endpoint() endpoint.Endpoint {
+	if c == nil {
+		return endpoint.Endpoint{}
+	}
+	return c.ep
 }
 
 // verifyEnabled reports whether response verification is configured.
