@@ -138,6 +138,77 @@ streams **plaintext** back to the browser over the in-enclave TLS. In the
 0-client-code model the gateway does **not** re-seal to the browser (there is no
 browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path only.
 
+### 5.5 Server-side tools: what is in place
+
+Server tools (`0g:web_search`, `0g:web_fetch`, files) are to run in the gateway's
+own tool loop, so that for a sealed request neither the conversation, the queries,
+the pages nor the files reach the router in the clear (contract v2). The loop itself
+is not in this build; what is, and what it changes:
+
+**Turning a tool on.** Only by name, in `-seal-models` (`ZG_GATEWAY_SEAL_MODELS`):
+`tool:web_search`, `tool:web_fetch`, `tool:file_parse`, or `tool:*` for all three,
+beside the chat models it is for. `*` turns on no tool, and may stand beside `tool:`
+entries (`*,tool:web_search`: every model sealed, Web Search on, once a build runs
+the loop; in this build that value fails startup like any `tool:` entry) though still
+not beside a model. A `tool:` entry is never a model name, and any other entry is one,
+`0g:web_search` included, read as before. Startup fails for a `tool:`
+name it does not know, for `tool:` entries beside nothing that seals chat or messages
+(`tool:web_search` alone, `embedding:*,tool:web_search`), and for a tool this build
+cannot run, which in this build is every one. A list with no `tool:` entry, the
+default `*` included, means what it did.
+
+**`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
+forwarded through the catch-all as before. Every other method, path and spelling in
+the namespace (`POST /v1/tools`, `/v1/tools/run`, `/v1/tools/`, `/V1/tools`, `//v1/tools`,
+`/v1%2Ftools`: `/v1/tools` itself and every path under `/v1/tools/`, without regard to
+case, judged on the path as sent and on its cleaned form, and on its spelling for the
+catalog's exact path; `/v1/tools-x`, `/v1/tools.`, `/v1/tools;x/run`, `/v1/tools%20`,
+`/v1/toolsx` and `/v1/tools2` are other paths, forwarded as before) is
+the gateway's own `404 not_found`, whatever `-seal-models` says:
+the body is not read, the connection is closed when one may still be arriving, and
+nothing is forwarded (contract v2 §4.3). A CORS preflight is answered by the CORS
+layer first, as for every path, and a path the evidence route takes (with
+`-evidence-dir`, any path as sent under `/evidences/`, `/evidences/../v1/tools/run`
+among them) is that route's file server's, as on main, and never forwarded. On main a clean spelling of these was forwarded to the
+router, and one the mux would clean (`//v1/tools`, `//v1/tools/run`, `/v1/./tools/run`,
+`/v1/tools/../tools/run`) was answered by main's mux with a `307` redirect to the
+cleaned path, which was then forwarded if followed; here both are the `404`.
+
+**Settings.** `-tool-loop-max-inflight` (default 8; 0: no cap beyond `-max-inflight`),
+`-tool-loop-max-pdf-inflight` (default 4; 0: no cap), `-file-cache-ttl` (default
+`1h0m0s`) and `-file-cache-bytes` (default 268435456; either at 0 turns the cache
+off). A negative value, or a duration that does not parse, fails startup. None turns a
+tool on. Both deploy targets' compose files pass them in as
+`ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`,
+`ZG_GATEWAY_FILE_CACHE_TTL` and `ZG_GATEWAY_FILE_CACHE_BYTES` with these defaults, so
+that turning a tool on later is a change of env file alone; adding them changed both
+measured compose files, and so their hashes.
+
+**Tool clients.** No build runs a tool yet, so none of this happens in this one; it is
+what the code for it does, once a tool is implemented and turned on. With a tool on and
+`-verify-responses`, the gateway will build a client for each tool turned on
+(`endpoint.WebSearch`, `WebFetch`, `FileParse`: sealed under the `tool` profile,
+`POST /v1/tools/run`), and with `-warm` the warmer will prepare the providers of the
+tools turned on, and no other tool's (`service_type=tool`, `canonical_id=<tool>`; an
+entry naming another or no `canonical_id` is dropped), after each sweep has published
+its result and without counting them: `/readyz`, the warm state and the warmer's own
+counters will be what they are without tools (the quote, provider-record and on-chain
+metrics count those providers, as any provider's). A tool client will read at most
+1 MiB (web-search), 2 MiB (web-fetch) or 8 MiB (file-parse) of a 200, and refuse a
+larger answer as unusable.
+
+**Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
+show at 0; the loop's counters (`tool_loop_calls_total`, `tool_loop_results_total`,
+`tool_loop_failed_charged_total`, `tool_loop_failed_calls_total`,
+`tool_loop_failed_cost_total`, `tool_loop_failed_cost_unknown_calls_total`,
+`tool_response_refusals_total`) are registered and show nothing until counted. The
+`route` label of a request whose decoded path is in the namespace but is not exactly
+`/v1/tools` (`/v1/tools/run`, `/V1/tools`, `//v1/tools/x`) is `/v1/tools/` (it was
+`other`); a request for `/v1/tools` itself stays `other`, whatever its method, as does
+`/v1%2Ftools`, which decodes to it. Those gauges and this label are all that /metrics
+of a gateway with no tool on shows and main's did not. The access log is main's: a
+refused request is logged with its path as sent, as on main.
+
 ## 6. Validation plane — details
 
 The validation step answers one question: **"is the endpoint I (or an auditor)

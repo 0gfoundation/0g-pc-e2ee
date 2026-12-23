@@ -67,6 +67,8 @@ func main() {
 		"canonical model id the preview advertises and the responses report (env MOCK_MODEL)")
 	flag.IntVar(&cfg.SignatureCache, "signature-cache", envInt("MOCK_SIGNATURE_CACHE", 1<<16),
 		"how many recent response signatures to retain for fetching; the oldest is evicted past this, so a sustained load cannot grow the fixture's memory without bound. Keep it well ABOVE peak concurrency: a signature evicted before the gateway fetches it surfaces as a fail-closed verification error that looks like a gateway fault (env MOCK_SIGNATURE_CACHE)")
+	flag.BoolVar(&cfg.Plaintext, "plaintext", envBool("MOCK_PLAINTEXT", false),
+		"answer an unsealed request on the router's paths in the clear, echoing what it received, as the router would forward it, instead of refusing it as a provider enclave does; for comparing gateways (cmd/gwcompare) (env MOCK_PLAINTEXT)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
