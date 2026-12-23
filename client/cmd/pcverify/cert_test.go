@@ -77,9 +77,42 @@ func TestWorstStatus(t *testing.T) {
 		{rep("attested", "attestation_incomplete"), "attestation_incomplete"},
 		{rep("attestation_incomplete", "no_record", "attestation_failed"), "no_record"},
 		{rep("attestation_failed", "attestation_incomplete"), "attestation_failed"},
+		{rep("attestation_incomplete", "revoked", "attested"), "revoked"},
+		{rep("revoked", "attestation_failed"), "attestation_failed"},
+		{rep("attestation_failed", "revoked"), "attestation_failed"},
+		{rep("revoked", "no_record"), "no_record"},
+		{[]certcheck.Report{{Status: "revoked"}, {Status: "attestation_incomplete",
+			Revocation: &certcheck.RevocationReport{State: "revoked"}}}, "attestation_failed"},
 	} {
 		if got := worstStatus(tc.in); got != tc.want {
 			t.Errorf("%v: %s, want %s", tc.in, got, tc.want)
+		}
+	}
+}
+
+// The document's status and the exit code are read by different consumers and must not
+// disagree, whatever pair of certificates a run holds.
+func TestWorstStatusAgreesWithExitCode(t *testing.T) {
+	var all []evidence.CertResult
+	for _, s := range []evidence.Status{evidence.Attested, evidence.AttestationIncomplete,
+		evidence.AttestationFailed, evidence.NoRecord, evidence.Revoked} {
+		all = append(all, evidence.CertResult{Status: s})
+		for _, r := range []evidence.RevocationState{evidence.RevocationClear, evidence.RevocationExpired,
+			evidence.RevocationUnknown, evidence.RevocationSkipped, evidence.RevocationRevoked} {
+			if s == evidence.Attested && (r.Undecided() || r == evidence.RevocationRevoked) {
+				continue // VerifyArchivedCert does not leave such a certificate attested
+			}
+			all = append(all, evidence.CertResult{Status: s, Revocation: &evidence.RevocationCheck{State: r}})
+		}
+	}
+	for _, a := range all {
+		for _, b := range all {
+			code := worse(certCode(a), certCode(b))
+			status := worstStatus([]certcheck.Report{certcheck.NewReport(a), certcheck.NewReport(b)})
+			if got := statusCode(evidence.Status(status)); got != code {
+				t.Errorf("%s %+v beside %s %+v: status %s means exit %d, the run exits %d",
+					a.Status, a.Revocation, b.Status, b.Revocation, status, got, code)
+			}
 		}
 	}
 }
@@ -121,8 +154,5 @@ func TestStatusCode(t *testing.T) {
 	}
 	if got := certCode(evidence.CertResult{Status: evidence.AttestationIncomplete, Revocation: &evidence.RevocationCheck{State: evidence.RevocationUnknown}}); got != 3 {
 		t.Errorf("incomplete with revocation unknown: %d, want 3", got)
-	}
-	if got := worstStatus([]certcheck.Report{{Status: "attestation_incomplete"}, {Status: "revoked"}}); got != "revoked" {
-		t.Errorf("worst of incomplete and revoked: %s", got)
 	}
 }
