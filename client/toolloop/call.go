@@ -93,6 +93,10 @@ type Call struct {
 	// RequestID, TotalCost and Currency come from the router (Trace, and the
 	// answer's X-Request-ID when the trace names none).
 	RequestID, TotalCost, Currency string
+	// AnswerID is the X-Request-ID header of the call's answer, which an
+	// error the call ends the request with carries (design v3 E11, E14, E15);
+	// not listed.
+	AnswerID string
 	// Trace says the answer carried an x_0g_trace; Billed that it had a
 	// billing with a total_cost and currency of the known shape; NoBilling
 	// that it had none at all, which the router writes only when there was

@@ -140,7 +140,7 @@ func (s *server) scripted(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusOK, map[string]any{"fired": fired.get(r.URL.Query().Get("trace"))})
 			return
 		}
-		if s.cfg.Plaintext && (strings.HasPrefix(r.URL.Path, "/v1/tools") || catalogPath(r)) {
+		if s.cfg.Plaintext && (strings.HasPrefix(r.URL.Path, "/v1/tools") || catalogPath(r)) && !sealedToolRun(r) {
 			catalogEcho(w, r)
 			return
 		}
@@ -220,6 +220,19 @@ func (s *server) scripted(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// sealedToolRun reports whether r is a sealed POST /v1/tools/run, a tool call
+// of the gateway's loop (handleTools), which catalogEcho leaves alone. Sealed
+// is read off the body, which is put back.
+func sealedToolRun(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/tools/run" {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes))
+	drain(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return err == nil && isSealed(r, body)
 }
 
 // catalogPath reports whether r is one catalogEcho answers: GET or HEAD
@@ -353,10 +366,29 @@ func plainAnswer(w http.ResponseWriter, r *http.Request, body []byte) {
 	w.Header().Set("X-Provider", "0xmockrouterprovider")
 	path := strings.TrimPrefix(r.URL.Path, "/v1/proxy")
 	path = strings.TrimPrefix(path, "/v1")
+	// A MOCKTOOL script is followed here as on the sealed path (toolscript.go),
+	// for a model behind a broker that sees the conversation in the clear;
+	// streamed rounds included, as the loop streams a chat caller's rounds.
+	var opened map[string]json.RawMessage
+	_ = json.Unmarshal(body, &opened)
+	scriptKey, _ := newChatKey()
 	switch path {
 	case "/chat/completions":
 		msg := map[string]any{"role": "assistant", "content": "plain answer"}
 		usage := map[string]any{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+		calls, results, scripted := script(opened, false)
+		scripted = scripted && scriptKey != ""
+		if req.Stream && scripted {
+			var frames []string
+			for _, ch := range scriptedChatChunks(scriptKey, calls, results, mods(opened)) {
+				frames = append(frames, mustJSON(map[string]any{"id": "chatcmpl-plain", "object": "chat.completion.chunk",
+					"model": req.Model, "choices": ch}))
+			}
+			frames = append(frames, mustJSON(map[string]any{"id": "chatcmpl-plain", "object": "chat.completion.chunk",
+				"model": req.Model, "choices": []any{}, "usage": usage, "x_mock_received": echo}), "[DONE]")
+			sse(w, frames)
+			return
+		}
 		if req.Stream {
 			sse(w, []string{
 				mustJSON(map[string]any{"id": "chatcmpl-plain", "object": "chat.completion.chunk", "model": req.Model,
@@ -369,6 +401,9 @@ func plainAnswer(w http.ResponseWriter, r *http.Request, body []byte) {
 			return
 		}
 		var choices any = []any{map[string]any{"index": 0, "message": msg, "finish_reason": "stop"}}
+		if scripted {
+			choices = scriptedChatChoices(scriptKey, calls, results, mods(opened))
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": "chatcmpl-plain", "object": "chat.completion", "model": req.Model,
 			"choices": choices, "usage": usage, "x_mock_received": echo})
 	case "/messages":
@@ -392,6 +427,9 @@ func plainAnswer(w http.ResponseWriter, r *http.Request, body []byte) {
 		}
 		var content any = []any{map[string]any{"type": "text", "text": "plain answer"}}
 		stop := "end_turn"
+		if calls, results, ok := script(opened, true); ok && scriptKey != "" {
+			content, stop = scriptedAnthropicContent(scriptKey, calls, results)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": "msg_plain", "type": "message", "role": "assistant", "model": req.Model,
 			"content": content, "stop_reason": stop,
 			"usage": map[string]any{"input_tokens": 3, "output_tokens": 2}, "x_mock_received": echo})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
@@ -75,7 +76,12 @@ func (s *server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.serveAnthropicStream(w, r, ephPub, reqH, chatKey)
 		return
 	}
-	s.serveAnthropicMessage(w, r, ephPub, reqH, chatKey)
+	var scripted json.RawMessage
+	stop := ""
+	if calls, results, ok := script(opened, true); ok {
+		scripted, stop = scriptedAnthropicContent(chatKey, calls, results)
+	}
+	s.serveAnthropicMessage(w, r, ephPub, reqH, chatKey, scripted, stop)
 }
 
 // anthropicText is the generated text one frame carries, sized by -chunk-bytes.
@@ -88,7 +94,10 @@ func (s *server) anthropicText() string {
 
 // serveAnthropicMessage answers a non-streaming /v1/messages request: one
 // `message` frame holding the whole content array, sealed, marked final.
-func (s *server) serveAnthropicMessage(w http.ResponseWriter, r *http.Request, ephPub []byte, reqH [32]byte, chatKey string) {
+//
+// scripted, when set, is a scripted round's content (toolscript.go), with its
+// stop reason, answered with the router's x_0g_trace beside the sealed frame.
+func (s *server) serveAnthropicMessage(w http.ResponseWriter, r *http.Request, ephPub []byte, reqH [32]byte, chatKey string, scripted json.RawMessage, stop string) {
 	if !sleep(r.Context(), s.completionDuration()) {
 		return
 	}
@@ -105,6 +114,12 @@ func (s *server) serveAnthropicMessage(w http.ResponseWriter, r *http.Request, e
 		"content": content,
 		"usage":   s.anthropicUsageRaw(),
 	}
+	var unbound []string
+	if scripted != nil {
+		frame["content"] = scripted
+		frame["stop_reason"] = json.RawMessage(strconv.Quote(stop))
+		unbound = []string{"x_0g_trace"}
+	}
 	addSealedEcho(r, frame)
 	// Explicit sealed fields: this profile has no profile-wide default (what a
 	// frame seals is a property of the frame), so nil — which the chat path can
@@ -114,7 +129,7 @@ func (s *server) serveAnthropicMessage(w http.ResponseWriter, r *http.Request, e
 		writeError(w, http.StatusInternalServerError, "resolve sealed fields")
 		return
 	}
-	sealed, err := wire.SealResponseFor(wire.ProfileAnthropic, crypto.PublicKey(ephPub), frame, fields)
+	sealed, err := wire.SealResponseFor(wire.ProfileAnthropic, crypto.PublicKey(ephPub), frame, fields, unbound...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "seal response")
 		return
@@ -131,6 +146,9 @@ func (s *server) serveAnthropicMessage(w http.ResponseWriter, r *http.Request, e
 			return
 		}
 		s.sigs.put(chatKey, s.sign(proof.SignedTextE2EEFromHashes(reqH, respH)))
+	}
+	if scripted != nil {
+		sealed["x_0g_trace"] = mockTrace(chatKey)
 	}
 	w.Header().Set("ZG-Res-Key", chatKey)
 	writeJSON(w, http.StatusOK, sealed)

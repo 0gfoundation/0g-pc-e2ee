@@ -691,11 +691,11 @@ var (
 	}, []string{"kind"})
 	toolLoopInFlight = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_inflight",
-		Help: "Requests the tool loop is serving now.",
+		Help: "Requests holding a tool loop slot now: from the slot taken to the slot given back, which is before the answer is written.",
 	})
 	toolLoopLimit = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_inflight_limit",
-		Help: "The tool loop's own cap on requests served at once; 0 when there is none, including when no tool is on.",
+		Help: "The tool loop's own cap on requests served at once; 0 when there is none: no cap set, no tool on, or the loop cannot run on this gateway.",
 	})
 )
 
@@ -704,7 +704,7 @@ func ToolLoopCall(tool, outcome string, round int) {
 	toolLoopCalls.WithLabelValues(inSet(toolOnlyKinds, tool), inSet(toolOutcomes, outcome), roundLabel(round)).Inc()
 }
 
-// ToolLoopResult counts one loop request as it ends (design v3 L7, N3): its
+// ToolLoopResult counts one loop request as it ends (design v3 L7): its
 // result, the E code it failed with ("" when completed), the round it ended
 // in, whether the caller streamed, and its format.
 func ToolLoopResult(result, failure string, round int, stream bool, format string) {
@@ -734,7 +734,14 @@ func ToolLoopFailedCall(kind, charge, currency string, cost float64) {
 	toolLoopFailedCost.WithLabelValues(kind, currency).Add(cost)
 }
 
-// ToolLoopStarted and ToolLoopFinished bracket one loop request.
+// ToolLoopFailedFreeCall counts one call of such a request whose router trace
+// had no billing at all: the router writes one only when there was something
+// to charge, so it cost nothing (design v3 L7), which is not a cost unknown.
+func ToolLoopFailedFreeCall(kind, charge string) {
+	toolLoopFailedCalls.WithLabelValues(inSet(toolKinds, kind), inSet(toolCharges, charge)).Inc()
+}
+
+// ToolLoopStarted and ToolLoopFinished bracket one loop request's slot.
 func ToolLoopStarted()  { toolLoopInFlight.Inc() }
 func ToolLoopFinished() { toolLoopInFlight.Dec() }
 

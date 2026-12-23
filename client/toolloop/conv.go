@@ -12,6 +12,11 @@ import (
 // Ported from the router's tool loop (web_fetch_tool.go, web_search_tool.go)
 // for both formats; the differences are noted where they are.
 
+// Decode reads a model round's answer as a ModelRound returns it: a JSON
+// object, numbers kept as written, and a chat answer's reasoning_details as
+// the provider wrote them (decodeKeepingDetails, design v3 L5).
+func Decode(b []byte) (map[string]any, error) { return decodeKeepingDetails(b, "message") }
+
 // decodeObject decodes a JSON object keeping numbers as written.
 func decodeObject(b []byte) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
