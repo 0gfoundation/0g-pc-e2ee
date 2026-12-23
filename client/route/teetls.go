@@ -21,6 +21,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
@@ -111,15 +112,14 @@ func parseTeeLines(raw []byte, requiredEnv string, cfg dcap.Config, logger *slog
 				}
 			}
 		}
-		var boot attest.BootChain
-		for _, m := range []struct {
-			s   string
-			dst *[48]byte
-		}{{l.MRTD, &boot.MRTD}, {l.RTMR1, &boot.RTMR1}, {l.RTMR2, &boot.RTMR2}} {
-			if !validDigest(m.s, 48) {
-				return nil, fmt.Errorf("invalid TeeTLS boot pin at index %d", i)
+		for _, reg := range []string{l.MRTD, l.RTMR1, l.RTMR2} {
+			if reg != strings.ToLower(reg) {
+				return nil, fmt.Errorf("invalid TeeTLS boot pin at index %d: expected lowercase hex", i)
 			}
-			hex.Decode(m.dst[:], []byte(m.s))
+		}
+		boot, err := evidence.ParseBootChain(l.MRTD, l.RTMR1, l.RTMR2)
+		if err != nil {
+			return nil, fmt.Errorf("invalid TeeTLS boot pin at index %d: %w", i, err)
 		}
 		v := attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{boot}}, attest.WithMeasurementMode(attest.ModeEnforce), attest.WithQuoteParser(parser))
 		// Dedicated cache per policy: a chain provider's cached quote must never
@@ -190,7 +190,7 @@ func signedBy(text, signature, signer string) bool {
 }
 
 func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.ComposeHashLen]byte, haveHash bool) error {
-	if !haveHash || hex.EncodeToString(composeHash[:]) != l.Compose || len(q.appCompose) == 0 || sha256.Sum256(q.appCompose) != composeHash {
+	if !haveHash || hex.EncodeToString(composeHash[:]) != l.Compose || len(q.appCompose) == 0 || evidence.GateAppCompose(q.appCompose, composeHash) != nil {
 		return errors.New("TeeTLS launch manifest mismatch")
 	}
 

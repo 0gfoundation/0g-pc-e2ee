@@ -86,34 +86,44 @@ func ParseOSImages(raw []byte) ([]OSImage, error) {
 		if strings.TrimSpace(e.Name) == "" {
 			return nil, fmt.Errorf("OS-image allowlist %s: name is required", label)
 		}
-		var bc attest.BootChain
-		for _, reg := range []struct {
-			name string
-			hex  string
-			dst  []byte
-		}{
-			{"mrtd", e.MRTD, bc.MRTD[:]},
-			{"rtmr1", e.RTMR1, bc.RTMR1[:]},
-			{"rtmr2", e.RTMR2, bc.RTMR2[:]},
-		} {
-			b, err := hex.DecodeString(strings.TrimSpace(reg.hex))
-			if err != nil {
-				return nil, fmt.Errorf("OS-image allowlist %s: %s is not hex: %w", label, reg.name, err)
-			}
-			if len(b) != len(reg.dst) {
-				return nil, fmt.Errorf("OS-image allowlist %s: %s is %d bytes, want %d",
-					label, reg.name, len(b), len(reg.dst))
-			}
-			copy(reg.dst, b)
-		}
-		if bc.IsZero() {
-			return nil, fmt.Errorf("OS-image allowlist %s: all registers are zero; a placeholder entry would match an unparsed quote", label)
+		bc, err := ParseBootChain(strings.TrimSpace(e.MRTD), strings.TrimSpace(e.RTMR1), strings.TrimSpace(e.RTMR2))
+		if err != nil {
+			return nil, fmt.Errorf("OS-image allowlist %s: %w", label, err)
 		}
 		out = append(out, OSImage{
 			Name: e.Name, OSImageHash: e.OSImageHash, BootChain: bc,
 		})
 	}
 	return out, nil
+}
+
+// ParseBootChain decodes three 48-byte hex registers and rejects an all-zero
+// placeholder. Callers enforce their own whitespace and case conventions.
+func ParseBootChain(mrtd, rtmr1, rtmr2 string) (attest.BootChain, error) {
+	var bc attest.BootChain
+	for _, reg := range []struct {
+		name string
+		hex  string
+		dst  []byte
+	}{
+		{"mrtd", mrtd, bc.MRTD[:]},
+		{"rtmr1", rtmr1, bc.RTMR1[:]},
+		{"rtmr2", rtmr2, bc.RTMR2[:]},
+	} {
+		b, err := hex.DecodeString(reg.hex)
+		if err != nil {
+			return attest.BootChain{}, fmt.Errorf("%s is not hex: %w", reg.name, err)
+		}
+		if len(b) != len(reg.dst) {
+			return attest.BootChain{}, fmt.Errorf("%s is %d bytes, want %d",
+				reg.name, len(b), len(reg.dst))
+		}
+		copy(reg.dst, b)
+	}
+	if bc.IsZero() {
+		return attest.BootChain{}, fmt.Errorf("all registers are zero; a placeholder entry would match an unparsed quote")
+	}
+	return bc, nil
 }
 
 // OSImageCheck is the result of comparing the verified quote's boot chain against the

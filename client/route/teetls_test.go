@@ -1,8 +1,10 @@
 package route
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,7 +81,7 @@ func TestTeeLinePolicy(t *testing.T) {
 	if _, e := loadTestLines(t, l, l); e == nil {
 		t.Error("duplicate allowed")
 	}
-	for _, change := range []func(*teeLine){
+	for i, change := range []func(*teeLine){
 		func(l *teeLine) { l.Endpoint = "http://insecure.example" },
 		func(l *teeLine) { l.Endpoint += "?other" },
 		func(l *teeLine) { l.Endpoint += "#" },
@@ -89,13 +91,19 @@ func TestTeeLinePolicy(t *testing.T) {
 		},
 		func(l *teeLine) { l.ProofEnv = "" },
 		func(l *teeLine) { l.RTMR2 = "" },
+		func(l *teeLine) { l.MRTD = strings.Repeat("A", 96) },
+		func(l *teeLine) { l.RTMR1 += " " },
+		func(l *teeLine) {
+			zero := strings.Repeat("0", 96)
+			l.MRTD, l.RTMR1, l.RTMR2 = zero, zero, zero
+		},
 		func(l *teeLine) { l.DefaultVendor = "beta" },
 		func(l *teeLine) { l.Vendors = map[string][]string{"alpha": {"bad"}} },
 	} {
 		q := l
 		change(&q)
 		if _, e := loadTestLines(t, q); e == nil {
-			t.Error("invalid policy admitted")
+			t.Errorf("invalid policy mutation %d admitted", i)
 		}
 	}
 }
@@ -199,6 +207,21 @@ func TestTeeLineSignatures(t *testing.T) {
 
 // Replace only the DCAP parser. Exercise report_data decoding, the signed
 // HTTP response, the measured compose hash, cache admission and key refresh.
+func TestTeeLineComposeGate(t *testing.T) {
+	line := testLine(t)
+	for _, raw := range [][]byte{nil, []byte("different manifest")} {
+		hash := sha256.Sum256([]byte("approved"))
+		if raw == nil {
+			// Even a matching digest must not admit an absent manifest.
+			hash = sha256.Sum256(nil)
+		}
+		line.Compose = hex.EncodeToString(hash[:])
+		if err := line.checkQuote(quoteReply{appCompose: raw}, "", hash, true); err == nil || !strings.Contains(err.Error(), "manifest mismatch") {
+			t.Fatalf("expected manifest rejection for %q, got %v", raw, err)
+		}
+	}
+}
+
 func TestTeeLineQuoteSigner(t *testing.T) {
 	l := testLine(t)
 	manifest := []byte("launch")
@@ -212,8 +235,10 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                             string
 		wrongSigner, wrongHash, missingSignature, missingBind, wrongBoot bool
+		valid, stream                                                    bool
 	}{
-		{name: "valid"},
+		{name: "valid", valid: true},
+		{name: "valid stream", valid: true, stream: true},
 		{name: "different boot measurement", wrongBoot: true},
 		{name: "different attested key", wrongSigner: true},
 		{name: "different measured compose", wrongHash: true},
@@ -259,10 +284,20 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			}
 			first := makeReply(1, data)
 			nextData := data
-			nextData[0] = 2
-			nextSigner, _ := teeSign(t, 2, "address")
+			priv, pub, err := crypto.GenerateRecipientKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			copy(nextData[:32], pub)
+			// A Shell restart rotates only the encryption key. Also cover a
+			// replacement that rotates both keys on the streaming path.
+			nextSignerID := byte(1)
+			if tc.stream {
+				nextSignerID = 2
+			}
+			nextSigner, _ := teeSign(t, nextSignerID, "address")
 			copy(nextData[32:52], mustHex(t, nextSigner[2:]))
-			second := makeReply(2, nextData)
+			second := makeReply(nextSignerID, nextData)
 			var hits atomic.Int32
 			var fail atomic.Bool
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +306,7 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 					return
 				}
 				reply := first
-				if hits.Add(1) > 1 && tc.name == "valid" {
+				if hits.Add(1) > 1 && tc.valid {
 					reply = second
 				}
 				if !tc.missingSignature {
@@ -298,12 +333,12 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			router := New("https://unused.invalid", WithTeeLines(lines))
 			router.WarmOnce(t.Context(), nil)
 			state := router.WarmState()
-			if state.Total != 1 || (state.Ready == 1) != (tc.name == "valid") || hits.Load() != 1 {
+			if state.Total != 1 || (state.Ready == 1) != tc.valid || hits.Load() != 1 {
 				t.Fatalf("unexpected offline warm state %+v, hits %d", state, hits.Load())
 			}
 			vendor := "alpha"
 			p, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil)
-			if tc.name != "valid" {
+			if !tc.valid {
 				if err == nil {
 					t.Fatal("accepted invalid quote response")
 				}
@@ -312,8 +347,9 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			if err != nil || p.TeeRoute == nil || p.TeeRoute.Vendor != vendor || len(p.TeeRoute.Pins) != 1 || p.TeeRoute.Pins[0] != l.Vendors[vendor][0] || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
 				t.Fatalf("attested signer %q: %v", p.SignerAddr, err)
 			}
-			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", p.EncPubKey)
-			if err != nil || next.SignerAddr != second.signer || p.SignerAddr != first.signer || next.EncPubKey[0] != 2 || p.EncPubKey[0] != rd[0] {
+			testTeeLineRekey(t, lines, active, priv, tc.stream)
+			next, err := active.materialize(t.Context(), previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil)
+			if hits.Load() != 2 || err != nil || next.SignerAddr != second.signer || p.SignerAddr != first.signer || !bytes.Equal(next.EncPubKey, pub) || p.EncPubKey[0] != rd[0] {
 				t.Fatalf("key refresh did not preserve per-request identity: %v", err)
 			}
 			router.WarmOnce(t.Context(), nil)
@@ -455,5 +491,105 @@ func TestTeeWarmerMixedSources(t *testing.T) {
 	r.WarmOnce(t.Context(), fakeResolver{url: catalog.URL})
 	if state := r.WarmState(); state.Total != 1 || state.Ready != 1 || atomic.LoadInt32(&reg.n) != 1 || localHits.Load() != 1 {
 		t.Fatalf("mixed sweep %+v, chain lookups %d, local fetches %d", state, reg.n, localHits.Load())
+	}
+}
+
+// Exercise the actual preview, sealed request, stale-key response and re-seal.
+// The first request uses the warmed quote. Only the second can be opened with
+// the key from the replacement quote.
+func testTeeLineRekey(t *testing.T, lines TeeLines, line *teeLine, priv crypto.PrivateKey, stream bool) {
+	t.Helper()
+	vendor := "alpha"
+	candidate := previewProvider{Address: line.Address, Endpoint: line.Endpoint, TEEEnabled: true, ProviderIdentity: &vendor, CanonicalID: "gpt-4o@alpha"}
+	var attempts atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/routing/preview", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "chatbot", Providers: []previewProvider{candidate}})
+	})
+	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		var env wire.Request
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			t.Error(err)
+			return
+		}
+		if env["messages"] != nil || env["_teetls_route"] != nil {
+			t.Error("unsealed request")
+			return
+		}
+		opened, err := wire.OpenRequestFor(wire.ProfileChat, priv, env)
+		if attempts.Add(1) == 1 {
+			if err == nil {
+				t.Error("first request already used the new key")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":"e2ee_key_mismatch","message":"e2ee_key_mismatch: refresh the quote and re-seal the request","upstream_response_received":false}}`)
+			return
+		}
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var policy core.TeeRoutePolicy
+		if json.Unmarshal(opened["_teetls_route"], &policy) != nil || policy.Vendor != vendor || !strings.Contains(string(opened["messages"]), "the secret prompt") {
+			t.Error("re-seal lost vendor or prompt")
+			return
+		}
+		bind, _, err := wire.TakeResponseBind(wire.ProfileChat, opened)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		meta, err := env.E2EE()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		clientKey, err := base64.RawURLEncoding.DecodeString(meta.ClientEphPub)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		rs, err := wire.NewBoundResponseSealerFor(wire.ProfileChat, clientKey, bind)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		field := "message"
+		if stream {
+			field = "delta"
+		}
+		frame, err := rs.SealFrame(wire.Response{"choices": json.RawMessage(fmt.Sprintf(`[{"%s":{"content":"recovered"}}]`, field))}, nil, true)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			data, err := json.Marshal(frame)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(frame)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := core.NewWithResolver(New(srv.URL, WithTeeLines(lines)))
+	req := chatReq()
+	var out wire.Response
+	var err error
+	if stream {
+		req["stream"] = json.RawMessage("true")
+		err = c.CompleteStream(t.Context(), req, func(f wire.Response) error { out = f; return nil })
+	} else {
+		out, err = c.Complete(t.Context(), req)
+	}
+	if err != nil || attempts.Load() != 2 || !strings.Contains(string(out["choices"]), "recovered") {
+		t.Fatalf("rekey: attempts=%d response=%s err=%v", attempts.Load(), out["choices"], err)
 	}
 }
