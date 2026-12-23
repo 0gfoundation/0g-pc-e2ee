@@ -363,6 +363,7 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	noCloudAPI := fs.Bool("no-cloud-api", false, "gateway mode: do not ask Phala Cloud for the app-compose, leaving the guest agent as the only fetch path (a self-hosted dstack cluster, or a run that must not touch Phala's API)")
 	osImages := fs.String("os-image-allowlist", "", "gateway mode: read the expected OS-image boot-chain measurements from this file instead of the ones built into the binary (see client/evidence/osimages.json). For testing and for pinning an image before it is committed")
 	noDNSDiscovery := fs.Bool("no-dns-discovery", false, "gateway mode: do not derive the platform base domain from DNS; check only what was passed in")
+	noRevocation := fs.Bool("no-revocation", false, "gateway mode: do not check the served certificate against its CA's CRL (protocol/GATEWAY-EVIDENCE.md §6.4); the run is then incomplete (exit 3)")
 	expectComposeFile := fs.String("expect-compose-file", "", "gateway mode: path to the docker-compose manifest this deployment should be running (a digest-pinned docker-compose.release.yml), compared against the authenticated app-compose's docker_compose_file. Overrides the default -releases lookup")
 	expectNetwork := fs.String("expect-network", chain.NetworkMainnet, "gateway mode: the 0G network ("+strings.Join(chain.NetworkNames(), ", ")+") the gateway must report grounding providers against, read from its /v1/gateway/identity over the connection pinned to the quote-bound certificate. Empty skips the check")
 	releases := fs.Int("releases", defaultReleases, "gateway mode: accept the deployment if its compose text matches any of the newest N published releases, and report which one. 0 disables the lookup")
@@ -408,6 +409,7 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 			noCloudAPI:         *noCloudAPI,
 			noEndpointCompose:  *noEndpointCompose,
 			noDNSDiscovery:     *noDNSDiscovery,
+			noRevocation:       *noRevocation,
 			osImagesPath:       *osImages,
 			expectComposePath:  *expectComposeFile,
 			releases:           *releases,

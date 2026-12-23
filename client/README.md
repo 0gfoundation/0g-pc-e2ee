@@ -174,7 +174,7 @@ auditors who would rather not run our binary.
 ```sh
 pcverify -provider 0x…            # a provider: DCAP quote + on-chain signer (trust-chain hops 2–5), then its hash-gated app-compose
 pcverify -gateway <domain>        # the cloud-TEE gateway: its /evidences bundle + served certificate
-pcverify cert -domain <domain> -archive <records> <cert_sha256>   # a certificate, long after: the archived gateway evidence (protocol/GATEWAY-EVIDENCE.md §6)
+pcverify cert -domain <domain> -archive <records> <cert_sha256>   # a certificate, long after: the archived gateway evidence and the CA's CRL (protocol/GATEWAY-EVIDENCE.md §6)
 pcverify record -environment <env> <app-compose.json>              # before a deploy: would a certificate issued now pass for this app-compose (its GATEWAY record in force)
 ```
 

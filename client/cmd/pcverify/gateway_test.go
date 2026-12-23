@@ -40,7 +40,8 @@ func passing() evidence.Report {
 			ExpectRequested: true,
 			MatchedExpect:   "release-2026.08.07.1",
 		},
-		OSImage: evidence.OSImageCheck{Configured: true, Matched: "dstack-nvidia-0.5.4.1"},
+		OSImage:    evidence.OSImageCheck{Configured: true, Matched: "dstack-nvidia-0.5.4.1"},
+		Revocation: &evidence.RevocationCheck{State: evidence.RevocationClear, Detail: "not on the CA's CRL"},
 		// A representative note; the real strings live in client/evidence.
 		Note: "code identity is only as strong as the image pinning inside the compose text",
 	}
@@ -616,5 +617,37 @@ func TestReportGateway_NoFallbackNoteWhenDiscovered(t *testing.T) {
 	reportGateway(context.Background(), &out, stubEvidence{rep: rep}, "pc-gateway.test", false, false, expectSource{}, chainCheck{})
 	if strings.Contains(out.String(), "pass -app-id") {
 		t.Errorf("a healthy run carries the fallback hint:\n%s", out.String())
+	}
+}
+
+// The served certificate's CRL check (GATEWAY-EVIDENCE §6.4): revoked fails the run,
+// undecided or skipped leaves it incomplete (a failure under -strict), clear changes
+// nothing.
+func TestReportGateway_Revocation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rc     *evidence.RevocationCheck
+		code   int
+		strict int
+		line   string
+	}{
+		{"revoked", &evidence.RevocationCheck{State: evidence.RevocationRevoked, Detail: "revoked by the CA at 2026-12-23T10:00:00Z (cessationOfOperation)"}, 1, 1, "✗ revocation         revoked by the CA"},
+		{"unknown", &evidence.RevocationCheck{State: evidence.RevocationUnknown, Detail: "CRL not obtained: timeout"}, 3, 1, "- revocation         CRL not obtained"},
+		{"clear", &evidence.RevocationCheck{State: evidence.RevocationClear, Detail: "not on the CA's CRL"}, 0, 0, "✓ revocation         not on the CA's CRL"},
+		{"skipped", &evidence.RevocationCheck{State: evidence.RevocationSkipped, Detail: "not checked, as asked"}, 3, 1, "- revocation         not checked, as asked"},
+		{"missing", nil, 3, 1, "not checked for revocation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := passing()
+			rep.Revocation = tc.rc
+			var out bytes.Buffer
+			code := reportGateway(context.Background(), &out, stubEvidence{rep: rep}, "pc-gateway.test", false, false, expectSource{}, chainCheck{})
+			if code != tc.code || !strings.Contains(out.String(), tc.line) {
+				t.Fatalf("exit %d, want %d; output lacks %q:\n%s", code, tc.code, tc.line, out.String())
+			}
+			if code := reportGateway(context.Background(), &bytes.Buffer{}, stubEvidence{rep: rep}, "pc-gateway.test", false, true, expectSource{}, chainCheck{}); code != tc.strict {
+				t.Errorf("-strict: exit %d, want %d", code, tc.strict)
+			}
+		})
 	}
 }

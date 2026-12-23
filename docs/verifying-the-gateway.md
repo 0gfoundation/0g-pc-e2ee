@@ -92,6 +92,7 @@ gateway            router-api.0g.ai
   issuer           CN=E5,O=Let's Encrypt,C=US
   not after        2026-11-05T14:35:22Z
 ✓ chain trust        validates for router-api.0g.ai
+✓ revocation         not on the CA's CRL (issued 2026-11-02T05:52:19Z, next update by 2026-11-11T05:52:18Z)
 ✓ os image           dstack-nvidia-0.5.4.1
 ✓ compose_hash       55d872aa…
   app_id           08f84bbaee1e78db04d3623eb564ad486b41f7fe (_dstack-app-address TXT)
@@ -250,6 +251,13 @@ could republish a genuine bundle downloaded from elsewhere.
 CA roots, exactly as your browser would check it. This ties the connection to the *name*
 you asked for; without it, someone who can intercept your traffic and runs their own
 enclave satisfies every other check with their own quote, bundle and matching certificate.
+
+*Revocation.* The served certificate is also checked against the CRL it names, signed
+by the CA that issued it ([GATEWAY-EVIDENCE §6.4](../protocol/GATEWAY-EVIDENCE.md)).
+When a gateway release is retired, its certificates are revoked at the CA, so a revoked
+certificate fails the run even if every attestation check passes. A CRL that cannot be
+read or verified leaves the run incomplete (exit 3), not failed. `-no-revocation` skips
+the check, which leaves the run incomplete too.
 
 **6. OS image.** `mr_config_id` is supplied by the (untrusted) host when the enclave is
 built, so code identity (step 7) needs one more thing to stand up: the guest OS reads its own quote at

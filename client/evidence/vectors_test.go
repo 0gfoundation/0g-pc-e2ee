@@ -8,10 +8,12 @@ package evidence_test
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,6 +107,34 @@ func archiveVerifier() func(raw, capture []byte, floor time.Time) (time.Time, bo
 	}
 }
 
+// checkRevocationStatus runs v again with each §6.4 result, which may only take
+// `attested` away: a certificate that fails stays failed when it is revoked, so that
+// revoking one cannot quiet the alarm about it.
+func checkRevocationStatus(t *testing.T, fsys fs.FS, v gatewayVector, cfg evidence.ArchiveConfig) {
+	t.Helper()
+	for _, state := range []evidence.RevocationState{evidence.RevocationClear, evidence.RevocationExpired,
+		evidence.RevocationUnknown, evidence.RevocationSkipped, evidence.RevocationRevoked} {
+		cfg.Revocation = func(*x509.Certificate, [][]*x509.Certificate) evidence.RevocationCheck {
+			return evidence.RevocationCheck{State: state}
+		}
+		res, err := evidence.VerifyArchivedCert(fsys, v.Domain, v.CertSHA256, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := evidence.Status(v.Expect.Status)
+		switch {
+		case want != evidence.Attested:
+		case state == evidence.RevocationRevoked:
+			want = evidence.Revoked
+		case state.Undecided():
+			want = evidence.AttestationIncomplete
+		}
+		if res.Status != want {
+			t.Errorf("revocation %s: status %s, want %s", state, res.Status, want)
+		}
+	}
+}
+
 func TestGatewayEvidenceVectors(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(vectorDir, "*.json"))
 	if err != nil || len(files) == 0 {
@@ -132,6 +162,7 @@ func TestGatewayEvidenceVectors(t *testing.T) {
 			if string(res.Status) != v.Expect.Status {
 				t.Errorf("status %s, want %s", res.Status, v.Expect.Status)
 			}
+			checkRevocationStatus(t, fsys, v, cfg)
 			if len(res.Records) != len(v.Expect.Records) {
 				t.Fatalf("%d records, want %d", len(res.Records), len(v.Expect.Records))
 			}

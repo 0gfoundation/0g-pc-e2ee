@@ -1,12 +1,14 @@
 // Package certcheck configures the archived-certificate check (protocol/GATEWAY-EVIDENCE.md
 // §6–§8) the way `pcverify cert` runs it, so that anything else judging a certificate
 // (a test, a service republishing the result) uses the same configuration: DCAP against the
-// record's collateral captures, Sigstore timestamps against the current trust root, and
-// approval by the domain's environment's registry, or the stand-in where it has none.
+// record's collateral captures, Sigstore timestamps against the current trust root,
+// approval by the domain's environment's registry, or the stand-in where it has none,
+// and revocation by the CA's current CRL.
 package certcheck
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -40,8 +42,13 @@ type Options struct {
 	ReleaseRepo, ReleaseAsset, ReleaseAPI string
 	// OSImages are the stand-in's approved OS images. Nil: the embedded allowlist.
 	OSImages []evidence.OSImage
+	// NoRevocation skips the check of each certificate against its CA's CRL (§6.4),
+	// which otherwise runs for every certificate that has a record. A certificate that
+	// has not expired is then at best attestation_incomplete.
+	NoRevocation bool
 	// Timeout bounds each request to GitHub and to Sigstore's TUF repository. The
-	// registry reads share the deadline of the context given to Config.
+	// registry reads share the deadline of the context given to Config; a CRL download
+	// has a shorter bound of its own (evidence.NewRevocationChecker).
 	Timeout time.Duration
 	// Log receives one line per approval source, as pcverify prints them. Nil: none.
 	Log io.Writer
@@ -107,6 +114,16 @@ func Config(ctx context.Context, o Options) (evidence.ArchiveConfig, error) {
 			c := dcap.VerifyCurrent(raw, o.PCCSURL)
 			return evidence.CurrentQuoteCheck{Ran: c.Ran, Revoked: c.Revoked, Err: c.Err}
 		}
+	}
+
+	// The CA's CRL, named by the certificate (§6.4). Fetched once per URL per run;
+	// a run over many certificates of one CRL shard reads it once.
+	check := evidence.RevocationChecker(evidence.SkipRevocation)
+	if !o.NoRevocation {
+		check = evidence.NewRevocationChecker(evidence.RevocationOptions{})
+	}
+	cfg.Revocation = func(leaf *x509.Certificate, chains [][]*x509.Certificate) evidence.RevocationCheck {
+		return check(ctx, leaf, chains)
 	}
 
 	reg, err := newRegistry(o)
