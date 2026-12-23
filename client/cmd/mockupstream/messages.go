@@ -46,10 +46,12 @@ func (s *server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request carries no readable _e2ee metadata")
 		return
 	}
-	if _, err := wire.OpenRequestFor(wire.ProfileAnthropic, s.encPriv, env); err != nil {
+	opened, err := s.open(wire.ProfileAnthropic, env)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "sealed Anthropic request did not open: "+err.Error())
 		return
 	}
+	r = s.noteSealed(r, env, opened)
 	ephPub, err := b64.DecodeString(meta.ClientEphPub)
 	if err != nil || len(ephPub) != 32 {
 		writeError(w, http.StatusBadRequest, "bad _e2ee.client_eph_pub")
@@ -103,6 +105,7 @@ func (s *server) serveAnthropicMessage(w http.ResponseWriter, r *http.Request, e
 		"content": content,
 		"usage":   s.anthropicUsageRaw(),
 	}
+	addSealedEcho(r, frame)
 	// Explicit sealed fields: this profile has no profile-wide default (what a
 	// frame seals is a property of the frame), so nil — which the chat path can
 	// pass — would be refused here.
@@ -174,12 +177,14 @@ func (s *server) serveAnthropicStream(w http.ResponseWriter, r *http.Request, ep
 	// with whichever delta they neighbour, so -ttft still measures the wait for
 	// the first TOKEN rather than for the first event.
 	frames := make([]wire.Response, 0, s.cfg.Chunks+5)
+	start := wire.Response{
+		"type": json.RawMessage(`"message_start"`),
+		"message": json.RawMessage(`{"id":"msg_` + chatKey + `","type":"message","role":"assistant","model":` +
+			string(s.modelRaw) + `,"content":[],"usage":{"input_tokens":` + fmt.Sprint(promptTokens) + `}}`),
+	}
+	addSealedEcho(r, start)
 	frames = append(frames,
-		wire.Response{
-			"type": json.RawMessage(`"message_start"`),
-			"message": json.RawMessage(`{"id":"msg_` + chatKey + `","type":"message","role":"assistant","model":` +
-				string(s.modelRaw) + `,"content":[],"usage":{"input_tokens":` + fmt.Sprint(promptTokens) + `}}`),
-		},
+		start,
 		wire.Response{
 			"type":          json.RawMessage(`"content_block_start"`),
 			"index":         json.RawMessage(`0`),

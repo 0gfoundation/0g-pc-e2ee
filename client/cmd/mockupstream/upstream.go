@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +35,9 @@ var b64 = base64.RawURLEncoding
 // config is the fixture's simulated-provider shape. See main.go for the flag and
 // env-var spelling of each field.
 type config struct {
+	// Plaintext answers an unsealed request on the router's paths in the clear
+	// (scripted.go) instead of refusing it.
+	Plaintext      bool
 	TTFT           time.Duration
 	ChunkInterval  time.Duration
 	Chunks         int
@@ -59,9 +61,9 @@ type server struct {
 
 	// The provider enclave's HPKE identity. Generated fresh per process: nothing
 	// here is attested, and nothing depends on it being stable across restarts
-	// (the gateway re-fetches it, and its pubkey cache TTL is minutes).
-	encPriv crypto.PrivateKey
-	encPub  crypto.PublicKey
+	// (the gateway re-fetches it, and its pubkey cache TTL is minutes). keys
+	// holds it and any it was rotated to (scripted.go).
+	keys keyRing
 
 	// The provider enclave's §8 response-signing identity. The address is what a
 	// gateway running -verify-responses anchors on; it reaches the gateway through
@@ -73,7 +75,6 @@ type server struct {
 
 	// Precomputed response bodies and JSON fragments. The per-request work is then
 	// only the parts that genuinely vary (ids, timestamps, the seal itself).
-	pubkeyBody    []byte
 	providerAddrs []string
 	providersBody []byte
 	modelRaw      json.RawMessage
@@ -116,23 +117,13 @@ func newServer(cfg config) (*server, error) {
 
 	s := &server{
 		cfg:        cfg,
-		encPriv:    encPriv,
-		encPub:     encPub,
 		signKey:    signKey,
 		signerAddr: addressOf(signKey.PubKey()),
 		sigs:       newSigStore(cfg.SignatureCache),
 	}
 
-	keyID := sha256.Sum256(encPub)
-	s.pubkeyBody, err = json.Marshal(map[string]any{
-		"v":              wire.Version,
-		"kem_id":         wire.KEMID,
-		"enc_pub":        b64.EncodeToString(encPub),
-		"key_id":         b64.EncodeToString(keyID[:8]),
-		"signer_address": s.signerAddr,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode pubkey body: %w", err)
+	if err := s.keys.add(encPriv, encPub, s.signerAddr); err != nil {
+		return nil, err
 	}
 
 	// Candidate addresses are synthetic but well-formed (0x + 40 hex): the gateway
@@ -235,11 +226,14 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	return mux
+	return s.scripted(mux)
 }
 
 // handlePreview answers the gateway's per-request route preview with the
-// configured number of candidates, all pointing back at this process.
+// configured number of candidates, all pointing back at this process and all
+// serving the configured model, whatever model the request names; a request
+// pinned to a provider (X-0G-Provider-Address) gets that one only, as on the
+// router, and a "0g/auto" ask gets a model choice (auto) besides.
 //
 // The reply's service_type ECHOES the request's, as the router's does. Nothing
 // in the client reads the field today, so a constant would work — and would be a
@@ -248,51 +242,79 @@ func (s *server) handler() http.Handler {
 // candidates: the fixture has one fleet, and narrowing it would only mean
 // inventing a second one to serve the same process.
 func (s *server) handlePreview(w http.ResponseWriter, r *http.Request) {
-	serviceType := previewServiceType(r.Body)
+	serviceType, auto := previewServiceType(r.Body)
+	model := s.cfg.Model
 	if !sleep(r.Context(), s.cfg.PreviewDelay) {
 		return
 	}
 	endpoint := s.endpointFor(r)
-	providers := make([]map[string]string, len(s.providerAddrs))
-	for i, addr := range s.providerAddrs {
-		providers[i] = map[string]string{
-			"address":      addr,
-			"canonical_id": s.cfg.Model,
-			"model_id":     s.cfg.Model,
-			"endpoint":     endpoint,
+	// A pinned request previews only its provider, as on the router.
+	pin := r.Header.Get("X-0G-Provider-Address")
+	providers := make([]map[string]string, 0, len(s.providerAddrs))
+	for _, addr := range s.providerAddrs {
+		if pin != "" && !strings.EqualFold(pin, addr) {
+			continue
 		}
+		providers = append(providers, map[string]string{
+			"address":      addr,
+			"canonical_id": model,
+			"model_id":     model,
+			"endpoint":     endpoint,
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"object":       "routing.preview",
 		"service_type": serviceType,
 		"providers":    providers,
-	})
+	}
+	if auto != nil {
+		// A "0g/auto" model choice. It shows in the answer what the gateway
+		// asked: a request it would rather not seal (sealing "avoid") gets
+		// autoPlainModel, which a comparison run's gateways do not seal.
+		choice := s.cfg.Model
+		if auto.Sealing == "avoid" {
+			choice = autoPlainModel
+		}
+		out["auto"] = map[string]any{"model": choice}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // previewServiceType reads service_type off a preview request, defaulting to
-// chat when the body does not say. It drains the body either way: the caller's
-// connection is reused, so an unread body is a leak whatever the parse did.
-func previewServiceType(body io.ReadCloser) string {
+// chat when the body does not say, and its "0g/auto" ask (nil without one).
+// It drains the body either way: the caller's connection is reused, so an
+// unread body is a leak whatever the parse did.
+func previewServiceType(body io.ReadCloser) (serviceType string, auto *autoAsk) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxRequestBytes))
 	drain(body)
 	if err != nil {
-		return "chatbot"
+		return "chatbot", nil
 	}
 	var req struct {
-		ServiceType string `json:"service_type"`
+		ServiceType string   `json:"service_type"`
+		Auto        *autoAsk `json:"auto"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil || req.ServiceType == "" {
-		return "chatbot"
+		return "chatbot", req.Auto
 	}
-	return req.ServiceType
+	return req.ServiceType, req.Auto
 }
+
+// autoAsk is what a gateway asks of a "0g/auto" preview that the fixture reads.
+type autoAsk struct {
+	Sealing string `json:"sealing"`
+}
+
+// autoPlainModel is the "0g/auto" choice for a request the gateway would
+// rather not seal.
+const autoPlainModel = "plain-model"
 
 func (s *server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, http.StatusOK, s.providersBody)
 }
 
 func (s *server) handlePubkey(w http.ResponseWriter, r *http.Request) {
-	writeRaw(w, http.StatusOK, s.pubkeyBody)
+	writeRaw(w, http.StatusOK, s.keys.body())
 }
 
 // handleSignature serves the §8 ChatSignature the completion handler cached under
@@ -331,7 +353,11 @@ func (s *server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request carries no readable _e2ee metadata")
 		return
 	}
-	if _, err := wire.OpenRequestFor(wire.ProfileChat, s.encPriv, env); err != nil {
+	opened, err := s.open(wire.ProfileChat, env)
+	if err == nil {
+		r = s.noteSealed(r, env, opened)
+	}
+	if err != nil {
 		// A real enclave fails closed here too. Under load this is the check that
 		// catches a gateway change that breaks sealing, instead of the load test
 		// happily measuring a path that produces garbage.
@@ -391,6 +417,7 @@ func (s *server) serveBuffered(w http.ResponseWriter, r *http.Request, ephPub []
 		"usage":   s.usageRaw,
 		"choices": s.fullChoices,
 	}
+	addSealedEcho(r, frame)
 	sealed, err := wire.SealResponseFor(wire.ProfileChat, crypto.PublicKey(ephPub), frame, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "seal response")
@@ -459,6 +486,9 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, ephPub []by
 			"created": createdRaw,
 			"model":   s.modelRaw,
 			"choices": s.chunkChoices,
+		}
+		if i == 0 {
+			addSealedEcho(r, frame)
 		}
 		// `final` is checked before `i == 0` so a one-frame stream (-chunks=1, where
 		// the frame is both) gets terminated rather than silently ending on a

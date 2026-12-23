@@ -38,7 +38,7 @@ func (s *server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request carries no readable _e2ee metadata")
 		return
 	}
-	opened, err := wire.OpenRequestFor(wire.ProfileDecisions, s.encPriv, env)
+	opened, err := s.open(wire.ProfileDecisions, env)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "sealed decisions request did not open: "+err.Error())
 		return

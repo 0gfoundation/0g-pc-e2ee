@@ -38,7 +38,7 @@ func (s *server) handleImages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request carries no readable _e2ee metadata")
 		return
 	}
-	if _, err := wire.OpenRequestFor(wire.ProfileImage, s.encPriv, env); err != nil {
+	if _, err := s.open(wire.ProfileImage, env); err != nil {
 		writeError(w, http.StatusBadRequest, "sealed image request did not open: "+err.Error())
 		return
 	}

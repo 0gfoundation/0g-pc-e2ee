@@ -75,7 +75,7 @@ func (s *server) handleSpeech(w http.ResponseWriter, r *http.Request) {
 	// `response_format` is present and one of the two JSON-shaped values, and
 	// `stream` — if present at all — is false. A request that seals the wrong
 	// field, leaves the audio in the clear, or omits the pin fails HERE.
-	opened, err := wire.OpenRequestFor(wire.ProfileSpeech, s.encPriv, env)
+	opened, err := s.open(wire.ProfileSpeech, env)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "sealed transcription did not open: "+err.Error())
 		return
