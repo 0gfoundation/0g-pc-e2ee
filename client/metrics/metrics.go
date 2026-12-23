@@ -443,12 +443,13 @@ var (
 		Help: "Cleartext responses by the verdict on the provider that served them " +
 			"(pass|no_record|refuted|unverified|supply_line|gpu_outside_tee|unknown).",
 	}, []string{"verdict"})
-	// The providers those requests can reach, by the same verdict, as of the last sweep.
+	// The on-chain providers those requests can reach, by the same verdict, as of the check's
+	// last sweep.
 	// The counter above cannot show a provider being refused: under enforce it stops
 	// serving, which is what nothing being wrong looks like there.
 	cleartextFleet = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "cleartext_providers",
-		Help: "Providers in the router's catalog, supply lines aside, by the last warmer sweep's verdict on them for cleartext requests " +
+		Help: "Providers the chain acknowledges, by the last sweep's verdict on them for cleartext requests " +
 			"(pass|no_record|refuted|unverified|gpu_outside_tee).",
 	}, []string{"verdict"})
 	// The compose a provider's CVM booted against its record in the registry
@@ -475,8 +476,8 @@ var (
 	// turned on at all; after that, a nonzero mismatch rate is the alert-worthy
 	// signal, since it means a quote-bound signer disagreed with the chain.
 	// gpu_outside_tee is neither: the chain says the provider's model does not run in a
-	// TEE (SPML), and it is skipped in both modes. A steady rate means the router offers
-	// such providers for models this gateway seals.
+	// TEE (SPML), and it is skipped in both modes, counted once per candidate dropped. A
+	// steady rate means the router offers such providers for models this gateway seals.
 	onchainGrounding = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "onchain_grounding_total",
 		Help: "On-chain signer grounding attempts by outcome " +

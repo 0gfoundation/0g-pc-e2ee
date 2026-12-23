@@ -346,8 +346,8 @@ func (b *Built) ProviderIdentities() route.ProviderIdentitySource {
 
 // CleartextProviders applies the provider checks to the requests a binary forwards
 // unsealed (route/cleartext.go); only the gateway forwards any. Call it before
-// StartWarmer, whose sweeps it judges from. -provider-enforce makes it a gate, as it does
-// the checks on sealed requests.
+// StartWarmer, which runs its sweep. -provider-enforce makes it a gate, as it does the
+// checks on sealed requests.
 //
 // It returns nil when there is nothing to judge from: no registry (-provider-registry), or
 // no warmer. Under -provider-enforce, which brings the registry, a missing warmer is an

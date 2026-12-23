@@ -7,8 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,14 +21,35 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 )
 
-// ctResolver is the chain as a sweep reads it, changeable between sweeps.
+// ctResolver is the chain as the sweeps read it, changeable between sweeps: every service
+// in it is at one URL.
 type ctResolver struct {
 	url, verifiability string
 	err                error
+	services           []string
+	unacknowledged     bool
 }
 
-func (c *ctResolver) ServiceInfo(context.Context, string) (chain.ServiceInfo, error) {
-	return chain.ServiceInfo{URL: c.url, Verifiability: c.verifiability}, c.err
+func (c *ctResolver) ServiceInfo(_ context.Context, a string) (chain.ServiceInfo, error) {
+	if c.err != nil {
+		return chain.ServiceInfo{}, c.err
+	}
+	if !slices.Contains(c.services, a) {
+		return chain.ServiceInfo{}, errors.New("execution reverted")
+	}
+	return chain.ServiceInfo{URL: c.url, Verifiability: c.verifiability, Acknowledged: !c.unacknowledged}, nil
+}
+
+func (c *ctResolver) Services(ctx context.Context) ([]chain.Service, error) {
+	var out []chain.Service
+	for _, a := range c.services {
+		info, err := c.ServiceInfo(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, chain.Service{Provider: a, ServiceInfo: info})
+	}
+	return out, c.err
 }
 
 // ctFixture is a Router with the cleartext check on over one provider's real quote.
@@ -58,14 +82,18 @@ func newCT(t *testing.T, address, vector string, enforce bool, recs *fakeRecords
 	f := &ctFixture{recs: recs, now: time.Now()}
 	r, url := enRouterURL(t, address, vector, fleetStub(), recs, WithOnChainVerification(reg, true, discardLogger()))
 	r.providerEnforce = enforce
-	f.r, f.res = r, &ctResolver{url: url, verifiability: "TeeML"}
+	f.r, f.res = r, &ctResolver{url: url, verifiability: "TeeML", services: []string{address}}
 	r.CleartextProviders(slog.New(slog.NewTextHandler(&f.logs, nil)))
 	f.gate = r.cleartext
 	f.gate.now = func() time.Time { return f.now }
 	return f
 }
 
-func (f *ctFixture) sweep() { f.r.WarmOnce(context.Background(), f.res) }
+// sweep is one round of both sweeps, in the order RunWarmer settles into.
+func (f *ctFixture) sweep() {
+	f.r.WarmOnce(context.Background(), f.res)
+	f.r.sweepCleartext(context.Background(), f.res)
+}
 
 // dueRecords makes the next sweep ask the registry again. The judge is emptied, not
 // replaced: the last sweep's observation may still be reading it.
@@ -134,7 +162,7 @@ func TestCleartext_NotJudged(t *testing.T) {
 
 	const line = "0x000000003F00000000000000000000000000abcd"
 	f = newCT(t, line, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
-	f.res.err = errors.New("execution reverted") // the chain does not know it
+	f.res.services = nil // the chain does not know it
 	f.sweep()
 	f.want(t, "supply line", line, cleartextSupplyLine)
 }
@@ -164,16 +192,31 @@ func TestCleartext_GraceIsForUnverifiedOnly(t *testing.T) {
 	f.want(t, "revoked", prTestnetProvider, cleartextRefuted)
 }
 
-// A sweep goes on without a service type the router failed to list. A provider refused
-// before stays refused through that, and is forgotten once it is gone for good.
-func TestCleartext_MissingFromOneListing(t *testing.T) {
+// A provider is judged for as long as the chain has a service for it, so one that is
+// refused cannot get out by losing its acknowledgement, and for a while longer: a node may
+// answer from an old state.
+func TestCleartext_LeavesWithItsService(t *testing.T) {
 	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
 	f.sweep()
-	f.gate.swept(context.Background(), nil, nil)
+	f.res.unacknowledged = true
+	f.now = f.now.Add(cleartextGrace)
+	f.sweep()
+	f.want(t, "no longer acknowledged", prTestnetProvider, cleartextNoRecord)
+	f.res.services = nil
+	f.sweep()
 	f.want(t, "not listed once", prTestnetProvider, cleartextNoRecord)
 	f.now = f.now.Add(cleartextGrace)
-	f.gate.swept(context.Background(), nil, nil)
+	f.sweep()
 	f.want(t, "gone", prTestnetProvider, cleartextUnknown)
+}
+
+// Anybody can register a service. One the chain does not acknowledge is not routed to, so
+// it takes no place among the 100 the router accepts in a block list.
+func TestCleartext_NeverAcknowledged(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f.res.unacknowledged = true
+	f.sweep()
+	f.want(t, "unacknowledged", prTestnetProvider, cleartextUnknown)
 }
 
 // The registry is read in the background. A sweep's verdicts wait for the reads it
@@ -214,13 +257,18 @@ func TestCleartext_RefusalEndsTheGrace(t *testing.T) {
 	}
 }
 
-// A sweep that could not read the chain for a provider learned nothing about where its
-// GPU is, so an SPML provider stays one.
-func TestCleartext_SPMLOutlivesAFailedRead(t *testing.T) {
+// A sweep that could not read the chain learned nothing about where a provider's GPU is. An
+// SPML provider stays one, and one never read is not refused for it: it may be SPML.
+func TestCleartext_SPMLAndAFailedRead(t *testing.T) {
 	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
-	f.res.verifiability = chain.VerifiabilitySPML
+	f.res.verifiability, f.res.err = chain.VerifiabilitySPML, errors.New("rpc down")
 	f.sweep()
+	f.want(t, "never read", prTestnetProvider, cleartextUnknown)
+	f.res.err = nil
+	f.sweep()
+	f.want(t, "read", prTestnetProvider, cleartextGPUOutsideTEE)
 	f.res.err = errors.New("rpc down")
+	f.now = f.now.Add(2 * cleartextGrace)
 	f.sweep()
 	f.want(t, "chain unreadable", prTestnetProvider, cleartextGPUOutsideTEE)
 	f.res.err, f.res.verifiability = nil, "TeeML"
@@ -228,28 +276,116 @@ func TestCleartext_SPMLOutlivesAFailedRead(t *testing.T) {
 	f.want(t, "re-registered", prTestnetProvider, cleartextNoRecord)
 }
 
-// A provider that serves only a service type this gateway has no sealed surface for is
-// judged too, and does not count towards readiness, which is about sealing.
-func TestCleartext_CoversUnsealedServiceTypes(t *testing.T) {
-	const line = "0x000000003F00000000000000000000000000abcd"
-	catalog := perServiceTypeCatalog(t, map[string][]string{
-		DefaultServiceType: {ocProvider},
-		"":                 {ocProvider, prTestnetProvider, line},
-	}, nil)
+// A provider the router's catalog leaves out is judged like any other: one that serves only
+// a service type nothing seals, or one that left the catalog by changing the owned_by it
+// reports, which the router still routes to. It does not count towards readiness.
+func TestCleartext_JudgedOutsideTheCatalog(t *testing.T) {
+	byType := map[string][]string{DefaultServiceType: {ocProvider}, "": {ocProvider, prTestnetProvider}}
+	catalog := perServiceTypeCatalog(t, byType, nil)
 	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
 	f.r.providersURL = catalog.URL + "/v1/providers"
 	f.sweep()
-	if got := f.gate.verdict(prTestnetProvider); got != cleartextNoRecord {
-		t.Errorf("verdict = %s, want %s", got, cleartextNoRecord)
+	f.want(t, "another service type", prTestnetProvider, cleartextNoRecord)
+	byType[""] = []string{ocProvider}
+	for range 3 {
+		f.now = f.now.Add(cleartextGrace)
+		f.sweep()
+		f.want(t, "left the catalog", prTestnetProvider, cleartextNoRecord)
 	}
 	if got := f.r.WarmState().Total; got != 1 {
 		t.Errorf("readiness counts %d providers, want the 1 it could seal to", got)
 	}
+}
 
-	// Nor is it listed when nothing asks.
-	f.r.cleartext = nil
-	if got := f.r.unsealedProviderAddrs(context.Background(), nil); got != nil {
-		t.Errorf("listed %v without the check", got)
+// A provider this gateway never seals to is nothing the sealed sweep waits for: while its
+// quote hangs, sweeps go on completing, so the quote cache stays warm and /readyz answers.
+func TestCleartext_HungProviderDoesNotHoldTheSealedSweep(t *testing.T) {
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer hung.Close()
+	defer close(release)
+	const hanging = "0x1111111111111111111111111111111111111111"
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", false, admitted(prTestnetProvider), nil)
+	f.r.providersURL = perServiceTypeCatalog(t, map[string][]string{
+		DefaultServiceType: {prTestnetProvider}, "": {prTestnetProvider, hanging},
+	}, nil).URL + "/v1/providers"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.r.RunWarmer(ctx, 20*time.Millisecond, hangingResolver{f.res, hanging, hung.URL})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	var first time.Time
+	for sweeps := 0; sweeps < 3 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if at := f.r.WarmState().At; at.After(first) {
+			first, sweeps = at, sweeps+1
+		}
+	}
+	if got := f.r.WarmState(); got.Ready != 1 || got.Total != 1 {
+		t.Errorf("ready %d of %d, want 1 of 1: the sealed sweep waited for a provider it does not seal to", got.Ready, got.Total)
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Error("RunWarmer did not stop")
+	}
+}
+
+// hangingResolver is a ctResolver with one more service, at a URL that never answers.
+type hangingResolver struct {
+	*ctResolver
+	address, at string
+}
+
+func (h hangingResolver) ServiceInfo(ctx context.Context, a string) (chain.ServiceInfo, error) {
+	if a == h.address {
+		return chain.ServiceInfo{URL: h.at, Verifiability: "TeeML", Acknowledged: true}, nil
+	}
+	return h.ctResolver.ServiceInfo(ctx, a)
+}
+
+func (h hangingResolver) Services(ctx context.Context) ([]chain.Service, error) {
+	out, err := h.ctResolver.Services(ctx)
+	info, _ := h.ServiceInfo(ctx, h.address)
+	return append(out, chain.Service{Provider: h.address, ServiceInfo: info}), err
+}
+
+// The warmer verifies what the router's catalog lists for a sealed service type, and the
+// cleartext sweep does not repeat it. What only this sweep verifies, it verifies each time.
+func TestCleartext_ReusesTheWarmersVerification(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inCatalog string
+		want      int
+	}{"sealed too": {prTestnetProvider, 0}, "only here": {ocProvider, 1}} {
+		t.Run(name, func(t *testing.T) {
+			f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(prTestnetProvider), nil)
+			var quotes atomic.Int32
+			up, err := url.Parse(f.res.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy := httputil.NewSingleHostReverseProxy(up)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				quotes.Add(1)
+				proxy.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			f.res.url = front.URL
+			f.r.providersURL = perServiceTypeCatalog(t, map[string][]string{DefaultServiceType: {tc.inCatalog}}, nil).URL + "/v1/providers"
+			for range 3 {
+				f.r.WarmOnce(context.Background(), f.res)
+				before := quotes.Load()
+				f.r.sweepCleartext(context.Background(), f.res)
+				if got := int(quotes.Load() - before); got != tc.want {
+					t.Errorf("the cleartext sweep fetched %d quotes, want %d", got, tc.want)
+				}
+				f.want(t, "swept", prTestnetProvider, cleartextPass)
+				f.now = f.now.Add(4 * time.Minute)
+			}
+		})
 	}
 }
 
@@ -278,16 +414,17 @@ func TestCleartext_ExportsTheFleetByVerdict(t *testing.T) {
 
 // An address of a supply line's form is a provider like any other once the chain has a
 // service for it: such an address can be ground, so the form must not be a way out of the
-// check. That holds for a service type nothing seals, and while the chain is unreadable.
+// check. That holds while the chain is unreadable too, and one not acknowledged is no
+// supply line either.
 func TestCleartext_GroundAddressIsJudged(t *testing.T) {
 	const ground = "0x00000000AB000000000000000000000000001234"
-	catalog := perServiceTypeCatalog(t, map[string][]string{
-		DefaultServiceType: {ocProvider},
-		"":                 {ocProvider, ground},
-	}, nil)
 	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
-	f.r.providersURL = catalog.URL + "/v1/providers"
+	f.res.services = []string{ground}
+	f.res.unacknowledged = true
 	f.sweep()
+	if got := f.gate.verdict(ground); got != cleartextUnknown {
+		t.Errorf("not acknowledged: verdict = %s, want %s", got, cleartextUnknown)
+	}
 	refused := func(step string) {
 		t.Helper()
 		if got := f.gate.verdict(ground); !got.refused() {
@@ -297,13 +434,15 @@ func TestCleartext_GroundAddressIsJudged(t *testing.T) {
 			t.Errorf("%s: not blocked", step)
 		}
 	}
+	f.res.unacknowledged = false
+	f.sweep()
 	refused("registered on chain")
 	f.res.err = errors.New("rpc down")
 	f.sweep()
 	refused("chain unreadable")
 }
 
-// The router failing to list its whole catalog, for however long, neither lets a refused
+// The router failing to serve its catalog, for however long, neither lets a refused
 // provider back in nor fails one that passes.
 func TestCleartext_CatalogUnreadable(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -313,23 +452,20 @@ func TestCleartext_CatalogUnreadable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			failing := map[string]int{}
 			catalog := perServiceTypeCatalog(t, map[string][]string{
-				DefaultServiceType: {ocProvider},
-				"":                 {ocProvider, prTestnetProvider},
+				DefaultServiceType: {prTestnetProvider}, "": {prTestnetProvider},
 			}, failing)
 			f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, tc.recs, nil)
 			f.r.providersURL = catalog.URL + "/v1/providers"
 			f.sweep()
-			failing[""] = 503
+			failing[DefaultServiceType], failing[""] = 503, 503
 			for range 3 {
 				f.now = f.now.Add(cleartextGrace)
 				f.r.identities = newIdentityStore(providerIdentityTTL, maxProviderIdentities) // the records lapsed
 				f.sweep()
-				if got := f.gate.verdict(prTestnetProvider); got != tc.want {
-					t.Fatalf("verdict = %s, want %s", got, tc.want)
-				}
+				f.want(t, "catalog down", prTestnetProvider, tc.want)
 			}
-			if got := f.r.WarmState().Total; got != 1 {
-				t.Errorf("readiness counts %d providers, want the 1 it could seal to", got)
+			if got := f.r.WarmState(); got.At.IsZero() || got.Total != 0 {
+				t.Errorf("readiness = %+v, want the failed sweep's 0 of 0", got)
 			}
 		})
 	}

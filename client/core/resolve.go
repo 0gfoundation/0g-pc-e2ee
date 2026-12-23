@@ -54,9 +54,9 @@ type Resolver interface {
 // never fetches keys for the tail.
 type Candidates interface {
 	// Len is the number of candidates. It may be 0 even when Resolve returns no
-	// error: the route resolver drops supply-line candidates, which have no
-	// enclave to seal to, and a model with none left ends its walk as one where nothing could be
-	// sealed (ErrNoEncryptedProvider when the caller permits plaintext, else
+	// error: the route resolver drops candidates that cannot be sealed to (supply
+	// lines, and providers whose GPU is outside the TEE), and a model with none
+	// left ends its walk as one where nothing could be sealed (ErrNoEncryptedProvider when the caller permits plaintext, else
 	// ErrNoSealableProvider).
 	Len() int
 	// Provider materializes the i-th candidate (0 <= i < Len), fetching its enc

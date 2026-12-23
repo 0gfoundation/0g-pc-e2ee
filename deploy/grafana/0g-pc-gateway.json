@@ -4168,7 +4168,7 @@
           "values": false
         }
       },
-      "description": "Providers in the router's catalog that claim a TEE deployment and do not pass the provider checks (no_record, refuted, unverified), as of the last warmer sweep; the highest replica. Should be 0. Under ZG_GATEWAY_PROVIDER_ENFORCE these are the ones kept out of routing. The warn log names them."
+      "description": "Providers the chain acknowledges that claim a TEE deployment and do not pass the provider checks (no_record, refuted, unverified), as of the check's last sweep; the highest replica. Should be 0. Under ZG_GATEWAY_PROVIDER_ENFORCE these are the ones kept out of routing. The warn log names them."
     },
     {
       "id": 117,
@@ -4246,7 +4246,7 @@
           "sort": "desc"
         }
       },
-      "description": "Every provider in the router's catalog except supply lines, by the last sweep's verdict; the highest replica. gpu_outside_tee is SPML, which is not judged."
+      "description": "Every provider the chain acknowledges, by the verdict of the check's last sweep; the highest replica. gpu_outside_tee is SPML, which is not judged."
     },
     {
       "id": 118,

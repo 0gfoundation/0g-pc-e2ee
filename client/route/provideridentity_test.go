@@ -929,6 +929,8 @@ func (c cancellingResolver) ServiceInfo(context.Context, string) (chain.ServiceI
 	return chain.ServiceInfo{URL: c.url, Signer: qvSignerStr, Acknowledged: true}, nil
 }
 
+func (cancellingResolver) Services(context.Context) ([]chain.Service, error) { return nil, nil }
+
 // Shutdown is not a provider failure. A cancelled sweep's quote fetch fails like any
 // other, and withdrawing a record on the strength of it would make a process delete
 // what it knows on its way out — the same false-negative the quote-cache eviction and

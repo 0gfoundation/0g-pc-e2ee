@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,12 +32,12 @@ type stubRegistry struct {
 	refresh    *chain.Signer
 	refreshErr error
 
-	lookups  int
-	refreshs int
+	lookups  int32 // atomic: candidates are looked up side by side
+	refreshs int32
 }
 
 func (s *stubRegistry) AcknowledgedSigner(context.Context, string) (chain.Signer, error) {
-	s.lookups++
+	atomic.AddInt32(&s.lookups, 1)
 	if s.err != nil {
 		return chain.Signer{}, s.err
 	}
@@ -48,7 +49,7 @@ func (s *stubRegistry) AcknowledgedSigner(context.Context, string) (chain.Signer
 }
 
 func (s *stubRegistry) RefreshSigner(ctx context.Context, providerAddr string) (chain.Signer, error) {
-	s.refreshs++
+	atomic.AddInt32(&s.refreshs, 1)
 	if s.refreshErr != nil {
 		return chain.Signer{}, s.refreshErr
 	}

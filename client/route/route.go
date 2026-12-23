@@ -1138,7 +1138,10 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 	if err != nil {
 		return nil, err
 	}
-	providers = dropSupplyLines(providers)
+	providers, transit, err = r.sealable(ctx, ep, req, providers, transit)
+	if err != nil {
+		return nil, err
+	}
 	// The router's encrypted_transit rides on the candidates so core can honour
 	// its required (no downgrade). It never permits plaintext on its own: the
 	// router is untrusted, and only the caller's own header can (see
@@ -1916,11 +1919,13 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 }
 
 // refuseGPUOutsideTEE refuses a provider the chain says computes outside a TEE, in either
-// mode.
+// mode. Not a refusal() as the verdicts below are: that is what the provider publishes about
+// itself, so like a supply line it is a provider that cannot be sealed to, not one that
+// failed a check, and a caller who permits plaintext may still be served by it.
 func refuseGPUOutsideTEE(providerAddr string, got chain.Signer, revalidated bool) (grounding, error) {
-	return grounding{outcome: groundingGPUOutsideTEE, revalidated: revalidated}, upstream(0, refusal(fmt.Errorf(
+	return grounding{outcome: groundingGPUOutsideTEE, revalidated: revalidated}, upstream(0, fmt.Errorf(
 		"provider %s runs its model outside a TEE (on-chain verifiability %q); nothing is sealed to it",
-		providerAddr, got.Verifiability)))
+		providerAddr, got.Verifiability))
 }
 
 // revalidate re-reads the signer live, bypassing the cache and its grace window,
