@@ -309,3 +309,81 @@ func TestCheckToolRequestDoesNotDecodeManyE2EEMembers(t *testing.T) {
 		t.Errorf("err = %v, want the size refusal", got)
 	}
 }
+
+// A router runs CheckToolMembers on the raw body before decoding it, so what it
+// allocates must not grow with the body: not with its size, nor its members,
+// nor its nesting.
+func TestCheckToolMembersDoesNotAllocateWithTheBody(t *testing.T) {
+	member := func(n int, m string) []byte {
+		return []byte("{" + strings.Repeat(m+",", n-1) + m + "}")
+	}
+	for _, body := range [][]byte{
+		member(16384, `"a":[{"b":"c,\"d"}]`),
+		[]byte(`{"a":"` + strings.Repeat("x", 8<<20) + `"}`),
+		[]byte(`{"a":` + strings.Repeat("[", 9000) + strings.Repeat("]", 9000) + `}`),
+		member(1<<20, `"":0`),
+	} {
+		const limit = 64 << 10
+		if got := allocatedBy(func() { _ = wire.CheckToolMembers(body) }); got > limit {
+			t.Errorf("CheckToolMembers allocated %d bytes on a %d-byte body, want under %d", got, len(body), limit)
+		}
+	}
+}
+
+// A tool frame whose `_e2ee` carries millions of list entries is refused by its
+// size before any opener entry point decodes `_e2ee`: decoded first, it cost
+// tens of times its size.
+func TestToolResponseOpenersBoundBeforeDecoding(t *testing.T) {
+	ephPriv, respPub := ephKeys(t)
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(frame["_e2ee"])
+	at := strings.Index(raw, `"sealed_fields":[`) + len(`"sealed_fields":[`)
+	if at < len(`"sealed_fields":[`) {
+		t.Fatalf("premise: no sealed_fields in %s", raw)
+	}
+	wide := wire.Response{}
+	for k, v := range frame {
+		wide[k] = v
+	}
+	wide["_e2ee"] = json.RawMessage(raw[:at] + strings.Repeat(`"",`, 2<<20) + raw[at:])
+	const limit = 1 << 20
+	// An opener set up on a conforming first frame, handed the wide one.
+	ro, err := wire.NewResponseOpenerFor(wire.ProfileTool, ephPriv, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, open := range map[string]func() error{
+		"OpenFrame": func() error {
+			_, err := ro.OpenFrame(wide)
+			return err
+		},
+		"OpenResponseFor": func() error {
+			_, err := wire.OpenResponseFor(wire.ProfileTool, ephPriv, wide)
+			return err
+		},
+		"NewResponseOpenerFor": func() error {
+			_, err := wire.NewResponseOpenerFor(wire.ProfileTool, ephPriv, wide)
+			return err
+		},
+		"OpenBoundResponseFor": func() error {
+			_, err := wire.OpenBoundResponseFor(wire.ProfileTool, ephPriv, wide)
+			return err
+		},
+		"NewBoundResponseOpenerFor": func() error {
+			_, err := wire.NewBoundResponseOpenerFor(wire.ProfileTool, ephPriv, wide)
+			return err
+		},
+		"MatchToolResponse": func() error { return wire.MatchToolResponse(mustReq(t, sampleToolReq), wide) },
+	} {
+		var err error
+		if got := allocatedBy(func() { err = open() }); got > limit {
+			t.Errorf("%s allocated %d bytes on a %d-byte _e2ee, want under %d", name, got, len(wide["_e2ee"]), limit)
+		}
+		if err == nil || !strings.Contains(err.Error(), "outside its ciphertext") {
+			t.Errorf("%s err = %v, want the size refusal", name, err)
+		}
+	}
+}
