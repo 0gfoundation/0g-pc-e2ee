@@ -969,3 +969,24 @@ func TestRunOutOfTime(t *testing.T) {
 		t.Errorf("%s %q", todo[1].Action, d)
 	}
 }
+
+// A quote whose mr_config_id carries the compose hash needs no event log, so V5 is
+// skipped. That proves the release as well as a log that replays; a step that failed or
+// could not be checked does not.
+func TestSkippedStepProves(t *testing.T) {
+	x := strings.Repeat("1", 64)
+	w := newWorld(t)
+	w.approval[x] = "retired"
+	for outcome, want := range map[evidence.Outcome]standing{
+		evidence.Pass: retired, evidence.Skipped: retired, evidence.Fail: unproven, evidence.Incomplete: unproven, "": unproven,
+	} {
+		rec := evidence.RecordResult{ComposeHash: x}
+		for i := range rec.Steps {
+			rec.Steps[i].Outcome = evidence.Pass
+		}
+		rec.Steps[evidence.StepEventLog].Outcome = outcome
+		if got := w.run.release(context.Background(), evidence.CertResult{Records: []evidence.RecordResult{rec}}); got.standing != want {
+			t.Errorf("V5 %q: standing %d (%s), want %d", outcome, got.standing, got.detail, want)
+		}
+	}
+}
