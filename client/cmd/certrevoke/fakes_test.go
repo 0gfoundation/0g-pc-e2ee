@@ -66,9 +66,11 @@ type world struct {
 	refuseCert map[string]bool
 	already    map[string]bool // revoked already
 	onRevoke   func()
-	revoked    []*x509.Certificate
-	token      string
-	acct       *acme.Client
+	// down answers for the CA when set and true: it is asked with each revocation.
+	down    func(rw http.ResponseWriter, req *http.Request, sum string) bool
+	revoked []*x509.Certificate
+	token   string
+	acct    *acme.Client
 
 	// onAccept runs when the CA is asked to validate, onUpdate before a record update.
 	onAccept func()
@@ -119,7 +121,9 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.acct = &acme.Client{Key: key, DirectoryURL: ca.URL + "/dir"}
+	w.acct = &acme.Client{Key: key, DirectoryURL: ca.URL + "/dir", RetryBackoff: func(n int, r *http.Request, res *http.Response) time.Duration {
+		return min(backoff(n, r, res), time.Millisecond)
+	}}
 	n := names{domain: testDomain, zone: testZone, labels: []string{"a", "b", "c"}, txtPrefix: "_dstack-app-address",
 		fallbackBase: map[string]string{}, baseSuffixes: []string{"phala.network"}}
 	w.put("CNAME", n.addrSwitch(), n.addrSide("a"))
@@ -135,7 +139,8 @@ func newWorld(t *testing.T) *world {
 	w.fsys["ct-history/"+testDomain+"/index.json"] = &fstest.MapFile{}
 
 	w.run = &run{
-		names: n, archive: archive{fsys: w.fsys, domain: testDomain}, log: &w.out, acme: w.acct,
+		perCert: 10 * time.Second,
+		names:   n, archive: archive{fsys: w.fsys, domain: testDomain}, log: &w.out, acme: w.acct,
 		cf:  &cloudflare{api: cf.URL, token: "t", zone: testZone, client: cf.Client()},
 		now: func() time.Time { return testNow },
 		sleep: func(ctx context.Context, d time.Duration) error {
@@ -364,6 +369,15 @@ func (w *world) serveACME(mux *http.ServeMux, base string) {
 			b, _ := io.ReadAll(req.Body)
 			json.Unmarshal(b, &jws)
 			payload, _ := base64.RawURLEncoding.DecodeString(jws.Payload)
+			if p == "/revoke" && w.down != nil {
+				var in struct{ Certificate string }
+				json.Unmarshal(payload, &in)
+				der, _ := base64.RawURLEncoding.DecodeString(in.Certificate)
+				rw.Header().Set("Replay-Nonce", "n")
+				if w.down(rw, req, digest(der)) {
+					return
+				}
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			f(rw, payload)

@@ -68,6 +68,7 @@ type run struct {
 	archive         archive
 	cf              *cloudflare
 	acme            *acme.Client
+	perCert         time.Duration // how long revoking one certificate may take
 	verify          evidence.ArchiveConfig
 	acceptUndecided bool
 	log             io.Writer
@@ -130,7 +131,7 @@ func invoke(ctx context.Context, out io.Writer, args []string) error {
 	dir := fl.String("archive", "", "checkout of 0g-pc-records' evidence branch")
 	certs := fl.String("cert", "", "SHA-256 of each certificate to revoke, separated by commas or spaces")
 	composes := fl.String("compose", "", "compose hash of each release whose certificates to revoke, separated by commas or spaces")
-	accept := fl.Bool("accept-undecided", false, "also revoke named certificates whose release is unproven or whose registry is not deployed")
+	accept := fl.Bool("accept-undecided", false, "also revoke named certificates whose release is unproven or that the registry does not say is retired")
 	gone := fl.String("gone", "", "sides whose CVM is deleted, though their DNS records remain (a,b,c), separated by commas or spaces")
 	apply := fl.Bool("apply", false, "do it; without this the run only reports")
 	restore := fl.Bool("restore", false, "only give the issuance switch back to the live side, if a run that died left it lent")
@@ -199,7 +200,11 @@ func invoke(ctx context.Context, out io.Writer, args []string) error {
 		return usage("-archive is not set (a checkout of 0g-pc-records' evidence branch)")
 	}
 	r.archive = archive{fsys: os.DirFS(*dir), domain: r.names.domain}
-	r.acme = &acme.Client{DirectoryURL: *directory, UserAgent: "0g-certrevoke", HTTPClient: &http.Client{Timeout: 30 * time.Second}}
+	r.acme = &acme.Client{
+		DirectoryURL: *directory, UserAgent: "0g-certrevoke",
+		HTTPClient: &http.Client{Timeout: 30 * time.Second}, RetryBackoff: backoff,
+	}
+	r.perCert = time.Minute
 	if *apply {
 		pemKey := get("ACME_REVOKE_KEY", "")
 		if pemKey == "" {

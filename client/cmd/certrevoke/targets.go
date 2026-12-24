@@ -136,7 +136,7 @@ type standing int
 
 const (
 	unproven  standing = iota // no record proves which release it is
-	retired                   // proven, and not approved now
+	retired                   // proven, and its record was ended
 	undecided                 // nothing says it is retired
 	blocked                   // still approved, or it cannot be told
 )
@@ -179,12 +179,14 @@ func (r *run) release(ctx context.Context, res evidence.CertResult) releaseState
 		name := "its release " + rec.ComposeHash[:12] + "…"
 		var is standing
 		switch state {
-		case "retired", "revoked", "compromised", "absent":
+		case "retired", "revoked", "compromised":
 			if !proven {
 				continue
 			}
 			is, detail = retired, fmt.Sprintf("%s is %s in the registry", name, state)
-		case string(registry.NotCovered), earlierOnly:
+		case string(registry.NotCovered), earlierOnly, "absent":
+			// No record is not a retired one: a side can run a release that was never
+			// published, from before the registry or by mistake.
 			is, detail = undecided, fmt.Sprintf("%s: %s, so nothing says it is retired", name, detail)
 		case string(registry.Approved):
 			is, detail = blocked, name+" is approved now; retire its record first"
@@ -221,7 +223,7 @@ func recordNow(vs []registry.Verdict) (state, detail string) {
 			return s, vs[i].Detail
 		}
 	}
-	return "absent", "no record"
+	return "absent", "the registry has no record of it"
 }
 
 // readServed records every certificate being served now: at the public name and on
