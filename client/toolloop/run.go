@@ -158,7 +158,7 @@ func SiblingEnded(ctx context.Context) bool { return errors.Is(context.Cause(ctx
 type state struct {
 	l    *Loop
 	spec spec
-	conv map[string]any
+	conv *conversation
 
 	mu    sync.Mutex
 	calls []seqCall
@@ -234,22 +234,18 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 		// A Loop without its calls runs nothing (design v3 K21).
 		return res, &Internal{Err: errors.New("the tool loop has no model or tool call")}
 	}
-	raw, err := json.Marshal(req)
+	conv, err := newConversation(req)
 	if err != nil {
-		return res, &Internal{Err: fmt.Errorf("encode request: %w", err)}
+		return res, &Internal{Err: fmt.Errorf("read request: %w", err)}
 	}
-	conv, err := decodeObject(raw)
-	if err != nil {
-		return res, &Internal{Err: fmt.Errorf("decode request: %w", err)}
-	}
-	if st.spec, err = extractTools(conv, req["tools"]); err != nil {
+	if st.spec, err = conv.extractTools(); err != nil {
 		return res, err
 	}
 	st.conv = conv
 	if st.spec.search != nil {
 		st.searchLeft = st.spec.search.maxUses
 	}
-	addFunctionTools(l.Format, conv, st.spec)
+	conv.addFunctionTools(l.Format, st.spec)
 
 	for round := 1; ; round++ {
 		if err := ctx.Err(); err != nil {
@@ -258,7 +254,7 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 		st.round = round
 		final := round > MaxToolRounds
 		if final {
-			prepareFinal(l.Format, st.spec, conv)
+			conv.prepareFinal(l.Format)
 		}
 		answer, err := st.modelRound(ctx, round, final)
 		if err != nil {
@@ -274,18 +270,16 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 		if err != nil {
 			return res, err
 		}
-		appendRound(l.Format, conv, assistant, calls, results)
+		if err := conv.appendRound(l.Format, assistant, calls, results); err != nil {
+			return res, &Internal{Round: round, Err: fmt.Errorf("encode round: %w", err)}
+		}
 	}
 }
 
 // modelRound sends the conversation as one round and records its call.
 func (st *state) modelRound(ctx context.Context, round int, final bool) (map[string]any, error) {
-	b, err := json.Marshal(roundBody(st.conv, st.l.StreamRounds))
+	req, err := st.conv.round(st.l.StreamRounds)
 	if err != nil {
-		return nil, &Internal{Round: round, Err: fmt.Errorf("encode round: %w", err)}
-	}
-	var req wire.Request
-	if err := json.Unmarshal(b, &req); err != nil {
 		return nil, &Internal{Round: round, Err: fmt.Errorf("encode round: %w", err)}
 	}
 	seq := st.next()

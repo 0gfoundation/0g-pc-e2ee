@@ -311,7 +311,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 				// the caller going away is not the provider going quiet.
 				if parent.Err() != nil {
 					outcome = UpstreamCanceled
-					return false, stageErr(StageUpstream, fmt.Errorf("stream aborted: %w", ctx.Err()))
+					return false, &Error{Stage: StageUpstream, Err: fmt.Errorf("stream aborted: %w", ctx.Err()), Unfinished: true}
 				}
 				outcome = UpstreamTimeout
 				return !committed && !noRetry, unusable(fmt.Errorf("stream aborted: %w", ctx.Err()))

@@ -136,66 +136,32 @@ func toolType(raw json.RawMessage) string {
 	return h.Type
 }
 
-// extractTools removes every web_search entry from conv's `tools` and reads
-// its option (a later entry's readable max_uses replaces an earlier one's, as
-// on the router). When they were the only tools, `tools` and `tool_choice` go
-// too, so the model sees a plain request.
+// extractTools removes every web_search entry from the conversation's `tools`
+// and reads its option (a later entry's readable max_uses replaces an earlier
+// one's, as on the router). When they were the only tools, `tools` and
+// `tool_choice` go too, so the model sees a plain request.
 //
 // A caller tool already named web_search, by its name or its function.name,
 // is refused (contract v2 §5.3, design v3 K12, E8a): the loop could not tell
 // its calls from the model's searches. The router drops the server tool
 // instead; a sealed request is refused, in the router's words.
 //
-// rawTools is the request's `tools` as the caller wrote it: each entry is read
-// from its own bytes, so that of keys the router reads alike ("type",
-// "Type") the last one written wins there too, not the last in sorted order
-// (design v3 K18).
-func extractTools(conv map[string]any, rawTools json.RawMessage) (spec, error) {
+// Each entry is read, and kept, as the caller wrote it, one at a time
+// (eachTool): of keys the router reads alike ("type", "Type") the last one
+// written wins there too (design v3 K18).
+func (c *conversation) extractTools() (spec, error) {
 	var s spec
-	tools, _ := conv["tools"].([]any)
-	if len(tools) == 0 {
-		return s, nil
-	}
-	var raws []json.RawMessage
-	if json.Unmarshal(rawTools, &raws) != nil || len(raws) != len(tools) {
-		return s, &Internal{Err: errors.New("the request's tools do not decode alike")}
-	}
-	s, keep, err := scanTools(raws)
-	if err != nil || !s.any() {
-		return s, err
-	}
-	if len(keep) == 0 {
-		delete(conv, "tools")
-		delete(conv, "tool_choice")
-	} else {
-		kept := make([]any, 0, len(keep))
-		for _, i := range keep {
-			kept = append(kept, tools[i])
-		}
-		conv["tools"] = kept
-	}
-	return s, nil
-}
-
-// scanTools reads the request's `tools`, one entry's bytes each, as
-// extractTools does: the web_search option, the indexes of the entries that
-// are not the search tool, and the refusal of a caller tool named web_search.
-// It decodes nothing but the entries.
-func scanTools(raws []json.RawMessage) (spec, []int, error) {
-	var s spec
-	keep := make([]int, 0, len(raws))
+	raw := c.members["tools"]
 	searchUses := webSearchDefaultUses
-	for i, raw := range raws {
-		// Each entry is read from its JSON as the router reads it, into the
-		// router's own shapes.
-		if toolType(raw) != WebSearchType {
-			keep = append(keep, i)
-			continue
+	eachTool(raw, func(t json.RawMessage) {
+		if toolType(t) != WebSearchType {
+			return
 		}
+		s.search = &searchSpec{}
 		var u struct {
 			MaxUses json.Number `json:"max_uses"`
 		}
-		if json.Unmarshal(raw, &u) == nil {
+		if json.Unmarshal(t, &u) == nil {
 			// As the router converts it, int() and all (router
 			// extractWebSearchTool).
 			if n, err := u.MaxUses.Int64(); err == nil {
@@ -204,18 +170,31 @@ func scanTools(raws []json.RawMessage) (spec, []int, error) {
 				searchUses = int(f)
 			}
 		}
-		s.search = &searchSpec{}
-	}
+	})
 	if !s.any() {
-		return s, keep, nil
+		return s, nil
 	}
 	s.search.maxUses = min(max(searchUses, 1), webSearchMaxUses)
-	for _, i := range keep {
-		if searchNameTaken(raws[i]) {
-			return s, keep, nameConflict()
+	taken := false
+	kept := append(make(json.RawMessage, 0, len(raw)+1), '[')
+	eachTool(raw, func(t json.RawMessage) {
+		if toolType(t) == WebSearchType {
+			return
 		}
+		taken = taken || searchNameTaken(t)
+		if len(kept) > 1 {
+			kept = append(kept, ',')
+		}
+		kept = append(kept, t...)
+	})
+	if taken {
+		return s, nameConflict()
 	}
-	return s, keep, nil
+	delete(c.members, "tools")
+	if c.tools = newRawList(append(kept, ']')); c.tools.headEmpty() {
+		delete(c.members, "tool_choice")
+	}
+	return s, nil
 }
 
 // nameConflict refuses a caller tool already named web_search (E8a).
@@ -249,9 +228,8 @@ type Refusal struct {
 func (e *Refusal) Error() string { return e.Message }
 
 // Check refuses what Run would refuse before any round (design v3 E8a), so a
-// caller can answer it before taking a loop slot: nil, a *Refusal, an
-// or the error of encoding req (a member that is not valid JSON fails as
-// encoding req fails).
+// caller can answer it before taking a loop slot. It returns nil, a *Refusal, or
+// the error of encoding req (which a member that is not valid JSON causes).
 //
 // It answers as Run would on what an HTTP request can carry, but reads only
 // `tools`, one entry at a time and twice over (eachTool): it runs before the
@@ -269,7 +247,7 @@ func Check(req wire.Request) error {
 			return err
 		}
 	}
-	// What scanTools decides, read one entry at a time: first whether a
+	// What extractTools decides, read one entry at a time: first whether a
 	// web_search entry is there (a list that is not one, or is empty, has
 	// none), then whether a caller entry is already named web_search.
 	search := false

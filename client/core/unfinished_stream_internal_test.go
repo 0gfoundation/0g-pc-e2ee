@@ -75,3 +75,42 @@ func TestStreamVerifyCutIsUnfinished(t *testing.T) {
 		}
 	}
 }
+
+// A stream the caller's context cuts while its frames are still being read is
+// Unfinished too, and not Unusable, before its first frame or after it: a 200
+// came, whose header (the router's request id) is kept.
+func TestStreamFramesCutIsUnfinished(t *testing.T) {
+	for _, frames := range []int{0, 1} {
+		got200 := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		var hits atomic.Int32
+		c := NewWithResolver(fixedResolver{listCandidates{answering(t, "0xa", &hits, func(w http.ResponseWriter, eph crypto.PublicKey) {
+			if frames > 0 {
+				streamFrames("a", frames, -1)(noDone{w}, eph)
+			} else {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("X-Request-Id", "a")
+				w.WriteHeader(http.StatusOK)
+			}
+			w.(http.Flusher).Flush()
+			close(got200)
+			<-release
+		})}})
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-got200
+			time.Sleep(100 * time.Millisecond) // the 200 reaches the client
+			cancel()
+		}()
+		meta := &ResponseMeta{}
+		err := c.CompleteStream(WithResponseMeta(ctx, meta), chatReq(), func(wire.Response) error { return nil })
+		var e *Error
+		if !errors.As(err, &e) || !e.Unfinished || e.Unusable {
+			t.Errorf("%d frames: %#v, want Unfinished alone", frames, err)
+		}
+		if meta.AnswerHeader.Get("X-Request-Id") != "a" {
+			t.Errorf("%d frames: answer header %v", frames, meta.AnswerHeader)
+		}
+	}
+}

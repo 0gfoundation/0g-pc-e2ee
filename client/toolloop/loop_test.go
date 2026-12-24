@@ -212,8 +212,11 @@ func TestToolOptionsMatchTheRouter(t *testing.T) {
 		if err := json.Unmarshal([]byte(tools), &raws); err != nil {
 			t.Fatal(err)
 		}
-		conv, _ := decodeObject([]byte(`{"tools":` + tools + `}`))
-		s, err := extractTools(conv, json.RawMessage(tools))
+		conv, err := newConversation(wire.Request{"tools": json.RawMessage(tools)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := conv.extractTools()
 		if err != nil {
 			t.Fatalf("%s: %v", tools, err)
 		}
@@ -783,7 +786,7 @@ func TestRunCapsTheResult(t *testing.T) {
 	var results []any
 	for range maxSearchResults {
 		results = append(results, map[string]string{"title": strings.Repeat(c, maxResultTitle),
-			"url": "u" + strings.Repeat(c, maxResultURLChars-1), "content": strings.Repeat(c, maxResultContent), "published_date": "2025-01-02"})
+			"url": "https://x/" + strings.Repeat(c, maxResultURLChars-10), "content": strings.Repeat(c, maxResultContent), "published_date": "2025-01-02"})
 	}
 	out, _ := json.Marshal(map[string]any{"results": results})
 	m := &fakeModel{answers: []string{chatCalls(search("q")), chatAnswer}}
@@ -1413,13 +1416,16 @@ func TestToolTypeThatDoesNotDecodeIsNoTool(t *testing.T) {
 		}
 		var raws []json.RawMessage
 		_ = json.Unmarshal([]byte(tools), &raws)
-		conv, _ := decodeObject([]byte(`{"tools":` + tools + `}`))
-		s, err := extractTools(conv, json.RawMessage(tools))
+		conv, err := newConversation(wire.Request{"tools": json.RawMessage(tools)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := conv.extractTools()
 		if found, _ := routerSearchUses(raws); err != nil || s.search != nil || found {
 			t.Errorf("%s: search %+v (%v), router found %v", tools, s.search, err, found)
 		}
-		if kept, _ := conv["tools"].([]any); len(kept) != 1 {
-			t.Errorf("%s: tools %v, want the entry kept", tools, conv["tools"])
+		if out, err := conv.round(false); err != nil || string(out["tools"]) != tools {
+			t.Errorf("%s: tools %s (%v), want them as written", tools, out["tools"], err)
 		}
 	}
 }

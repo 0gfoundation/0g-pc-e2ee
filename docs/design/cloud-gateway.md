@@ -164,8 +164,8 @@ is a sealed request through the router, verified (`-verify-responses`, `-attest`
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`).
 The answer, and an error after a call was answered, list in `x_0g_tools` each call
 that was sent and answered, its last attempt only; one whose answer came and was then
-cut off by a time limit is listed too (except, in this build, a streamed model round cut
-before its first frame). A call sent and never answered (the connection
+cut off by a time limit is listed too. A search result whose link is not an `http` or
+`https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
 dropped, or a time limit ran out before its status came) is not listed, but like one
 that may have been charged it makes a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for
 a caller that sent `X-0G-Encrypted-Transit: preferred` when no provider could be

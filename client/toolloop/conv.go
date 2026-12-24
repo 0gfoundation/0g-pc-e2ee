@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
 // The conversation the loop sends, round after round, and what it reads back.
@@ -47,6 +52,10 @@ func decodeKeepingDetails(b []byte, inner string) (map[string]any, error) {
 	if top == nil {
 		return nil, errors.New("not a JSON object")
 	}
+	// The router's trace is read apart (Call.SetTrace) and never passed on: it is
+	// not decoded here, where many small values in it would take many times
+	// their size.
+	delete(top, fieldTrace)
 	out, err := decodeMembers(top, "choices", func(raw json.RawMessage) (any, error) {
 		var list []json.RawMessage
 		if json.Unmarshal(raw, &list) != nil || list == nil {
@@ -121,30 +130,97 @@ func decodeValue(raw json.RawMessage) (any, error) {
 	return v, nil
 }
 
-// loopTool is a function tool the loop declared itself: the type is how the
-// final round tells it from the caller's own (prepareFinal), which are never
-// read for it again. It encodes as the map it is.
-type loopTool map[string]any
+// conversation is the request as the loop sends it, round after round. What the
+// caller wrote stays the bytes it came in: decoded, a conversation of many small
+// values takes many times its size, and the loop holds it to the end of the
+// request. Only what the loop adds is built, after the caller's own entries.
+type conversation struct {
+	// members is the request's own members, but for messages and tools once the
+	// loop changed them.
+	members wire.Request
+	// messages and tools are nil until the loop changes them: then the request's
+	// member is sent as the caller wrote it.
+	messages, tools *rawList
+}
 
-func functionToolDef(f Format, name, description string, params json.RawMessage) loopTool {
-	if f == FormatAnthropic {
-		return loopTool{"name": name, "description": description, "input_schema": params}
+// rawList is a JSON list: head as it was written ("" for none), then tail.
+type rawList struct {
+	head json.RawMessage
+	tail []any
+}
+
+// newRawList is the list raw holds; anything but a list is an empty one.
+func newRawList(raw json.RawMessage) *rawList {
+	if !isArray(raw) {
+		return &rawList{}
 	}
-	return loopTool{"type": "function", "function": map[string]any{
+	return &rawList{head: bytes.TrimSpace(raw)}
+}
+
+// headEmpty reports whether head has no entry.
+func (l *rawList) headEmpty() bool {
+	return len(l.head) == 0 || len(bytes.TrimSpace(l.head[1:len(l.head)-1])) == 0
+}
+
+func (l *rawList) encode() (json.RawMessage, error) {
+	if len(l.tail) == 0 && len(l.head) > 0 {
+		return l.head, nil
+	}
+	tail, err := json.Marshal(l.tail)
+	if err != nil {
+		return nil, err
+	}
+	if l.headEmpty() {
+		return tail, nil
+	}
+	out := make(json.RawMessage, 0, len(l.head)+len(tail))
+	out = append(out, l.head[:len(l.head)-1]...)
+	out = append(out, ',')
+	return append(out, tail[1:]...), nil
+}
+
+// newConversation is req as a conversation; req itself is not changed.
+func newConversation(req wire.Request) (*conversation, error) {
+	if req == nil {
+		return nil, errors.New("not a JSON object")
+	}
+	c := &conversation{members: make(wire.Request, len(req))}
+	for k, v := range req {
+		if v == nil {
+			v = json.RawMessage("null")
+		} else if !json.Valid(v) {
+			return nil, fmt.Errorf("member %q is not JSON", k)
+		}
+		c.members[k] = v
+	}
+	return c, nil
+}
+
+// addMessages appends turns to the conversation.
+func (c *conversation) addMessages(turns ...any) {
+	if c.messages == nil {
+		c.messages = newRawList(c.members["messages"])
+		delete(c.members, "messages")
+	}
+	c.messages.tail = append(c.messages.tail, turns...)
+}
+
+func functionToolDef(f Format, name, description string, params json.RawMessage) map[string]any {
+	if f == FormatAnthropic {
+		return map[string]any{"name": name, "description": description, "input_schema": params}
+	}
+	return map[string]any{"type": "function", "function": map[string]any{
 		"name": name, "description": description, "parameters": params,
 	}}
 }
 
 // addFunctionTools declares the function tools of the server tools s lists.
-func addFunctionTools(f Format, conv map[string]any, s spec) {
-	if !s.any() {
-		return
-	}
-	tools, _ := conv["tools"].([]any)
+// They are the whole of tools' tail, which is how the final round tells them
+// from the caller's own (prepareFinal), never read for it again.
+func (c *conversation) addFunctionTools(f Format, s spec) {
 	if s.search != nil {
-		tools = append(tools, functionToolDef(f, webSearchFunction, webSearchDescription, webSearchParameters))
+		c.tools.tail = append(c.tools.tail, functionToolDef(f, webSearchFunction, webSearchDescription, webSearchParameters))
 	}
-	conv["tools"] = tools
 }
 
 // isLoopTool reports whether name is one of the function tools this request's
@@ -153,20 +229,27 @@ func (s spec) isLoopTool(name string) bool {
 	return name == webSearchFunction && s.search != nil
 }
 
-// roundBody is the conversation as one model round: streamed or not as the
-// round is to be read (design v3 F8, F10; 4.1), whatever the caller asked. A
+// round is the conversation as one model round's request: streamed or not as
+// the round is to be read (design v3 F8, F10; 4.1), whatever the caller asked. A
 // streamed round's usage is asked for by core (it always asks a stream for
 // its usage chunk), so the caller's stream_options are left as they are.
-func roundBody(conv map[string]any, stream bool) map[string]any {
-	out := make(map[string]any, len(conv))
-	for k, v := range conv {
-		out[k] = v
+func (c *conversation) round(stream bool) (wire.Request, error) {
+	out := maps.Clone(c.members)
+	for name, l := range map[string]*rawList{"messages": c.messages, "tools": c.tools} {
+		if l == nil {
+			continue
+		}
+		b, err := l.encode()
+		if err != nil {
+			return nil, err
+		}
+		out[name] = b
 	}
-	out["stream"] = stream
+	out["stream"] = json.RawMessage(strconv.FormatBool(stream))
 	if !stream {
 		delete(out, "stream_options")
 	}
-	return out
+	return out, nil
 }
 
 // call is one call of a loop tool in a model round.
@@ -255,26 +338,30 @@ type result struct {
 // appendRound adds the assistant turn and one result per call, in the
 // request's format: tool messages (OpenAI), or one user turn of tool_result
 // blocks (Anthropic). Results go in as tool messages, never into the system
-// prompt (contract v2 §5.3, design v3 X18).
-func appendRound(f Format, conv map[string]any, assistant map[string]any, calls []call, results []result) {
-	msgs, _ := conv["messages"].([]any)
-	msgs = append(msgs, assistant)
+// prompt (contract v2 §5.3, design v3 X18). The assistant turn is kept encoded,
+// as the caller's own turns are.
+func (c *conversation) appendRound(f Format, assistant map[string]any, calls []call, results []result) error {
+	turn, err := json.Marshal(assistant)
+	if err != nil {
+		return err
+	}
+	c.addMessages(json.RawMessage(turn))
 	if f == FormatAnthropic {
 		blocks := make([]any, len(calls))
-		for i, c := range calls {
-			b := map[string]any{"type": "tool_result", "tool_use_id": c.id, "content": results[i].text}
+		for i, cl := range calls {
+			b := map[string]any{"type": "tool_result", "tool_use_id": cl.id, "content": results[i].text}
 			if results[i].isErr {
 				b["is_error"] = true
 			}
 			blocks[i] = b
 		}
-		msgs = append(msgs, map[string]any{"role": "user", "content": blocks})
-	} else {
-		for i, c := range calls {
-			msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": c.id, "content": results[i].text})
-		}
+		c.addMessages(map[string]any{"role": "user", "content": blocks})
+		return nil
 	}
-	conv["messages"] = msgs
+	for i, cl := range calls {
+		c.addMessages(map[string]any{"role": "tool", "tool_call_id": cl.id, "content": results[i].text})
+	}
+	return nil
 }
 
 // finalNote ends the conversation of the turn after the round limit: the
@@ -286,47 +373,43 @@ const finalNote = "Web page fetching for this request is over: do not call any t
 // (design v3 F0): told in words to answer, and told not to call a tool. On
 // Anthropic the function tools stay declared, since the history calls them and
 // Anthropic refuses tool_use blocks without their tools, and the note joins the
-// last user turn; on OpenAI they are removed and the caller's own stay, with
-// tool_choice none, and with none left `tools`, `tool_choice` and
-// `parallel_tool_calls` go (router web_fetch_tool.go prepareFinal).
+// last user turn, the results appendRound added; on OpenAI they are removed and
+// the caller's own stay, with tool_choice none, and with none left `tools`,
+// `tool_choice` and `parallel_tool_calls` go (router web_fetch_tool.go
+// prepareFinal).
 //
-// The function tools removed are the loop's own (loopTool), not the caller's
-// entries that read as one named web_search decoded: which of the caller's
-// entries is the search tool was decided once, as the router reads them
-// (scanTools), and a caller tool the router reads as named otherwise (a
+// The function tools removed are the loop's own (the list's tail), not the
+// caller's entries that read as one named web_search decoded: which of the
+// caller's entries is the search tool was decided once, as the router reads them
+// (extractTools), and a caller tool the router reads as named otherwise (a
 // "Function" after its "function") stays its own.
-func prepareFinal(f Format, s spec, conv map[string]any) {
-	msgs, _ := conv["messages"].([]any)
+func (c *conversation) prepareFinal(f Format) {
 	if f == FormatAnthropic {
-		conv["tool_choice"] = map[string]any{"type": "none"}
+		c.members["tool_choice"] = json.RawMessage(`{"type":"none"}`)
 		note := map[string]any{"type": "text", "text": finalNote}
-		if n := len(msgs); n > 0 {
-			if last, _ := msgs[n-1].(map[string]any); last["role"] == "user" {
+		if c.messages != nil && len(c.messages.tail) > 0 {
+			if last, _ := c.messages.tail[len(c.messages.tail)-1].(map[string]any); last["role"] == "user" {
 				if blocks, ok := last["content"].([]any); ok {
 					last["content"] = append(blocks, note)
 					return
 				}
 			}
 		}
-		conv["messages"] = append(msgs, map[string]any{"role": "user", "content": []any{note}})
+		c.addMessages(map[string]any{"role": "user", "content": []any{note}})
 		return
 	}
-	conv["messages"] = append(msgs, map[string]any{"role": "user", "content": finalNote})
-	tools, _ := conv["tools"].([]any)
-	kept := make([]any, 0, len(tools))
-	for _, t := range tools {
-		if _, own := t.(loopTool); own {
-			continue
-		}
-		kept = append(kept, t)
+	c.addMessages(map[string]any{"role": "user", "content": finalNote})
+	if c.tools != nil {
+		c.tools.tail = nil
 	}
-	if len(kept) == 0 {
+	if c.tools == nil || c.tools.headEmpty() {
 		// tool_choice or parallel_tool_calls without tools is a 400 on OpenAI.
-		delete(conv, "tools")
-		delete(conv, "tool_choice")
-		delete(conv, "parallel_tool_calls")
+		c.tools = nil
+		delete(c.members, "tools")
+		delete(c.members, "tool_choice")
+		delete(c.members, "parallel_tool_calls")
 	} else {
-		conv["tools"], conv["tool_choice"] = kept, "none"
+		c.members["tool_choice"] = json.RawMessage(`"none"`)
 	}
 }
 

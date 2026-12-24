@@ -132,10 +132,8 @@ type Error struct {
 	// Unfinished says the call got a 200 but the caller's context (its
 	// deadline, or the caller gone) ended it before the answer was complete.
 	// Complete sets it when that context cuts the body being read, or the §8
-	// signature being fetched; CompleteStream only when it cuts the stream's
-	// §8 signature being fetched. A stream the caller's context cuts while its
-	// frames are still being read ends in a plain StageUpstream Error with
-	// neither Unfinished nor Unusable set (design v3 §9, PR3 待办).
+	// signature being fetched; CompleteStream when it cuts the frames being
+	// read, or the stream's §8 signature being fetched.
 	// It is no answer to judge (the call may have been charged; design v3
 	// T2): a caller that tells a deadline from a bad answer reads it before
 	// Unusable, which a verification cut so also sets, as it always did.
