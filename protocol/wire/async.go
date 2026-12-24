@@ -113,10 +113,10 @@ func SealAsyncImageResult(clientEphPub crypto.PublicKey, result Response, bind [
 	if _, ok := result[fieldBind]; ok {
 		return nil, fmt.Errorf("result already carries %q", fieldBind)
 	}
-	if _, err := cleartextString(result, fieldJobID); err != nil {
+	if _, err := cleartextString(ProfileAsyncImage, result, fieldJobID); err != nil {
 		return nil, err
 	}
-	status, err := cleartextString(result, fieldStatus)
+	status, err := cleartextString(ProfileAsyncImage, result, fieldStatus)
 	if err != nil {
 		return nil, err
 	}
@@ -154,14 +154,14 @@ func OpenAsyncImageResult(ephPriv crypto.PrivateKey, frame Response, wantJobID s
 			return nil, fmt.Errorf("async-image result frame declares %q unbound; only %s may be, so an intermediary cannot rewrite the fields this check keys off", f, quotedList(asyncImageResultUnbound))
 		}
 	}
-	status, err := cleartextString(frame, fieldStatus)
+	status, err := cleartextString(ProfileAsyncImage, frame, fieldStatus)
 	if err != nil {
 		return nil, err
 	}
 	if status != AsyncStatusCompleted {
 		return nil, fmt.Errorf("a result frame must be %q, got status %q", AsyncStatusCompleted, status)
 	}
-	jobID, err := cleartextString(frame, fieldJobID)
+	jobID, err := cleartextString(ProfileAsyncImage, frame, fieldJobID)
 	if err != nil {
 		return nil, err
 	}
@@ -261,17 +261,17 @@ func decodeBind(raw json.RawMessage) ([]byte, error) {
 }
 
 // cleartextString reads a required top-level JSON-string field of a frame.
-func cleartextString(frame Response, field string) (string, error) {
+func cleartextString(p Profile, frame Response, field string) (string, error) {
 	raw, ok := frame[field]
 	if !ok {
-		return "", fmt.Errorf("async-image result frame carries no cleartext %q", field)
+		return "", fmt.Errorf("%s result frame carries no cleartext %q", p, field)
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return "", fmt.Errorf("async-image result frame %q must be a JSON string: %w", field, err)
+		return "", fmt.Errorf("%s result frame %q must be a JSON string: %w", p, field, err)
 	}
 	if s == "" {
-		return "", fmt.Errorf("async-image result frame %q is empty", field)
+		return "", fmt.Errorf("%s result frame %q is empty", p, field)
 	}
 	return s, nil
 }
