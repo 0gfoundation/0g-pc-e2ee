@@ -171,7 +171,10 @@ func (r *run) release(ctx context.Context, res evidence.CertResult) releaseState
 		hex.Decode(d[:], []byte(rec.ComposeHash)) // cannot fail: it is 64 hex digits
 		proven := true
 		for i, s := range rec.Steps {
-			proven = proven && (i == evidence.StepCodeIdentity || s.Outcome == evidence.Pass)
+			// Skipped did not apply, which counts as a pass (§6): V5, where the quote
+			// itself carries the compose hash.
+			ok := s.Outcome == evidence.Pass || s.Outcome == evidence.Skipped
+			proven = proven && (i == evidence.StepCodeIdentity || ok)
 		}
 		state, detail := recordNow(r.registry(ctx, d))
 		out.claims = append(out.claims, rec.ComposeHash)
