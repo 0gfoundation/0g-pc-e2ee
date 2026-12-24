@@ -25,21 +25,19 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 	"golang.org/x/crypto/sha3"
+	"golang.org/x/sync/singleflight"
 )
 
 // TeeLines keeps the latest discovery per synthetic address. Each endpoint
 // gets an isolated quote cache. In-flight requests retain their own snapshot.
 type TeeLines struct {
-	mu       sync.Mutex
-	current  map[string]teeEntry
-	client   *http.Client
-	verifier *attest.Verifier
-	logger   *slog.Logger
-}
-
-type teeEntry struct {
-	line              *teeLine
-	previewed, listed time.Time
+	mu                 sync.Mutex
+	current            map[string]*teeLine
+	updated, attempted time.Time
+	refresh            singleflight.Group
+	client             *http.Client
+	verifier           *attest.Verifier
+	logger             *slog.Logger
 }
 
 type teeLine struct {
@@ -83,7 +81,7 @@ func NewTeeLines(cfg dcap.Config, logger *slog.Logger) *TeeLines {
 	}
 	return &TeeLines{
 		logger:  logger,
-		current: make(map[string]teeEntry),
+		current: make(map[string]*teeLine),
 		client: &http.Client{
 			Transport:     tr,
 			Timeout:       20 * time.Second,
@@ -94,68 +92,90 @@ func NewTeeLines(cfg dcap.Config, logger *slog.Logger) *TeeLines {
 	}
 }
 
+const (
+	maxTeeLines = 256
+	// Bound the use of a previous snapshot during catalog outages.
+	teeDiscoveryTTL = 10 * time.Minute
+	// A missing or changed candidate must not cause a catalog fetch per request.
+	teeRefreshCooldown = 2 * time.Second
+)
+
 func (d *TeeLines) snapshot() map[string]*teeLine {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.expire(time.Now())
-	out := make(map[string]*teeLine, len(d.current))
-	for addr, entry := range d.current {
-		out[addr] = entry.line
+	// The map is immutable after publication. On expiry keep the addresses
+	// blocked for unsealed traffic, without reusing or warming their old keys.
+	if time.Since(d.updated) > teeDiscoveryTTL {
+		blocked := make(map[string]*teeLine, len(d.current))
+		for addr := range d.current {
+			blocked[addr] = nil
+		}
+		return blocked
 	}
-	return out
+	return d.current
 }
 
-const (
-	maxTeeLines     = 256
-	teeDiscoveryTTL = 30 * time.Minute
-)
-
-// Bound background work after a line is retired. The catalog can keep
-// an address blocked, but only a fresh preview keeps its origin warm.
-// Caller holds d.mu.
-func (d *TeeLines) expire(now time.Time) {
-	for addr, entry := range d.current {
-		if now.Sub(entry.previewed) <= teeDiscoveryTTL {
-			continue
-		}
-		if now.Sub(entry.listed) > teeDiscoveryTTL {
-			delete(d.current, addr)
-		} else if entry.line != nil {
-			entry.line = nil
-			d.current[addr] = entry
-		}
-	}
-}
-
-// An empty origin records a catalog observation only. Discovery never
-// authenticates a line. Its quote must still pass approval before use.
-func (d *TeeLines) discover(addr, origin string) *teeLine {
-	addr = strings.ToLower(addr)
-	if !isAddress(addr) || !isTeeLineAddress(addr) || (origin != "" && !teeOrigin.MatchString(origin)) {
-		return nil
-	}
+// Replace the whole catalog in one step. Repeated model rows are expected.
+// Ambiguous, missing or unsafe origins block only the affected address.
+func (d *TeeLines) publish(origins map[string]string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	now := time.Now()
-	if _, known := d.current[addr]; !known && len(d.current) >= maxTeeLines {
-		d.expire(now)
-		if len(d.current) >= maxTeeLines {
-			return nil
+	next := make(map[string]*teeLine, len(origins))
+	for addr, origin := range origins {
+		if !teeOrigin.MatchString(origin) {
+			next[addr] = nil
+			continue
 		}
-	}
-	entry := d.current[addr]
-	if origin == "" {
-		entry.listed = now
-	} else {
-		entry.previewed = now
-		if entry.line == nil || entry.line.Endpoint != origin {
-			v := New("", WithQuoteVerification(d.verifier, d.logger), WithHTTPClient(d.client))
-			entry.line = &teeLine{Address: addr, Endpoint: origin, verifier: v}
-			v.linePolicy = entry.line
+		if old := d.current[addr]; old != nil && old.Endpoint == origin && time.Since(d.updated) <= teeDiscoveryTTL {
+			next[addr] = old
+			continue
 		}
+		v := New("", WithQuoteVerification(d.verifier, d.logger), WithHTTPClient(d.client))
+		next[addr] = &teeLine{Address: addr, Endpoint: origin, verifier: v}
+		v.linePolicy = next[addr]
 	}
-	d.current[addr] = entry
-	return entry.line
+	d.current = next
+	d.updated = time.Now()
+}
+
+func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
+	d := r.lines
+	_, err, _ := d.refresh.Do("providers", func() (any, error) {
+		d.mu.Lock()
+		if !scheduled && time.Since(d.attempted) < teeRefreshCooldown {
+			d.mu.Unlock()
+			return nil, nil
+		}
+		d.attempted = time.Now()
+		d.mu.Unlock()
+		ctx, cancel := context.WithTimeout(ctx, r.attemptTimeout())
+		defer cancel()
+		pl, err := r.fetchProviderList(ctx, r.providersURL, 8<<20)
+		if err != nil {
+			return nil, err
+		}
+		if pl.Data == nil {
+			return nil, errors.New("missing provider list")
+		}
+		origins := make(map[string]string)
+		for _, row := range pl.Data {
+			addr := strings.ToLower(row.Address)
+			if !isTeeLineAddress(addr) || !isAddress(addr) {
+				continue
+			}
+			if old, ok := origins[addr]; ok && old != row.Endpoint {
+				origins[addr] = ""
+			} else {
+				origins[addr] = row.Endpoint
+			}
+			if len(origins) > maxTeeLines {
+				return nil, errors.New("too many TeeTLS lines")
+			}
+		}
+		d.publish(origins)
+		return nil, nil
+	})
+	return err
 }
 
 func validVendor(id *string) bool {
@@ -166,11 +186,24 @@ func (r *Router) teeEnforced() bool {
 	return r.lines != nil && r.providerEnforce && r.osRecords != nil && r.records != nil && r.releases != nil
 }
 
-func (r *Router) previewTeeLine(ep endpoint.Endpoint, p previewProvider) *teeLine {
-	if !r.teeEnforced() || !teeLineEndpoint(ep) || !validVendor(p.ProviderIdentity) || p.Endpoint == "" {
+func (r *Router) previewTeeLine(ctx context.Context, ep endpoint.Endpoint, p previewProvider) *teeLine {
+	addr := strings.ToLower(p.Address)
+	if !r.teeEnforced() || !teeLineEndpoint(ep) || !validVendor(p.ProviderIdentity) || !isAddress(addr) || !isTeeLineAddress(addr) {
 		return nil
 	}
-	return r.lines.discover(p.Address, p.Endpoint)
+	line := r.lines.snapshot()[addr]
+	// An optional preview endpoint is only a change hint and consistency
+	// check. It can never populate the cache or become a network destination.
+	if line == nil || (p.Endpoint != "" && p.Endpoint != line.Endpoint) {
+		if err := r.refreshTeeCatalog(ctx, false); err != nil {
+			return nil
+		}
+		line = r.lines.snapshot()[addr]
+	}
+	if line == nil || (p.Endpoint != "" && p.Endpoint != line.Endpoint) {
+		return nil
+	}
+	return line
 }
 
 func (r *Router) materializeLine(ctx context.Context, l *teeLine, p previewProvider, up string, stale crypto.PublicKey) (core.Provider, error) {

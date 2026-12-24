@@ -29,17 +29,17 @@ type EndpointResolver interface {
 }
 
 // providerListResponse is the subset of GET /v1/providers the warmer reads — the
-// provider on-chain addresses. Every other field is ignored.
+// addresses for chain providers and the public origin of each TeeTLS line.
 type providerListResponse struct {
 	Data []struct {
-		Address string `json:"address"`
+		Address  string `json:"address"`
+		Endpoint string `json:"endpoint"`
 	} `json:"data"`
 }
 
 // listProviderAddrs enumerates provider on-chain addresses from the router's
 // catalog (GET /v1/providers?service_type=…) for the Router's configured service
-// type. The addresses are the only thing taken from the router here; each
-// provider's endpoint is resolved from chain (see WarmOnce).
+// type. Ordinary providers always resolve their endpoint from chain.
 //
 // The catalog is per-(provider, model), so a provider serving several models
 // appears once per model — the same address (and endpoint) repeated. A quote is
@@ -101,27 +101,39 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 	return addrs, nil
 }
 
-func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) ([]string, error) {
-	u := r.providersURL + "?service_type=" + url.QueryEscape(serviceType)
+// Public catalog requests never forward inference credentials or routing headers.
+func (r *Router) fetchProviderList(ctx context.Context, u string, limit int64) (providerListResponse, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return providerListResponse{}, err
 	}
 	resp, err := r.http.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("list providers: %w", err)
+		return providerListResponse{}, fmt.Errorf("list providers: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("read providers list: %w", err)
+		return providerListResponse{}, fmt.Errorf("read providers list: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("providers list returned %d", resp.StatusCode)
+		return providerListResponse{}, fmt.Errorf("providers list returned %d", resp.StatusCode)
+	}
+	if int64(len(body)) > limit {
+		return providerListResponse{}, errors.New("provider list too large")
 	}
 	var pl providerListResponse
 	if err := json.Unmarshal(body, &pl); err != nil {
-		return nil, fmt.Errorf("decode providers list: %w", err)
+		return providerListResponse{}, fmt.Errorf("decode providers list: %w", err)
+	}
+	return pl, nil
+}
+
+func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) ([]string, error) {
+	u := r.providersURL + "?service_type=" + url.QueryEscape(serviceType)
+	pl, err := r.fetchProviderList(ctx, u, maxControlBodyBytes)
+	if err != nil {
+		return nil, err
 	}
 	addrs := make([]string, 0, len(pl.Data))
 	seen := make(map[string]bool, len(pl.Data))
@@ -132,7 +144,6 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) (
 		key := strings.ToLower(p.Address)
 		// TeeTLS lines have synthetic addresses, never resolve them on chain.
 		if r.lines != nil && isTeeLineAddress(key) && isAddress(key) {
-			r.lines.discover(key, "")
 			continue
 		}
 		if seen[key] {
@@ -308,6 +319,11 @@ func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, publi
 func (r *Router) warmTeeLines(ctx context.Context, publish bool) {
 	if publish {
 		r.beginSweep(time.Now())
+	}
+	// Fetch the unfiltered public catalog independently of the chain sweep.
+	// This also works during startup, without any authenticated request.
+	if err := r.refreshTeeCatalog(ctx, true); err != nil && ctx.Err() == nil {
+		r.lines.logger.Warn("warmer: TeeTLS catalog unavailable", "err", err)
 	}
 	ready := 0
 	lines := r.lines.snapshot()

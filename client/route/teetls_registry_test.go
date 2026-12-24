@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
@@ -21,7 +23,8 @@ func registryLine(t *testing.T) (*TeeLines, *teeLine) {
 	t.Helper()
 	l := testLine(t)
 	lines := NewTeeLines(dcap.Config{}, discardLogger())
-	return lines, lines.discover(l.Address, l.Endpoint)
+	lines.publish(map[string]string{l.Address: l.Endpoint})
+	return lines, lines.snapshot()[l.Address]
 }
 
 // Inject a verified quote at the cache boundary. Only its measured digests
@@ -111,37 +114,59 @@ func TestTeeRegistryRechecksWarmQuote(t *testing.T) {
 	}
 }
 
-// Discovery is per preview, even for two deployments that share one address.
-// Neither a delayed selection nor a stale-key refresh can move discovery back.
-func TestTeePreviewCutover(t *testing.T) {
+func teeCatalogServer(t *testing.T, origin, broker string) *httptest.Server {
+	t.Helper()
+	addr := testLine(t).Address
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != providersPath || r.Method != "GET" || r.Header.Get("Authorization") != "" {
+			t.Error("expected public catalog only")
+		}
+		rows := []map[string]string{{"address": addr, "endpoint": origin}, {"address": strings.ToUpper(addr), "endpoint": origin}}
+		if broker != "" {
+			rows = append(rows, map[string]string{"address": broker, "endpoint": "https://ignored.invalid"})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": rows})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Discovery is independent of preview. In-flight requests keep the original
+// destination after the next public catalog sweep switches the same address.
+func TestTeeCatalogCutover(t *testing.T) {
 	line := testLine(t)
 	next := strings.Replace(testTeeOrigin, "1111", "2222", 1)
-	var calls int
 	var mu sync.Mutex
+	origin := line.Endpoint
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/routing/preview" || r.Method != "POST" {
-			t.Error("unexpected discovery request")
-		}
 		mu.Lock()
 		defer mu.Unlock()
-		calls++
-		origin := line.Endpoint
-		if calls > 1 {
-			origin = next
+		if r.URL.Path == providersPath && r.Method == "GET" {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("X-0G-Provider-Address") != "" {
+				t.Error("credential or routing header leaked")
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"address": line.Address, "endpoint": origin}}})
+			return
+		}
+		if r.URL.Path != previewPath || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("expected authenticated preview")
 		}
 		vendor := "alpha"
-		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "chatbot", Providers: []previewProvider{{Address: line.Address, Endpoint: origin, ProviderIdentity: &vendor, CanonicalID: "m"}}})
+		json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: "chatbot", Providers: []previewProvider{{Address: line.Address, ProviderIdentity: &vendor, CanonicalID: "m"}}})
 	}))
 	defer server.Close()
 	lines := NewTeeLines(dcap.Config{}, discardLogger())
 	r := testTeeRouter(t, server.URL, lines)
 	gate := r.CleartextProviders(discardLogger())
-	lines.discover(line.Address, "")
+	ctx := core.WithCredential(t.Context(), "Bearer test")
+	if err := r.refreshTeeCatalog(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Equal(gate.Blocked(), []string{line.Address}) {
 		t.Fatal("catalog alone trusted")
 	}
 	preview := func() *routeCandidates {
-		c, err := r.Resolve(t.Context(), endpoint.Chat, wire.Request{})
+		c, err := r.Resolve(ctx, endpoint.Chat, wire.Request{})
 		if err != nil || c.Len() != 1 {
 			t.Fatalf("preview %v", err)
 		}
@@ -156,6 +181,12 @@ func TestTeePreviewCutover(t *testing.T) {
 	put(first, "old")
 	if _, err := old.Provider(t.Context(), 0); err != nil || len(gate.Blocked()) != 0 {
 		t.Fatal("approved old instance", err)
+	}
+	mu.Lock()
+	origin = next
+	mu.Unlock()
+	if err := r.refreshTeeCatalog(ctx, true); err != nil {
+		t.Fatal(err)
 	}
 	fresh := preview()
 	second := fresh.providers[0].line
@@ -172,16 +203,90 @@ func TestTeePreviewCutover(t *testing.T) {
 	if lines.snapshot()[line.Address] != second {
 		t.Fatal("late request reverted discovery")
 	}
-	entry := lines.current[line.Address]
-	entry.previewed = time.Now().Add(-time.Hour)
-	lines.current[line.Address] = entry
+	lines.updated = time.Now().Add(-time.Hour)
 	if lines.snapshot()[line.Address] != nil || len(gate.Blocked()) != 1 {
-		t.Fatal("retired endpoint still active")
+		t.Fatal("expired endpoint still active")
 	}
-	entry = lines.current[line.Address]
-	entry.listed = time.Now().Add(-time.Hour)
-	lines.current[line.Address] = entry
-	if len(lines.snapshot()) != 0 {
-		t.Fatal("retired address kept")
+}
+
+func TestTeeCatalogCannotBeOverriddenByPreview(t *testing.T) {
+	l := testLine(t)
+	vendor := "alpha"
+	candidate := previewProvider{Address: l.Address, Endpoint: l.Endpoint, ProviderIdentity: &vendor}
+	valid := map[string]string{"address": l.Address, "endpoint": l.Endpoint}
+	for _, tc := range []struct {
+		name string
+		rows []map[string]string
+	}{
+		{"not listed", []map[string]string{}},
+		{"old router", []map[string]string{{"address": l.Address}}},
+		{"insecure", []map[string]string{{"address": l.Address, "endpoint": "http://localhost"}}},
+		{"conflicting models", []map[string]string{valid, {"address": l.Address, "endpoint": strings.Replace(l.Endpoint, "1111", "2222", 1)}}},
+		{"missing on one model", []map[string]string{valid, {"address": l.Address}}},
+		{"standard", []map[string]string{{"address": supplyLineAddressPrefix + strings.Repeat("a", 32), "endpoint": l.Endpoint}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gets.Add(1)
+				if r.URL.Path != providersPath || r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("X-0G-Provider-Address") != "" {
+					t.Error("catalog must be public")
+				}
+				json.NewEncoder(w).Encode(map[string]any{"data": tc.rows})
+			}))
+			defer srv.Close()
+			lines, _ := registryLine(t)
+			router := testTeeRouter(t, srv.URL, lines)
+			ctx := core.WithCredential(t.Context(), "Bearer test")
+			ctx = core.WithForwardedHeaders(ctx, http.Header{"X-0g-Provider-Address": []string{l.Address}})
+			if err := router.refreshTeeCatalog(ctx, true); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if router.previewTeeLine(ctx, endpoint.Chat, candidate) != nil {
+					t.Fatal("preview authorized a missing or ambiguous endpoint")
+				}
+			}
+			if gets.Load() != 1 {
+				t.Fatal("unbounded catalog lookups")
+			}
+		})
+	}
+}
+
+func TestTeeCatalogRefreshFailure(t *testing.T) {
+	l := testLine(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer srv.Close()
+	lines, old := registryLine(t)
+	router := testTeeRouter(t, srv.URL, lines)
+	if router.refreshTeeCatalog(t.Context(), true) == nil || lines.snapshot()[l.Address] != old {
+		t.Fatal("transient error discarded the last snapshot")
+	}
+	lines.updated = time.Now().Add(-time.Hour)
+	if lines.snapshot()[l.Address] != nil {
+		t.Fatal("expired origin retained")
+	}
+}
+
+func TestTeeCatalogChangeHint(t *testing.T) {
+	l := testLine(t)
+	next := strings.Replace(l.Endpoint, "1111", "2222", 1)
+	lines, old := registryLine(t)
+	catalog := teeCatalogServer(t, next, "")
+	router := testTeeRouter(t, catalog.URL, lines)
+	vendor := "alpha"
+	p := previewProvider{Address: l.Address, ProviderIdentity: &vendor, Endpoint: next}
+	got := router.previewTeeLine(t.Context(), endpoint.Chat, p)
+	if got == nil || got == old || got.Endpoint != next {
+		t.Fatal("did not refresh from the public catalog")
+	}
+	p.Endpoint = l.Endpoint
+	if router.previewTeeLine(t.Context(), endpoint.Chat, p) != nil || lines.snapshot()[l.Address] != got {
+		t.Fatal("preview overrode catalog")
+	}
+	p.Endpoint = ""
+	if router.previewTeeLine(t.Context(), endpoint.Chat, p) != got {
+		t.Fatal("required a preview endpoint")
 	}
 }

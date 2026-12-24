@@ -22,6 +22,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
+	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
 	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
@@ -62,6 +63,7 @@ func testTeeRouter(t *testing.T, url string, lines *TeeLines) *Router {
 func TestTeeLinePolicy(t *testing.T) {
 	l := testLine(t)
 	lines, _ := registryLine(t)
+	router := testTeeRouter(t, teeCatalogServer(t, l.Endpoint, "").URL, lines)
 	id := "alpha"
 	p := previewProvider{Address: l.Address, Endpoint: l.Endpoint, ProviderIdentity: &id}
 	for _, tc := range []struct {
@@ -81,7 +83,7 @@ func TestTeeLinePolicy(t *testing.T) {
 	} {
 		q := p
 		tc.mutate(&q)
-		got, _, _ := testTeeRouter(t, "", lines).dropUnsealable(t.Context(), []previewProvider{q}, &endpoint.Chat)
+		got, _, _ := router.dropUnsealable(t.Context(), []previewProvider{q}, &endpoint.Chat)
 		if len(got) != tc.n {
 			t.Error(tc.label)
 		}
@@ -89,7 +91,7 @@ func TestTeeLinePolicy(t *testing.T) {
 	if got, _, _ := (&Router{}).dropUnsealable(t.Context(), []previewProvider{p}, &endpoint.Chat); len(got) != 0 {
 		t.Fatal("trusted preview without policy")
 	}
-	if New("", WithTeeLines(lines)).previewTeeLine(endpoint.Chat, p) != nil {
+	if New("", WithTeeLines(lines)).previewTeeLine(t.Context(), endpoint.Chat, p) != nil {
 		t.Fatal("no provider enforcement")
 	}
 }
@@ -165,7 +167,7 @@ func TestTeeLineSignatures(t *testing.T) {
 	lines.client.Transport = teeLocalTransport{srv}
 	f := lines.SignatureFetcher()
 	// Discovery changes while the first request is still running.
-	lines.discover(l.Address, strings.Replace(testTeeOrigin, "1111", "2222", 1))
+	lines.publish(map[string]string{l.Address: strings.Replace(testTeeOrigin, "1111", "2222", 1)})
 	untrusted := p
 	untrusted.TeeRoute = nil
 	if _, err := f.FetchSignature(t.Context(), untrusted, "abc"); err == nil || !strings.Contains(err.Error(), "TeeTLS proof destination") {
@@ -325,20 +327,22 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 				w.Write(reply.body)
 			}))
 			defer srv.Close()
-			lines, active := registryLine(t)
+			lines := NewTeeLines(dcap.Config{}, discardLogger())
+			origin := testTeeOrigin
 			if tc.wrongApp {
-				active.Endpoint = strings.Replace(testTeeOrigin, "1111", "2222", 1)
+				origin = strings.Replace(testTeeOrigin, "1111", "2222", 1)
 			}
 			lines.client.Transport = teeLocalTransport{srv}
-			active.verifier.verifier = attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{attest.BootChainOf(m)}}, attest.WithMeasurementMode(attest.ModeEnforce), attest.WithQuoteParser(func(raw []byte) (attest.Measurement, [64]byte, error) {
+			lines.verifier = attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{attest.BootChainOf(m)}}, attest.WithMeasurementMode(attest.ModeEnforce), attest.WithQuoteParser(func(raw []byte) (attest.Measurement, [64]byte, error) {
 				body, err := attest.ParseTDXQuoteBody(raw)
 				if err != nil {
 					return attest.Measurement{}, [64]byte{}, err
 				}
 				return body.Measurement, body.ReportData, nil
 			}))
-			router := testTeeRouter(t, "https://unused.invalid", lines)
+			router := testTeeRouter(t, teeCatalogServer(t, origin, "").URL, lines)
 			router.WarmOnce(t.Context(), nil)
+			active := lines.snapshot()[l.Address]
 			state := router.WarmState()
 			if state.Total != 1 || (state.Ready == 1) != tc.valid || hits.Load() != 1 {
 				t.Fatalf("unexpected offline warm state %+v, hits %d", state, hits.Load())
@@ -445,9 +449,9 @@ func TestTeeWarmerSchedulesWithoutChain(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	lines, _ := registryLine(t)
+	lines := NewTeeLines(dcap.Config{}, discardLogger())
 	lines.client.Transport = teeLocalTransport{srv}
-	r := testTeeRouter(t, "https://unused.invalid", lines)
+	r := testTeeRouter(t, teeCatalogServer(t, testTeeOrigin, "").URL, lines)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
@@ -482,6 +486,7 @@ func TestTeeWarmerMixedSources(t *testing.T) {
 	catalog := warmerServer(t, &chainHits, []string{"0xA", strings.ToUpper(l.Address)}, &status)
 	reg := &countingRegistry{signer: qvSignerStr, ack: true}
 	r := New(catalog.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithOnChainVerification(reg, true, discardLogger()), WithTeeLines(lines))
+	r.providersURL = teeCatalogServer(t, testTeeOrigin, "0xA").URL + providersPath
 	r.WarmOnce(t.Context(), fakeResolver{url: catalog.URL})
 	if state := r.WarmState(); state.Total != 1 || state.Ready != 1 || atomic.LoadInt32(&reg.n) != 1 || localHits.Load() != 1 {
 		t.Fatalf("mixed sweep %+v, chain lookups %d, local fetches %d", state, reg.n, localHits.Load())
@@ -610,6 +615,7 @@ func TestTeeLineMixedPreviews(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &slRouter{ranked: tc.ranked, quotes: tc.origin, vendorAddress: l.Address}
 			r := slNew(t, s)
+			r.providersURL = teeCatalogServer(t, testTeeOrigin, "").URL + providersPath
 			r.lines = lines
 			r.providerEnforce = true
 			WithProviderRecords(admitted(l.Address), discardLogger())(r)
@@ -648,7 +654,7 @@ func (c teeTestChain) AcknowledgedSigner(ctx context.Context, a string) (chain.S
 
 func TestTeeLineSlowWarmerDoesNotBlockChainOrCleartext(t *testing.T) {
 	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", false, admitted(prTestnetProvider), nil)
-	f.r.providersURL = perServiceTypeCatalog(t, map[string][]string{DefaultServiceType: {prTestnetProvider}, "": {prTestnetProvider}}, nil).URL + "/v1/providers"
+	f.r.providersURL = teeCatalogServer(t, testTeeOrigin, prTestnetProvider).URL + providersPath
 	var hits atomic.Int32
 	release := make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
