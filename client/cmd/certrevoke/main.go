@@ -21,14 +21,14 @@
 // A named certificate that must not be revoked stops the whole run before anything is
 // done. That is one being served now, by the live side or a standby, and one whose
 // release the registry still approves (or cannot say). One with no evidence of its
-// release, or for a domain whose registry is not deployed, is refused too unless
-// -accept-undecided says a person decided it.
+// release, or whose release no deployment of the registry says is retired, is refused
+// too unless -accept-undecided says a person decided it. Then every side that publishes
+// an address has to show what it serves, or -gone has to say its CVM is deleted.
 //
 // The challenge is answered at an ops record of its own in the delegation zone, which
 // the issuance switch names for a few minutes (withChallenge). The run refuses while
 // the switch is not on the live side: a deployment is then using it. It always gives
-// the switch back; for a run that was killed, -restore does, and does nothing when the
-// switch is not lent.
+// the switch back; for a run that was killed, -restore does, and removes the record.
 //
 // Environment: CF_API_TOKEN, a Cloudflare token for the delegation zone, and with
 // -apply ACME_REVOKE_KEY, the PEM private key of the ACME account to revoke with. The
@@ -50,6 +50,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -58,6 +59,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/certcheck"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 )
 
 // run is one invocation, with what a test replaces.
@@ -69,14 +71,19 @@ type run struct {
 	verify          evidence.ArchiveConfig
 	acceptUndecided bool
 	log             io.Writer
+	gone            []string // sides whose CVM the operator says is deleted
 
-	// served is every certificate being served now, by digest, and by what.
+	// served is every certificate being served now, by certID, and by what. silent are
+	// the sides that publish an address and showed none.
 	served map[string]string
+	silent []string
 
-	now     func() time.Time
-	sleep   func(context.Context, time.Duration) error
-	probe   func(ctx context.Context, host string, verify bool) (*x509.Certificate, error)
-	visible func(ctx context.Context, zone, name, value string) error
+	// registry is the GATEWAY record in each deployment, judged as of now.
+	registry func(ctx context.Context, compose [32]byte) []registry.Verdict
+	now      func() time.Time
+	sleep    func(context.Context, time.Duration) error
+	probe    func(ctx context.Context, host string, verify bool) (*x509.Certificate, error)
+	visible  func(ctx context.Context, zone, name, value string) error
 }
 
 // document is what -out writes: the run's record, for 0g-pc-records.
@@ -124,6 +131,7 @@ func invoke(ctx context.Context, out io.Writer, args []string) error {
 	certs := fl.String("cert", "", "SHA-256 of each certificate to revoke, separated by commas or spaces")
 	composes := fl.String("compose", "", "compose hash of each release whose certificates to revoke, separated by commas or spaces")
 	accept := fl.Bool("accept-undecided", false, "also revoke named certificates whose release is unproven or whose registry is not deployed")
+	gone := fl.String("gone", "", "sides whose CVM is deleted, though their DNS records remain (a,b,c), separated by commas or spaces")
 	apply := fl.Bool("apply", false, "do it; without this the run only reports")
 	restore := fl.Bool("restore", false, "only give the issuance switch back to the live side, if a run that died left it lent")
 	outFile := fl.String("out", "", "write the run's record (JSON) to this file")
@@ -158,6 +166,13 @@ func invoke(ctx context.Context, out io.Writer, args []string) error {
 	base := func(k string) string { return strings.TrimPrefix(strings.TrimPrefix(get(k, ""), "_."), "gw.") }
 	r.names.fallbackBase = map[string]string{a: base("PLATFORM_BASE"), b: base("PLATFORM_BASE"), c: base("PLATFORM_BASE_COLD")}
 	r.probe = probeTLS(r.names.domain)
+
+	r.gone = list(*gone)
+	for _, l := range r.gone {
+		if !slices.Contains(r.names.labels, l) {
+			return usage("-gone: no side %q", l)
+		}
+	}
 
 	token := get("CF_API_TOKEN", "")
 	if token == "" {
@@ -195,11 +210,16 @@ func invoke(ctx context.Context, out io.Writer, args []string) error {
 		}
 	}
 	environment := get("REGISTRY_ENV", "")
-	r.verify, err = certcheck.Config(ctx, certcheck.Options{
-		Domain: r.names.domain, Environment: environment, RPCURL: *rpcURL, Timeout: 2 * time.Minute, Log: out,
-	})
+	opts := certcheck.Options{Domain: r.names.domain, Environment: environment, RPCURL: *rpcURL, Timeout: 2 * time.Minute, Log: out}
+	if r.verify, err = certcheck.Config(ctx, opts); err != nil {
+		return usage("%v", err)
+	}
+	reg, err := certcheck.NewRegistry(opts)
 	if err != nil {
 		return usage("%v", err)
+	}
+	r.registry = func(ctx context.Context, compose [32]byte) []registry.Verdict {
+		return reg.CheckEach(ctx, registry.KindGateway, compose, nil, r.now())
 	}
 	// Whether an old release was approved is not asked here, only whether it is now, so
 	// the stand-in's list of releases is not needed.
@@ -233,6 +253,9 @@ type request struct {
 // revoke decides about every certificate asked for and, with apply, revokes them. The
 // targets are returned with an error too, once there are any: some may be revoked.
 func (r *run) revoke(ctx context.Context, req request) ([]*target, error) {
+	if err := r.archive.load(); err != nil {
+		return nil, err
+	}
 	sw, err := readSwitches(ctx, r.cf, r.names)
 	if err != nil {
 		return nil, err
@@ -243,7 +266,7 @@ func (r *run) revoke(ctx context.Context, req request) ([]*target, error) {
 	}
 	targets, err := r.targets(ctx, req)
 	if err != nil {
-		return nil, err
+		return targets, err
 	}
 	var todo []*target
 	refused := 0
@@ -284,20 +307,8 @@ func (r *run) revoke(ctx context.Context, req request) ([]*target, error) {
 	if err != nil {
 		return targets, fmt.Errorf("%w; nothing was revoked", err)
 	}
-	failed := 0
-	for _, t := range todo {
-		if err := r.acme.RevokeCert(ctx, nil, t.der, acme.CRLReasonCessationOfOperation); err != nil {
-			failed++
-			t.Action, t.Detail = actFailed, err.Error()
-			r.logf("FAILED  %s: %v", t.CertSHA256, err)
-			continue
-		}
-		at := r.now().UTC().Truncate(time.Second)
-		t.Action, t.RequestedAt, t.Reason = actRevoked, &at, "cessationOfOperation"
-		r.logf("revoked %s", t.CertSHA256)
-	}
-	if failed > 0 {
-		return targets, fmt.Errorf("%d of %d revocation(s) failed", failed, len(todo))
+	if err := r.revokeAll(ctx, todo); err != nil {
+		return targets, err
 	}
 	r.logf("the CA publishes them in its next CRLs; `pcverify cert` reports them as revoked from then on")
 	return targets, nil
@@ -305,51 +316,59 @@ func (r *run) revoke(ctx context.Context, req request) ([]*target, error) {
 
 // targets are the certificates the request names, each once, assessed.
 func (r *run) targets(ctx context.Context, req request) ([]*target, error) {
-	all, err := r.archive.certs()
-	if err != nil {
-		return nil, err
-	}
 	out := []*target{}
 	seen := map[string]bool{}
-	for _, c := range req.certs {
-		if seen[c] {
-			continue
+	add := func(t *target) {
+		if !seen[t.CertSHA256] {
+			seen[t.CertSHA256] = true
+			out = append(out, t)
 		}
-		seen[c] = true
+	}
+	for _, c := range req.certs {
 		t, err := r.assess(ctx, c)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, t)
+		if t.CertSHA256 != c {
+			r.logf("%s is a precertificate; its certificate is %s", c, t.CertSHA256)
+		}
+		add(t)
 	}
 	if len(req.certs) > 0 && len(req.composes) == 0 {
 		return out, nil
 	}
-	found := map[string]bool{}
-	for _, c := range all {
+
+	// Everything on file. One that cannot be read is no reason to give up on the rest,
+	// but may be one of those asked for.
+	for sum, err := range r.archive.unreadable {
+		r.logf("warning: certificate %s cannot be read from the archive, so it is left out: %v", sum, err)
+	}
+	for _, c := range r.archive.all() {
 		if seen[c] {
 			continue
 		}
 		t, err := r.assess(ctx, c)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
-			return nil, err
+			r.logf("warning: certificate %s cannot be checked, so it is left out: %v", c, err)
+			continue
 		}
 		if len(req.composes) == 0 { // the report on everything of this domain's own
 			if t.Detail != "expired" && !t.foreign {
-				out = append(out, t)
+				add(t)
 			}
 			continue
 		}
-		for _, h := range req.composes {
-			if t.ComposeHash == h {
-				out = append(out, t)
-				found[h] = true
-			}
+		// Claimed is enough to be listed: assess refuses what is not proven.
+		if slices.ContainsFunc(req.composes, func(h string) bool { return slices.Contains(t.claims, h) }) {
+			add(t)
 		}
 	}
 	for _, h := range req.composes {
-		if !found[h] {
-			r.logf("no other unexpired certificate on file belongs to release %s", h)
+		if !slices.ContainsFunc(out, func(t *target) bool { return slices.Contains(t.claims, h) }) {
+			return out, fmt.Errorf("no unexpired certificate on file belongs to release %s; nothing was done", h)
 		}
 	}
 	return out, nil
@@ -362,8 +381,8 @@ func (r *run) restore(ctx context.Context) error {
 		return err
 	}
 	if now == nil || !strings.EqualFold(now.Content, r.names.ops()) {
-		r.logf("the issuance switch is not lent; nothing to do")
-		return nil
+		r.logf("the issuance switch is not lent")
+		return r.clearOps(ctx)
 	}
 	sw, err := readSwitches(ctx, r.cf, r.names)
 	if err != nil {

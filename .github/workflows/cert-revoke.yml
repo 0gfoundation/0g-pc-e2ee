@@ -35,6 +35,10 @@ on:
         required: false
         type: boolean
         default: false
+      gone:
+        description: "With accept_undecided: sides whose CVM is deleted but still have DNS records (comma-separated: a, b, c)"
+        required: false
+        type: string
       dry_run:
         description: "Report what would be revoked, and change nothing"
         required: false
@@ -61,6 +65,7 @@ jobs:
           COMPOSES: ${{ inputs.composes }}
           CERTS: ${{ inputs.certs }}
           ACCEPT_UNDECIDED: ${{ inputs.accept_undecided }}
+          GONE: ${{ inputs.gone }}
           DRY_RUN: ${{ inputs.dry_run }}
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
@@ -76,6 +81,7 @@ jobs:
           for v in "$COMPOSES" "$CERTS"; do
             [[ "$v" =~ ^[0-9A-Fa-f:,\ ]*$ ]] || fail "composes and certs are SHA-256 digests in hex, separated by commas"
           done
+          [[ "$GONE" =~ ^[a-c,\ ]*$ ]] || fail "gone is a list of sides: a, b, c"
           [ "$DRY_RUN" = true ] || [ -n "${COMPOSES}${CERTS}" ] || fail "name what to revoke: composes or certs"
           echo "environment=dns-${TARGET}" >> "$GITHUB_OUTPUT"
           {
@@ -86,6 +92,7 @@ jobs:
             echo "| releases | \`${COMPOSES:--}\` |"
             echo "| certificates | \`${CERTS:--}\` |"
             echo "| accept undecided | $ACCEPT_UNDECIDED |"
+            echo "| sides said to be deleted | ${GONE:--} |"
             echo "| dry run | $DRY_RUN |"
             echo "| triggered by | @$ACTOR |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -118,31 +125,38 @@ jobs:
 
       - name: certrevoke
         env:
-          # Secrets: only this step and the next see them. Config: env/<target>.env.
+          # Secrets: only this step and the one that gives the switch back see them. Config: env/<target>.env.
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           ACME_REVOKE_KEY: ${{ !inputs.dry_run && secrets.ACME_REVOKE_KEY || '' }}
           TARGET: ${{ inputs.target }}
           COMPOSES: ${{ inputs.composes }}
           CERTS: ${{ inputs.certs }}
           ACCEPT_UNDECIDED: ${{ inputs.accept_undecided }}
+          GONE: ${{ inputs.gone }}
           DRY_RUN: ${{ inputs.dry_run }}
+        # exec, because cancelling a run signals the step's own process and no other: a
+        # shell in between would keep the signal from certrevoke, which on it revokes
+        # nothing further and gives the issuance switch back.
         run: |
           set -euo pipefail
           args=(-env-file "deploy/phala/env/${TARGET}.env" -archive records -out revocations.json
-            -compose "$COMPOSES" -cert "$CERTS")
+            -compose "$COMPOSES" -cert "$CERTS" -gone "$GONE")
           [ "$ACCEPT_UNDECIDED" = false ] || args+=(-accept-undecided)
           [ "$DRY_RUN" = true ] || args+=(-apply)
-          rc=0
-          "${RUNNER_TEMP}/certrevoke" "${args[@]}" 2>&1 | tee revoke.log || rc=$?
+          exec "${RUNNER_TEMP}/certrevoke" "${args[@]}" > >(tee revoke.log) 2>&1
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          [ -f revoke.log ] || exit 0
           {
             echo '```'
             cat revoke.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
 
       # The command gives the issuance switch back itself, on failure too. This is for a
-      # run that was cancelled or killed before it could; otherwise it does nothing.
+      # run that was killed before it could; otherwise it changes nothing.
       - name: Give the issuance switch back
         if: ${{ always() && !inputs.dry_run }}
         env:

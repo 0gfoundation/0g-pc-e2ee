@@ -54,14 +54,18 @@ type world struct {
 	nextID  int
 	fsys    fstest.MapFS
 
-	tls      map[string]*x509.Certificate // by host; absent: no answer
-	approval map[string]string            // compose hash -> registry state
+	tls      map[string]*x509.Certificate  // by host; absent: no answer
+	approval map[string]string             // compose hash -> registry state
+	earlier  map[string][]registry.Verdict // the same in earlier deployments
+	osImage  string                        // state of every OS image record
 	clr      evidence.RevocationState
 
 	// What the CA does.
 	authz      string // the authorization's status
 	refuseDNS  bool   // validation fails
 	refuseCert map[string]bool
+	already    map[string]bool // revoked already
+	onRevoke   func()
 	revoked    []*x509.Certificate
 	token      string
 	acct       *acme.Client
@@ -103,7 +107,7 @@ func (w *world) atLocked(typ, name string) string {
 // their own, and issuance on a.
 func newWorld(t *testing.T) *world {
 	w := &world{t: t, records: map[string]dnsRecord{}, fsys: fstest.MapFS{}, tls: map[string]*x509.Certificate{},
-		approval: map[string]string{}, clr: evidence.RevocationClear, authz: acme.StatusPending, refuseCert: map[string]bool{}, token: "tok"}
+		approval: map[string]string{}, earlier: map[string][]registry.Verdict{}, osImage: "approved", clr: evidence.RevocationClear, authz: acme.StatusPending, refuseCert: map[string]bool{}, already: map[string]bool{}, token: "tok"}
 	cf := httptest.NewServer(http.HandlerFunc(w.serveCloudflare))
 	t.Cleanup(cf.Close)
 	mux := http.NewServeMux()
@@ -166,12 +170,19 @@ func newWorld(t *testing.T) *world {
 				return time.Date(2026, 12, 7, 13, 39, 19, 0, time.UTC), "test", nil
 			},
 			Registry: func(kind uint8, d [32]byte, _ time.Time) registry.Verdict {
-				return verdict(w.approval[fmt.Sprintf("%x", d)])
+				if kind == registry.KindGateway {
+					return verdict(w.approval[fmt.Sprintf("%x", d)])
+				}
+				return verdict(w.osImage)
 			},
 			LoadReleases: func() ([]evidence.ExpectedCompose, error) { return nil, errors.New("not read") },
 			Revocation: func(*x509.Certificate, [][]*x509.Certificate) evidence.RevocationCheck {
 				return evidence.RevocationCheck{State: w.clr, Reason: "cessationOfOperation", RevokedAt: testNow}
 			},
+		},
+		registry: func(_ context.Context, d [32]byte) []registry.Verdict {
+			h := fmt.Sprintf("%x", d)
+			return append(slices.Clone(w.earlier[h]), verdict(w.approval[h]))
 		},
 	}
 	return w
@@ -198,6 +209,12 @@ func verdict(state string) registry.Verdict {
 
 // issue makes a certificate by a CA of that organization.
 func (w *world) issue(domain, org string) *x509.Certificate {
+	c, _ := w.issuePair(domain, org)
+	return c
+}
+
+// issuePair is a certificate and its precertificate.
+func (w *world) issuePair(domain, org string) (cert, pre *x509.Certificate) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		w.t.Fatal(err)
@@ -206,15 +223,31 @@ func (w *world) issue(domain, org string) *x509.Certificate {
 	parent := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{Organization: []string{org}, CommonName: "E1"}}
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(int64(1000 + w.nextID)), DNSNames: strings.Fields(domain),
 		NotBefore: testNow.Add(-24 * time.Hour), NotAfter: testNow.Add(24 * time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, key.Public(), key)
-	if err != nil {
-		w.t.Fatal(err)
+	make := func() *x509.Certificate {
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, key.Public(), key)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return c
 	}
-	c, err := x509.ParseCertificate(der)
-	if err != nil {
-		w.t.Fatal(err)
+	cert = make()
+	tmpl.ExtraExtensions = []pkix.Extension{{Id: oidPoison, Critical: true, Value: []byte{5, 0}}}
+	return cert, make()
+}
+
+// move points the switch-layer CNAME at name to target. The caller holds the lock or is
+// alone.
+func (w *world) move(name, target string) {
+	for id, r := range w.records {
+		if r.Name == name && r.Type == "CNAME" {
+			r.Content = target
+			w.records[id] = r
+		}
 	}
-	return c
 }
 
 // file puts a certificate in the CT history, and returns its digest.
@@ -396,11 +429,16 @@ func (w *world) serveACME(mux *http.ServeMux, base string) {
 			problem(rw, "unauthorized", "requester does not control all identifiers")
 		case in.Reason != 5:
 			problem(rw, "badRevocationReason", fmt.Sprint(in.Reason))
+		case w.already[digest(der)]:
+			problem(rw, "alreadyRevoked", "")
 		case w.refuseCert[digest(der)]:
 			problem(rw, "serverInternal", "no")
 		default:
 			w.revoked = append(w.revoked, c)
 			w.event("revoke %s", digest(der))
+			if w.onRevoke != nil {
+				w.onRevoke()
+			}
 			reply(rw, 200, nil)
 		}
 	})

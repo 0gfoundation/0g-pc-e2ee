@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -139,9 +140,9 @@ func rpcKey(body []byte) (string, json.RawMessage, error) {
 	return req.Method + " " + p, req.ID, nil
 }
 
-// TestCheckReplay runs every case against the RPC traffic record.sh captured.
-func TestCheckReplay(t *testing.T) {
-	s := loadScenario(t)
+// replay serves the RPC traffic record.sh captured.
+func replay(t *testing.T) string {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/rpc.json")
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +164,39 @@ func TestCheckReplay(t *testing.T) {
 		env["jsonrpc"], env["id"] = json.RawMessage(`"2.0"`), id
 		_ = json.NewEncoder(w).Encode(env)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestCheckReplay runs every case against the RPC traffic record.sh captured.
+func TestCheckReplay(t *testing.T) {
+	s, url := loadScenario(t), replay(t)
 	for _, c := range checkCases {
-		c.assert(t, s, c.run(s, srv.URL, nil))
+		c.assert(t, s, c.run(s, url, nil))
+	}
+}
+
+// A record keeps its own state in the deployment that holds it, whichever is current.
+func TestCheckEach(t *testing.T) {
+	s, url := loadScenario(t), replay(t)
+	for _, c := range []struct {
+		name, digest string
+		chain        uint64
+		at           int64 // seconds after t0
+		want         []string
+	}{
+		{"left behind", "a1", ChainTestnet, 1150, []string{"approved", "absent"}},
+		{"only in the second", "a2", ChainTestnet, 1150, []string{"absent", "approved"}},
+		{"registry unreadable", "a1", ChainMainnet, 1150, []string{"unknown"}},
+	} {
+		g := &Registry{Env: EnvStaging, ChainID: c.chain, Deployments: s.Deployments, RPC: &RPC{URL: url}}
+		var got []string
+		for _, v := range g.CheckEach(context.Background(), KindGateway, digest32(c.digest), nil, time.Unix(s.T0+c.at, 0)) {
+			got = append(got, v.State())
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
