@@ -190,6 +190,8 @@ type loopOpts struct {
 	wrap func(http.Handler) http.Handler
 	// maxInFlight is the loop's limit (0: 4).
 	maxInFlight int
+	// maxPerCaller is the loop's limit for one caller (0: none).
+	maxPerCaller int
 	// inner, when set, is the fixture's handler behind the tap, in place of
 	// s.handler().
 	inner func(s *server) http.Handler
@@ -234,7 +236,7 @@ func loopGateway(t *testing.T, o loopOpts) (*httptest.Server, *tap) {
 		toolClient = o.tool(up)
 	}
 	loop := &openaiproxy.ToolLoop{On: o.on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: toolClient},
-		MaxInFlight: o.maxInFlight, Unavailable: o.unavailable}
+		MaxInFlight: o.maxInFlight, MaxPerCaller: o.maxPerCaller, Unavailable: o.unavailable}
 	mux := http.NewServeMux()
 	for _, ep := range []endpoint.Endpoint{endpoint.Chat, endpoint.Anthropic} {
 		opts := []openaiproxy.Option{openaiproxy.WithSealedFilePartRefusal(), openaiproxy.WithCleartext(cleartext)}
@@ -1095,6 +1097,69 @@ func TestToolLoopSlots(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// P1, E8j: a caller at its own cap is refused with 429 tool_loop_caller_limit
+// and Retry-After, while another caller is served; and served again once one
+// of its requests has ended.
+func TestToolLoopCallerSlots(t *testing.T) {
+	gw, tp := loopGateway(t, loopOpts{maxInFlight: 4, maxPerCaller: 1})
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(done)
+		postCtx(t, ctx, gw, endpoint.Chat.Path, chatBody(searchIn(1, "mock-slow"), searchTool), "Authorization", "Bearer sk-a")
+	}()
+	for len(tp.to("/v1/tools/run")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "Bearer sk-a")
+	e, _ := decode(t, raw)["error"].(map[string]any)
+	if resp.StatusCode != 429 || e["code"] != "tool_loop_caller_limit" || e["type"] != "rate_limit_error" || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("the caller at its cap: %d %s", resp.StatusCode, raw)
+	}
+	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "Bearer sk-b"); resp.StatusCode != 200 {
+		t.Errorf("another caller: %d %s", resp.StatusCode, raw)
+	}
+	cancel()
+	<-done
+	var last int
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		resp, _ := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "Bearer sk-a")
+		if last = resp.StatusCode; last == 200 {
+			return
+		}
+	}
+	t.Errorf("the caller's slot was not given back: %d", last)
+}
+
+// P1, P1a: a request the full gateway sheds (503) leaves its caller's own slot
+// free: once there is room the caller is served, not told it is at its cap.
+func TestToolLoopShedKeepsNoCallerSlot(t *testing.T) {
+	gw, tp := loopGateway(t, loopOpts{maxInFlight: 1, maxPerCaller: 1})
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(done)
+		postCtx(t, ctx, gw, endpoint.Chat.Path, chatBody(searchIn(1, "mock-slow"), searchTool), "Authorization", "Bearer sk-a")
+	}()
+	for len(tp.to("/v1/tools/run")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "Bearer sk-b"); resp.StatusCode != 503 {
+		t.Errorf("a full gateway: %d %s", resp.StatusCode, raw)
+	}
+	cancel()
+	<-done
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "Bearer sk-b")
+		if resp.StatusCode == 200 {
+			return
+		}
+		if resp.StatusCode != 503 || time.Now().After(deadline) {
+			t.Fatalf("after a 503, with room again: %d %s", resp.StatusCode, raw)
+		}
+	}
 }
 
 // E21: the slot is given back when loop.Run returns, before the stream's end

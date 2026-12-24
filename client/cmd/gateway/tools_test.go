@@ -100,6 +100,9 @@ func TestToolLoopFor(t *testing.T) {
 	}
 	// A reason only the loop checks is the one named too (M-d): a negative
 	// cap, which parseToolLoopLimits refuses before this.
+	if l, _ := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: 7, perCaller: 3}); l == nil || l.MaxInFlight != 7 || l.MaxPerCaller != 3 {
+		t.Errorf("the limits do not reach the loop: %+v", l)
+	}
 	if l, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: -1}); l == nil || !strings.Contains(why, "negative") {
 		t.Errorf("negative cap: %+v %q", l, why)
 	}
@@ -374,15 +377,23 @@ func TestToolsNamespace(t *testing.T) {
 // The new settings (design v3 K20): 0 is no cap or no cache, a negative value
 // or one that does not parse fails startup.
 func TestToolLoopSettings(t *testing.T) {
-	if l, err := parseToolLoopLimits(defaultToolLoopMaxInFlight, defaultToolLoopMaxPDF); err != nil || l != (toolLoopLimits{8, 4}) {
+	if l, err := parseToolLoopLimits(defaultToolLoopMaxInFlight, defaultToolLoopMaxPerCaller, defaultToolLoopMaxPDF); err != nil || l != (toolLoopLimits{64, 16, 4}) {
 		t.Errorf("defaults: %+v, %v", l, err)
 	}
-	if _, err := parseToolLoopLimits(0, 0); err != nil {
-		t.Errorf("0, 0: %v", err)
+	if _, err := parseToolLoopLimits(0, 0, 0); err != nil {
+		t.Errorf("0, 0, 0: %v", err)
 	}
-	for _, bad := range [][2]int{{-1, 4}, {8, -1}} {
-		if _, err := parseToolLoopLimits(bad[0], bad[1]); err == nil {
+	for _, bad := range [][3]int{{-1, 2, 4}, {8, -1, 4}, {8, 2, -1}} {
+		if _, err := parseToolLoopLimits(bad[0], bad[1], bad[2]); err == nil {
 			t.Errorf("%v accepted", bad)
+		}
+	}
+	for _, tc := range []struct {
+		loop, all int
+		want      bool
+	}{{64, 256, false}, {31, 32, false}, {32, 32, true}, {64, 32, true}, {0, 32, true}, {64, 0, false}} {
+		if got := (toolLoopLimits{requests: tc.loop}).sharesAll(tc.all); got != tc.want {
+			t.Errorf("a loop cap of %d under -max-inflight %d takes every slot: %v, want %v", tc.loop, tc.all, got, tc.want)
 		}
 	}
 	if c, err := parseFileCacheConfig(defaultFileCacheTTL.String(), defaultFileCacheBytes); err != nil ||
@@ -421,19 +432,21 @@ func composeEnvDefault(t *testing.T, compose []byte, key string) (string, bool) 
 // is a change of env file alone; none of them turns a tool on.
 func TestComposeToolLoopDefaults(t *testing.T) {
 	want := map[string]string{
-		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":     "8",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":     "64",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":   "16",
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT": "4",
 		"ZG_GATEWAY_FILE_CACHE_TTL":             "1h0m0s",
 		"ZG_GATEWAY_FILE_CACHE_BYTES":           "268435456",
 	}
 	// The binary's defaults are the compose's.
 	binary := map[string]string{
-		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":     "8",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":     "64",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":   "16",
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT": "4",
 		"ZG_GATEWAY_FILE_CACHE_TTL":             defaultFileCacheTTL.String(),
 		"ZG_GATEWAY_FILE_CACHE_BYTES":           "268435456",
 	}
-	if defaultToolLoopMaxInFlight != 8 || defaultToolLoopMaxPDF != 4 || defaultFileCacheBytes != 268435456 {
+	if defaultToolLoopMaxInFlight != 64 || defaultToolLoopMaxPerCaller != 16 || defaultToolLoopMaxPDF != 4 || defaultFileCacheBytes != 268435456 {
 		t.Errorf("the binary's defaults moved: update the compose files and this test together")
 	}
 	for k, v := range want {

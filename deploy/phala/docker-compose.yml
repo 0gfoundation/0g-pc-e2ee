@@ -562,14 +562,16 @@ services:
       - "ZG_GATEWAY_MAX_INFLIGHT=${ZG_GATEWAY_MAX_INFLIGHT:-}"
       # The server-tool loop's sizing (docs/design/cloud-gateway.md §5.5): how many
       # sealed requests may run it at once (0: no cap beyond the one above), how
-      # many may parse a PDF at once (0: no cap), and how long and how much parsed
-      # PDF text it keeps in memory (either at 0 turns the cache off; it counts
-      # against GOMEMLIMIT above). They decide availability and memory only, like
+      # many of those one API key may have (0: no cap), how many may parse a PDF at
+      # once (0: no cap), and how long and how much parsed PDF text it keeps in
+      # memory (either at 0 turns the cache off; it counts against GOMEMLIMIT
+      # above). They decide availability and memory only, like
       # the two above, so they take a value; a negative one fails startup. The
       # defaults are the binary's own, spelled out (a test keeps them equal). They
       # turn no tool on and do nothing until a tool: entry of
       # ZG_GATEWAY_SEAL_MODELS does. deploy/tapp's compose passes the same set.
-      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-8}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-64}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER=${ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER:-16}"
       - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT:-4}"
       - "ZG_GATEWAY_FILE_CACHE_TTL=${ZG_GATEWAY_FILE_CACHE_TTL:-1h0m0s}"
       - "ZG_GATEWAY_FILE_CACHE_BYTES=${ZG_GATEWAY_FILE_CACHE_BYTES:-268435456}"

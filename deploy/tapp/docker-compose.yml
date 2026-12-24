@@ -158,7 +158,8 @@ services:
       # .env is measured (README "Measured"): changing any of these values there,
       # or the seal list, changes the hash tapp records, so the trust configuration
       # that pins it must be updated first, before the new .env is deployed.
-      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-8}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-64}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER=${ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER:-16}"
       - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT:-4}"
       - "ZG_GATEWAY_FILE_CACHE_TTL=${ZG_GATEWAY_FILE_CACHE_TTL:-1h0m0s}"
       - "ZG_GATEWAY_FILE_CACHE_BYTES=${ZG_GATEWAY_FILE_CACHE_BYTES:-268435456}"

@@ -253,6 +253,9 @@ func main() {
 		"configures the tool loop (0G server tools; this build runs Web Search): "+
 			"max concurrent sealed requests it serves; excess is refused with 503 + Retry-After. "+
 			"0: no cap beyond -max-inflight (env ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT)")
+	toolLoopMaxPerCaller := flag.Int("tool-loop-max-per-caller", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER", defaultToolLoopMaxPerCaller),
+		"configures the tool loop: max concurrent sealed requests it serves for one API key; excess is refused with 429 + Retry-After. "+
+			"0: no cap per key (env ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER)")
 	toolLoopMaxPDF := flag.Int("tool-loop-max-pdf-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT", defaultToolLoopMaxPDF),
 		"configures the tool loop's file parsing, which this build does not run yet: max PDFs it parses at once across requests; "+
 			"0: no cap (env ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT)")
@@ -392,7 +395,7 @@ func main() {
 		logger.Error("invalid -seal-models", "value", *sealModelsCSV, "err", err)
 		exit(1)
 	}
-	toolLimits, err := parseToolLoopLimits(*toolLoopMaxInFlight, *toolLoopMaxPDF)
+	toolLimits, err := parseToolLoopLimits(*toolLoopMaxInFlight, *toolLoopMaxPerCaller, *toolLoopMaxPDF)
 	if err != nil {
 		logger.Error("invalid tool loop limit", "err", err)
 		exit(1)
@@ -577,6 +580,10 @@ func main() {
 	if *maxInFlight <= 0 {
 		logger.Warn("sealed-inference concurrency cap disabled; nothing bounds concurrent requests, so overload degrades every in-flight request instead of shedding the excess",
 			"max_inflight", *maxInFlight)
+	}
+	if toolLoop != nil && toolsUnavailable == "" && toolLimits.sharesAll(*maxInFlight) {
+		logger.Warn("the tool loop may take every sealed-inference slot: -tool-loop-max-inflight is not below -max-inflight",
+			"tool_loop_max_inflight", toolLimits.requests, "max_inflight", *maxInFlight)
 	}
 
 	srv := &http.Server{

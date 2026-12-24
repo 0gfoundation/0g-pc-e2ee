@@ -465,6 +465,7 @@ func TestToolLoopReason(t *testing.T) {
 		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: unverified}}, "does not verify responses"},
 		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: unverified}, Unavailable: "-attest is off"}, "-attest is off"},
 		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: verified}, MaxInFlight: -1}, "negative"},
+		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: verified}, MaxPerCaller: -1}, "per caller"},
 	} {
 		got := tc.cfg.Reason()
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
