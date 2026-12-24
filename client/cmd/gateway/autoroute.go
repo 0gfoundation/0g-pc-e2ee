@@ -713,7 +713,9 @@ func (a *autoRouter) choose(r *http.Request, cred string, ep endpoint.Endpoint, 
 		a.logger.Debug("auto routing passed over a model with no provider to seal to",
 			"model", openaiproxy.LogSafeModel(pr.Auto.Model), "next", openaiproxy.LogSafeModel(next.Auto.Model))
 		if vetoesClear(pr.EncryptedTransit) {
-			next.EncryptedTransit = pr.EncryptedTransit // whichever answer has it
+			// Whichever answer has it, and as required, whatever the router called it:
+			// that is all the caller of choose looks for.
+			next.EncryptedTransit = core.TransitRequired
 		}
 		pr, status, body, header = next, nextStatus, nextBody, nextHeader
 	}

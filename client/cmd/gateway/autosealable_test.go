@@ -143,9 +143,11 @@ func TestAutoPassesOverModelsNobodyCanBeSealedToFor(t *testing.T) {
 // The router's required holds whichever of its answers has it: the model it names once asked
 // again must still be one this gateway seals.
 func TestAutoPassingOverKeepsTheRoutersRequired(t *testing.T) {
-	s := &asRouter{ranking: []asModel{{sealedModel, []string{"0x51"}}, {clearModel, []string{"0x71"}}}, transit: "required"}
-	if model, how := asChosen(t, s, nil); model != "" {
-		t.Errorf("sent as %q (%s), want it refused", model, how)
+	for _, transit := range []string{"required", " Required ", "a value newer than this gateway"} {
+		s := &asRouter{ranking: []asModel{{sealedModel, []string{"0x51"}}, {clearModel, []string{"0x71"}}}, transit: transit}
+		if model, how := asChosen(t, s, nil); model != "" {
+			t.Errorf("%q: sent as %q (%s), want it refused", transit, model, how)
+		}
 	}
 }
 
