@@ -482,6 +482,62 @@ func TestCached_LiveCallerStillRecordsFailures(t *testing.T) {
 	}
 }
 
+// A lookup against an RPC that hangs outlasts callers that wait less than its retry
+// budget. Its failure must start the cooldown with nobody left waiting for it, or every
+// later request waits out its own limit on the chain again.
+func TestCached_LookupNobodyWaitsForStartsTheCooldown(t *testing.T) {
+	calls := map[string]func(*cachedRegistry, context.Context) (Signer, error){
+		"AcknowledgedSigner": func(c *cachedRegistry, ctx context.Context) (Signer, error) {
+			return c.AcknowledgedSigner(ctx, "0xP")
+		},
+		"RefreshSigner": func(c *cachedRegistry, ctx context.Context) (Signer, error) {
+			return c.RefreshSigner(ctx, "0xP")
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			inner := &fakeRegistry{signer: "0xabc", ack: true}
+			now := time.Unix(1000, 0)
+			c := newTestCache(inner, time.Minute, DefaultGrace, &now)
+			if _, err := c.AcknowledgedSigner(context.Background(), "0xP"); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(2 * time.Minute) // past TTL, inside grace
+			block := make(chan struct{})
+			inner.mu.Lock()
+			inner.err, inner.block = errors.New("rpc down"), block
+			inner.mu.Unlock()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			_, _ = call(c, ctx)
+			if _, ok := c.recentFailure("0xp", now); ok {
+				t.Fatal("a caller giving up started the cooldown; the lookup has not failed yet")
+			}
+
+			close(block)
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+				if f, ok := c.recentFailure("0xp", now); ok {
+					if f.err.Error() != "rpc down" {
+						t.Errorf("recorded %v, want the lookup's own error", f.err)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the lookup failed after its caller left, and no cooldown started")
+				}
+			}
+			before := inner.callCount()
+			if got, err := c.AcknowledgedSigner(context.Background(), "0xP"); err != nil || !got.Stale {
+				t.Errorf("got (%+v, %v), want the stale entry", got, err)
+			}
+			if n := inner.callCount() - before; n != 0 {
+				t.Errorf("inner called %d more times during the cooldown, want 0", n)
+			}
+		})
+	}
+}
+
 // Both maps are keyed on a provider address the untrusted router chose, and
 // neither has a natural eviction — entries are only overwritten, failures only
 // cleared by a success. A router pairing invented addresses with one real

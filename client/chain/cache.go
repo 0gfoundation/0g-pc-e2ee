@@ -122,12 +122,9 @@ func (c *cachedRegistry) AcknowledgedSigner(ctx context.Context, providerAddr st
 		return got, nil
 	}
 	// Re-read the clock: the lookup above can take seconds (the inner registry
-	// retries with backoff), and stamping the failure with the time we STARTED would
-	// backdate the cooldown by that much — a 30s window worth 20s — and widen the
-	// grace comparison by the same amount.
-	now = c.now()
-	c.noteFailure(ctx, key, now, err)
-	if stale, ok := c.staleWithinGrace(key, now); ok {
+	// retries with backoff), and comparing with the time we STARTED would widen the
+	// grace window by that much.
+	if stale, ok := c.staleWithinGrace(key, c.now()); ok {
 		return stale, nil
 	}
 	return Signer{}, err
@@ -141,24 +138,7 @@ func (c *cachedRegistry) AcknowledgedSigner(ctx context.Context, providerAddr st
 // because it runs only when a reading and a quote disagree, not on the ordinary
 // path.
 func (c *cachedRegistry) RefreshSigner(ctx context.Context, providerAddr string) (Signer, error) {
-	got, err := c.refresh(ctx, providerAddr)
-	if err != nil {
-		c.noteFailure(ctx, ProviderKey(providerAddr), c.now(), err)
-	}
-	return got, err
-}
-
-// noteFailure records a failed lookup UNLESS the caller is the one that gave up.
-// refresh returns the caller's own ctx.Err() when its context ends mid-lookup, and
-// that says nothing about the chain: a client that disconnects would otherwise
-// stamp a cooldown on the provider, making unrelated requests skip the live lookup
-// and answer "context canceled" for someone else's cancellation. The same guard,
-// for the same reason, as the quote cache's eviction in warmer.refreshQuote.
-func (c *cachedRegistry) noteFailure(ctx context.Context, key string, now time.Time, err error) {
-	if ctx.Err() != nil {
-		return
-	}
-	c.recordFailure(key, now, err)
+	return c.refresh(ctx, providerAddr)
 }
 
 // recentFailure reports a failure still inside the cooldown, so a caller can
@@ -228,7 +208,15 @@ func (c *cachedRegistry) clearFailure(key string) {
 	delete(c.failures, key)
 }
 
-// refresh performs a single-flighted live lookup and caches a success.
+// refresh performs a single-flighted live lookup, caches a success and starts the
+// cooldown on a failure.
+//
+// The lookup records its own failure; its callers do not. An RPC that hangs outlasts a
+// caller that waits less than the retry budget, and a failure recorded only by a caller
+// still waiting would then go unrecorded, leaving every later request to wait on the
+// chain again. Nor does a caller that gives up record anything: the ctx.Err() it gets
+// says nothing about the chain, and as a cooldown it would answer "context canceled" to
+// unrelated requests for someone else's disconnect.
 //
 // What "live" means here is worth stating exactly, because a caller may REJECT a
 // provider on it. The leader's read is issued after the disagreement that prompted
@@ -253,6 +241,9 @@ func (c *cachedRegistry) refresh(ctx context.Context, providerAddr string) (Sign
 		// same call, and wrong the moment anyone nests a cache.
 		got, err := c.inner.RefreshSigner(lookupCtx, providerAddr)
 		if err != nil {
+			// Stamped when the lookup ENDED: it can take seconds, and a cooldown counted
+			// from its start would be that much shorter.
+			c.recordFailure(key, c.now(), err)
 			return Signer{}, err
 		}
 		// Read live, so whatever the inner registry said about its own caching is dropped.

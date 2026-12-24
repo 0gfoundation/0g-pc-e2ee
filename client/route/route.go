@@ -2365,7 +2365,7 @@ func (r *Router) previewSend(ctx context.Context, req wire.Request, payload map[
 		// the caller need only go away after the body was read.
 		//
 		// A caller that has given up is attributed to itself, not to the router — the
-		// same distinction chain.noteFailure draws before stamping a cooldown.
+		// same distinction the chain cache draws before starting a cooldown (its refresh).
 		if res == previewRetryable && ctx.Err() != nil {
 			res = previewCanceled
 		}
