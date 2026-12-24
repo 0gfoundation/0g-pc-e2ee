@@ -905,18 +905,26 @@ the records have for the domain, which is how to see what is left to revoke.
 **What it refuses.** One certificate it must not revoke stops the whole run before
 anything is changed:
 
-- one being served now, at the public name or by any side, the standby included. The
-  live side must answer; another side that does not is reported and passed over, since
-  that is what a deleted one looks like. With several instances on a side
+- one being served now, at the public name or by any side, the standby included. A
+  precertificate counts as its certificate. The live side must answer; another side
+  that does not is reported and passed over, since that is what a deleted one looks
+  like (but see `accept_undecided`). With several instances on a side
   ([below](#scaling-one-side-replicas)) only the one that answered is seen, so do not
   rely on this check for them;
 - one whose release has a record in force, or on its way, or cannot be looked up;
-- one with no evidence on file of its release (certificates from before the records
-  began), or for a deployment whose registry is not deployed, which is mainnet today.
+- one whose release is unproven (no evidence on file, from before the records began, or
+  evidence that fails a step, such as an OS image no longer approved), or that nothing
+  says is retired: the registry is not deployed, which is mainnet today, or the record is
+  still in force in an earlier deployment of it and absent from the current one.
   `accept_undecided` revokes those all the same: check yourself that no CVM holds them.
-  It lifts neither of the refusals above;
+  It lifts neither of the refusals above. Nothing but the side itself could then say it
+  still serves the certificate, so every side with an address in DNS has to answer, or be
+  named in `gone` once you have checked that its CVM is deleted;
 - one that covers other names (a wildcard over the domain) or comes from another CA;
 - any, while the issuance switch is not on the live side: a deployment is using it.
+
+A release in `composes` that no unexpired certificate on file belongs to fails the run
+too, so a mistyped hash does not look like a success.
 
 **How it is allowed to.** Each side's certificate belongs to an ACME account that only
 existed in its CVM. A CA also takes a revocation from any other account that proves it
@@ -928,7 +936,8 @@ two minutes, and puts it back before it revokes anything. A side that tries to r
 those minutes fails and retries later. Before it exits it deactivates the
 authorization, which could otherwise be used to issue.
 
-If a run is killed the workflow's last step puts the switch back. If `switch.sh status`
+Cancelling a run stops it between two certificates and gives the switch back; the
+certificates already revoked stay revoked. If a run is killed the workflow's restore step puts the switch back. If `switch.sh status`
 ever shows the issuance switch on an `.ops.` name with no run in progress,
 `./switch.sh acme live` does.
 

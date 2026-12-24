@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -137,6 +140,16 @@ func (r *run) withChallenge(ctx context.Context, sw switches, value string, f fu
 		return err
 	}
 
+	// Read again now: checking the certificates took a while, and someone may have moved
+	// a switch by hand since. What they set must not be overwritten.
+	now, err := readSwitches(ctx, r.cf, r.names)
+	if err != nil {
+		return err
+	}
+	if now.live != sw.live || now.acme.ID != sw.acme.ID || !strings.EqualFold(now.acme.Content, sw.acme.Content) {
+		return fmt.Errorf("the switches were moved during this run (live side %s, issuance on %s): run it again", now.live, now.acme.Content)
+	}
+
 	// Set before the write: one that failed on the way back may still have been applied.
 	defer func() {
 		if rerr := r.giveBack(ctx, sw.acme.Content, sw.acme.TTL); rerr != nil {
@@ -163,6 +176,73 @@ func (r *run) withChallenge(ctx context.Context, sw switches, value string, f fu
 		return err
 	}
 	return f()
+}
+
+// revokedAlready notes when the CA answers that a certificate is revoked already, which
+// acme.Client reports as success.
+type revokedAlready struct {
+	http.RoundTripper
+	seen bool
+}
+
+func (t *revokedAlready) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := t.RoundTripper.RoundTrip(req)
+	if err != nil || res.StatusCode < 400 {
+		return res, err
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	res.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(b))
+	t.seen = t.seen || bytes.Contains(b, []byte("urn:ietf:params:acme:error:alreadyRevoked"))
+	return res, nil
+}
+
+// revokeAll revokes each certificate in turn. A cancelled run starts no further one.
+func (r *run) revokeAll(ctx context.Context, todo []*target) error {
+	hc := http.Client{}
+	if r.acme.HTTPClient != nil {
+		hc = *r.acme.HTTPClient
+	}
+	if hc.Transport == nil {
+		hc.Transport = http.DefaultTransport
+	}
+	watch := &revokedAlready{RoundTripper: hc.Transport}
+	hc.Transport = watch
+	r.acme.HTTPClient = &hc
+
+	failed, left := 0, 0
+	for _, t := range todo {
+		if ctx.Err() != nil {
+			left++
+			t.Detail = "not attempted: the run was cancelled"
+			continue
+		}
+		watch.seen = false
+		err := r.acme.RevokeCert(ctx, nil, t.der, acme.CRLReasonCessationOfOperation)
+		switch {
+		case err != nil:
+			failed++
+			t.Action, t.Detail = actFailed, err.Error()
+			if ctx.Err() != nil {
+				t.Detail = "cancelled while the CA was being asked, so it may be revoked: its CRL will say"
+			}
+			r.logf("FAILED  %s: %s", t.CertSHA256, t.Detail)
+		case watch.seen:
+			t.Action, t.Detail = actSkip, "the CA answers that it is revoked already; its CRL has the time and the reason"
+			r.logf("skip    %s: %s", t.CertSHA256, t.Detail)
+		default:
+			at := r.now().UTC().Truncate(time.Second)
+			t.Action, t.RequestedAt, t.Reason = actRevoked, &at, "cessationOfOperation"
+			r.logf("revoked %s", t.CertSHA256)
+		}
+	}
+	if failed+left > 0 {
+		return fmt.Errorf("of %d certificate(s), %d failed and %d were not attempted", len(todo), failed, left)
+	}
+	return nil
 }
 
 func (r *run) clearOps(ctx context.Context) error {

@@ -149,7 +149,39 @@ func (g *Registry) Check(ctx context.Context, kind uint8, digest [32]byte, scope
 		dep = &g.Deployments[0]
 		v.Backfilled = true
 	}
+	return g.judge(ctx, v, dep, kind, digest, scope, issued)
+}
+
+// CheckEach is Check against every deployment that exists at the finalized block, oldest
+// first, instead of only the one current at issued. A record is retired in the
+// deployment that holds it, so one a newer deployment never took over is absent there
+// and still in force in its own. A registry that cannot be read, or that has no
+// deployment, gives the one verdict Check does.
+func (g *Registry) CheckEach(ctx context.Context, kind uint8, digest [32]byte, scope []byte, issued time.Time) []Verdict {
+	v := g.Check(ctx, kind, digest, scope, issued)
+	if v.Deployment == nil { // it did not get as far as choosing one
+		return []Verdict{v}
+	}
+	var out []Verdict
+	for i := range g.Deployments {
+		d := &g.Deployments[i]
+		if d.FromBlock > v.Finalized.Number {
+			break
+		}
+		out = append(out, g.judge(ctx, Verdict{Env: v.Env, ChainID: v.ChainID, RecordID: v.RecordID, Finalized: v.Finalized},
+			d, kind, digest, scope, issued))
+	}
+	return out
+}
+
+// judge is §8's rule for the record in one deployment; v has everything found so far.
+func (g *Registry) judge(ctx context.Context, v Verdict, dep *Deployment, kind uint8, digest [32]byte, scope []byte, issued time.Time) Verdict {
+	unknown := func(format string, a ...any) Verdict {
+		v.Outcome, v.Detail = Unknown, fmt.Sprintf(format, a...)
+		return v
+	}
 	v.Deployment = dep
+	fin := v.Finalized
 
 	rec, found, err := g.getRecord(ctx, dep.Address, v.RecordID, fin.Number)
 	if err != nil {

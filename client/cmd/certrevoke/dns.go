@@ -80,6 +80,8 @@ type side struct {
 	// hosts reach the side directly whatever the traffic switch says:
 	// <app_id>-443s.<its cluster>, one per address it publishes.
 	hosts []string
+	// published: it publishes an app address, so it has or had a CVM.
+	published bool
 	// why it has no hosts, when it has none.
 	missing string
 }
@@ -147,6 +149,7 @@ func readSide(ctx context.Context, cf *cloudflare, n names, label string) (side,
 		if r.Type != "TXT" || m == nil {
 			continue
 		}
+		s.published = true
 		if base == "" {
 			s.missing = "publishes no cluster"
 			continue

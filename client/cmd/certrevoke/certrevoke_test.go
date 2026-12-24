@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 )
 
 func (w *world) revoke(req request) ([]*target, error) {
@@ -178,10 +180,10 @@ func TestComposeStillServed(t *testing.T) {
 	w := newWorld(t)
 	sum, compose := w.fileVector("positive-staging-side-b")
 	w.approval[compose] = "retired"
-	c, err := w.run.archive.cert(sum)
-	if err != nil {
+	if err := w.run.archive.load(); err != nil {
 		t.Fatal(err)
 	}
+	c := w.run.archive.certs[sum]
 	w.tls["appb-443s."+testBase] = c
 	got, err := w.revoke(request{composes: []string{compose}, apply: true})
 	if err == nil || len(got) != 1 || got[0].Action != actRefuse {
@@ -268,12 +270,7 @@ func TestRefusesDuringADeployment(t *testing.T) {
 	sum, compose := w.fileVector("positive-staging-side-b")
 	w.approval[compose] = "retired"
 	n := w.run.names
-	for id, r := range w.records {
-		if r.Name == n.acmeSwitch() {
-			r.Content = n.acmeSide("b")
-			w.records[id] = r
-		}
-	}
+	w.move(n.acmeSwitch(), n.acmeSide("b"))
 	for _, apply := range []bool{false, true} {
 		if _, err := w.revoke(request{certs: []string{sum}, apply: apply}); err == nil || !strings.Contains(err.Error(), "deployment") {
 			t.Errorf("apply %v: %v", apply, err)
@@ -322,12 +319,7 @@ func TestSwitchMovedMeanwhileIsLeft(t *testing.T) {
 	w.approval[compose] = "retired"
 	n := w.run.names
 	w.onAccept = func() {
-		for id, r := range w.records {
-			if r.Name == n.acmeSwitch() {
-				r.Content = n.acmeSide("b")
-				w.records[id] = r
-			}
-		}
+		w.move(n.acmeSwitch(), n.acmeSide("b"))
 	}
 	if _, err := w.revoke(request{certs: []string{sum}, apply: true}); err == nil {
 		t.Error("validated against a switch that was moved")
@@ -389,12 +381,7 @@ func TestRestore(t *testing.T) {
 	w.untouched()
 
 	n := w.run.names
-	for id, r := range w.records {
-		if r.Name == n.acmeSwitch() {
-			r.Content = n.ops()
-			w.records[id] = r
-		}
-	}
+	w.move(n.acmeSwitch(), n.ops())
 	w.put("TXT", n.ops(), `"left"`)
 	if err := w.run.restore(context.Background()); err != nil {
 		t.Fatal(err)
@@ -558,5 +545,220 @@ func TestUsageErrors(t *testing.T) {
 		if got := command(context.Background(), &out, args); got != want {
 			t.Errorf("%q: exit %d, want %d\n%s", args, got, want, out.String())
 		}
+	}
+}
+
+// A certificate and its precertificate are one certificate to the CA, so the digest of
+// either gets the same answer.
+func TestPrecertificate(t *testing.T) {
+	w := newWorld(t)
+	w.run.acceptUndecided = true
+	cert, pre := w.issuePair(testDomain, "Let's Encrypt")
+	w.tls["appb-443s."+testBase] = cert
+	named := w.file(pre)
+	got, err := w.revoke(request{certs: []string{named}, apply: true})
+	if err == nil || got[0].Action != actRefuse || !strings.Contains(got[0].Detail, "served now") {
+		t.Fatalf("served, only the precertificate on file: %+v, %v", got, err)
+	}
+	w.untouched()
+
+	// Not served any more, and both on file: one certificate, listed once.
+	w.tls["appb-443s."+testBase] = w.issue(testDomain, "Let's Encrypt")
+	sum := w.file(cert)
+	got, err = w.revoke(request{certs: []string{named, sum}, apply: true})
+	if err != nil || len(got) != 1 || got[0].CertSHA256 != sum || len(w.revoked) != 1 {
+		t.Fatalf("both on file: %+v, %v", got, err)
+	}
+}
+
+// Where the registry decides nothing, a side that may be serving the certificate stops
+// it, until someone says its CVM is deleted.
+func TestSilentSide(t *testing.T) {
+	for name, set := range map[string]func(w *world){
+		"no answer": func(w *world) { delete(w.tls, "appb-443s."+testBase) },
+		"someone else's certificate": func(w *world) {
+			w.tls["appb-443s."+testBase] = w.issue("*.in2.phala.network", "Let's Encrypt")
+		},
+		"no cluster known": func(w *world) {
+			for id, r := range w.records {
+				if r.Name == w.run.names.aliasSide("b") {
+					delete(w.records, id)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.run.acceptUndecided = true
+			set(w)
+			sum := w.file(w.issue(testDomain, "Let's Encrypt"))
+			got, err := w.revoke(request{certs: []string{sum}, apply: true})
+			if err == nil || got[0].Action != actRefuse || !strings.Contains(got[0].Detail, "side b") {
+				t.Fatalf("%+v, %v", got, err)
+			}
+			w.untouched()
+
+			w.run.gone = []string{"a"}
+			if _, err := w.revoke(request{certs: []string{sum}, apply: true}); err == nil || !strings.Contains(err.Error(), "live") {
+				t.Errorf("-gone accepted the live side: %v", err)
+			}
+			w.run.gone = []string{"b"}
+			if _, err := w.revoke(request{certs: []string{sum}, apply: true}); err != nil {
+				t.Errorf("-gone b: %v", err)
+			}
+		})
+	}
+}
+
+// An event log is as good as the OS image that wrote it.
+func TestUnapprovedOSImageProvesNothing(t *testing.T) {
+	w := newWorld(t)
+	sum, compose := w.fileVector("positive-staging-side-b")
+	w.approval[compose] = "retired"
+	w.osImage = "revoked"
+	// Named by its release, it is listed and refused rather than passed over.
+	for _, req := range []request{{certs: []string{sum}, apply: true}, {composes: []string{compose}, apply: true}} {
+		got, err := w.revoke(req)
+		if err == nil || len(got) != 1 || got[0].Action != actRefuse || got[0].ComposeHash != "" {
+			t.Errorf("%+v, %v", got, err)
+		}
+	}
+	w.untouched()
+}
+
+// A run that found nothing under a release must not look like one that revoked it.
+func TestComposeMatchesNothing(t *testing.T) {
+	w := newWorld(t)
+	_, compose := w.fileVector("positive-staging-side-b")
+	w.approval[compose] = "retired"
+	none := strings.Repeat("0", 64)
+	for _, req := range []request{{composes: []string{none}}, {composes: []string{none, compose}, apply: true}} {
+		if _, err := w.revoke(req); err == nil || !strings.Contains(err.Error(), none) {
+			t.Errorf("%+v: %v", req, err)
+		}
+	}
+	w.untouched()
+}
+
+// A release the registry's current deployment never took over was not retired.
+func TestEarlierDeployment(t *testing.T) {
+	for state, want := range map[string]string{"approved": actRefuse, "pending": actRefuse, "retired": actRevoke, "absent": actRevoke, "unknown": actRefuse} {
+		w := newWorld(t)
+		sum, compose := w.fileVector("positive-staging-side-b")
+		w.earlier[compose] = append(w.earlier[compose], verdict(state))
+		got, err := w.revoke(request{certs: []string{sum}})
+		if len(got) != 1 || got[0].Action != want {
+			t.Errorf("%s: %+v, %v; want %s", state, got, err, want)
+		}
+		w.run.acceptUndecided = true
+		if state == "approved" { // a person may know it was left behind on purpose
+			if got, err := w.revoke(request{certs: []string{sum}}); err != nil {
+				t.Errorf("accepted: %+v, %v", got, err)
+			}
+		}
+	}
+}
+
+// Someone else's revocation is not this run's.
+func TestAlreadyRevokedAtTheCA(t *testing.T) {
+	w := newWorld(t)
+	w.run.acceptUndecided = true
+	w.clr = evidence.RevocationUnknown
+	x, y := w.file(w.issue(testDomain, "Let's Encrypt")), w.file(w.issue(testDomain, "Let's Encrypt"))
+	w.already[x] = true
+	got, err := w.revoke(request{certs: []string{x, y}, apply: true})
+	if err != nil || got[0].Action != actSkip || got[0].RequestedAt != nil || got[0].Reason != "" || got[1].Action != actRevoked {
+		t.Fatalf("%+v %+v, %v", got[0], got[1], err)
+	}
+}
+
+// The CRL is asked about a certificate without evidence too, with the CA certificates
+// other records carry.
+func TestRevocationWithoutEvidence(t *testing.T) {
+	w := newWorld(t)
+	w.fileVector("positive-staging-side-b")
+	sum := w.file(w.issue(testDomain, "Let's Encrypt"))
+	w.run.verify.Revocation = func(leaf *x509.Certificate, chains [][]*x509.Certificate) evidence.RevocationCheck {
+		if len(chains) == 0 || len(chains[0]) == 0 {
+			t.Error("no CA certificates to check with")
+		}
+		if digest(leaf.Raw) != sum {
+			return evidence.RevocationCheck{State: evidence.RevocationClear}
+		}
+		return evidence.RevocationCheck{State: evidence.RevocationRevoked, RevokedAt: testNow, Reason: "cessationOfOperation"}
+	}
+	got, err := w.revoke(request{certs: []string{sum}, apply: true})
+	if err != nil || got[0].Action != actSkip {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	w.untouched()
+}
+
+func TestUnreadableRecord(t *testing.T) {
+	w := newWorld(t)
+	sum, compose := w.fileVector("positive-staging-side-b")
+	w.approval[compose] = "retired"
+	bad := strings.Repeat("b", 64)
+	w.fsys["ct-history/"+testDomain+"/"+bad+"/cert.der"] = &fstest.MapFile{Data: []byte("x")}
+	for _, req := range []request{{}, {composes: []string{compose}}} {
+		w.out.Reset()
+		got, err := w.revoke(req)
+		if err != nil || len(got) != 1 || got[0].CertSHA256 != sum || !strings.Contains(w.out.String(), "warning: certificate "+bad) {
+			t.Errorf("%+v, %v\n%s", got, err, w.out.String())
+		}
+	}
+	if _, err := w.revoke(request{certs: []string{bad}}); err == nil {
+		t.Error("named, it was passed over")
+	}
+}
+
+// What someone set while the certificates were being checked is not overwritten.
+func TestSwitchMovedBeforeItIsLent(t *testing.T) {
+	n := newWorld(t).run.names
+	for name, target := range map[string]string{n.acmeSwitch(): n.acmeSide("b"), n.addrSwitch(): n.addrSide("b")} {
+		w := newWorld(t)
+		sum, compose := w.fileVector("positive-staging-side-b")
+		w.approval[compose] = "retired"
+		check := w.run.registry
+		w.run.registry = func(ctx context.Context, d [32]byte) []registry.Verdict {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.move(name, target)
+			return check(ctx, d)
+		}
+		if _, err := w.revoke(request{certs: []string{sum}, apply: true}); err == nil || !strings.Contains(err.Error(), "moved during this run") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := w.at("CNAME", name); got != target {
+			t.Errorf("%s put on %s", name, got)
+		}
+		if len(w.revoked) > 0 || w.at("TXT", n.ops()) != "" {
+			t.Error("went on, or left its record")
+		}
+	}
+}
+
+func TestCancelledWhileRevoking(t *testing.T) {
+	w := newWorld(t)
+	w.run.acceptUndecided = true
+	var sums []string
+	for range 3 {
+		sums = append(sums, w.file(w.issue(testDomain, "Let's Encrypt")))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.onRevoke = cancel
+	got, err := w.run.revoke(ctx, request{certs: sums, apply: true})
+	if err == nil || len(w.revoked) != 1 {
+		t.Fatalf("%d revoked, %v", len(w.revoked), err)
+	}
+	for _, g := range got[1:] {
+		if g.Action != actRevoke || !strings.Contains(g.Detail, "not attempted") {
+			t.Errorf("%+v", g)
+		}
+	}
+	w.settled()
+	if w.authz != "deactivated" {
+		t.Errorf("authorization left %s", w.authz)
 	}
 }

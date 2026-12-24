@@ -126,7 +126,7 @@ func Config(ctx context.Context, o Options) (evidence.ArchiveConfig, error) {
 		return check(ctx, leaf, chains)
 	}
 
-	reg, err := newRegistry(o)
+	reg, err := NewRegistry(o)
 	if err != nil {
 		return cfg, err
 	}
@@ -178,8 +178,8 @@ func Config(ctx context.Context, o Options) (evidence.ArchiveConfig, error) {
 	return cfg, nil
 }
 
-// newRegistry is the domain's environment's registry (§8).
-func newRegistry(o Options) (*registry.Registry, error) {
+// NewRegistry is the domain's environment's registry (§8).
+func NewRegistry(o Options) (*registry.Registry, error) {
 	env := o.Environment
 	known, isKnown := domainEnvironments[o.Domain]
 	switch {

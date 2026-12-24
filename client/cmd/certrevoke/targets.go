@@ -2,19 +2,14 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net"
-	"path"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -45,8 +40,12 @@ type target struct {
 	// state of its GATEWAY record now (registry.Verdict.State). Empty without evidence.
 	ComposeHash string `json:"compose_hash,omitempty"`
 	RecordState string `json:"record_state,omitempty"`
-	Action      string `json:"action"`
-	Detail      string `json:"detail"`
+	// Revocation is what the CA's CRL said before the run (GATEWAY-EVIDENCE.md §6.4).
+	Revocation string `json:"revocation,omitempty"`
+	// Action is one of the constants above. "revoke" after a run that applied means it
+	// did not get that far.
+	Action string `json:"action"`
+	Detail string `json:"detail"`
 	// RequestedAt is when the CA accepted the revocation, and Reason the one given.
 	RequestedAt *time.Time `json:"requested_at,omitempty"`
 	Reason      string     `json:"reason,omitempty"`
@@ -54,77 +53,16 @@ type target struct {
 	der []byte
 	// foreign: it is for other names too, a wildcard over the domain say.
 	foreign bool
-}
-
-// archive is a checkout of 0g-pc-records' evidence branch.
-type archive struct {
-	fsys   fs.FS
-	domain string
-}
-
-func (a archive) evidenceDir() string { return path.Join("evidence", "dstack", a.domain) }
-func (a archive) historyDir() string  { return path.Join("ct-history", a.domain) }
-
-// certs lists the digest of every certificate on file for the domain: those with
-// evidence and those Certificate Transparency showed.
-func (a archive) certs() ([]string, error) {
-	seen := map[string]bool{}
-	for _, d := range []string{a.evidenceDir(), a.historyDir()} {
-		ents, err := fs.ReadDir(a.fsys, d)
-		if err != nil {
-			return nil, fmt.Errorf("%w: is -archive a checkout of 0g-pc-records' evidence branch?", err)
-		}
-		for _, e := range ents {
-			if e.IsDir() && sha256Hex.MatchString(e.Name()) {
-				seen[e.Name()] = true
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for c := range seen {
-		out = append(out, c)
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
-// cert is the certificate with this digest, from whichever file holds it. The digest
-// is of the bytes, so where they came from does not matter.
-func (a archive) cert(sum string) (*x509.Certificate, error) {
-	files := []string{path.Join(a.historyDir(), sum, "cert.der")}
-	quotes, err := fs.ReadDir(a.fsys, path.Join(a.evidenceDir(), sum))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	for _, q := range quotes {
-		files = append(files, path.Join(a.evidenceDir(), sum, q.Name(), "bundle", "cert-"+a.domain+".pem"))
-	}
-	for _, f := range files {
-		b, err := fs.ReadFile(a.fsys, f)
-		if err != nil {
-			continue
-		}
-		if p, _ := pem.Decode(b); p != nil {
-			b = p.Bytes
-		}
-		if digest(b) == sum {
-			return x509.ParseCertificate(b)
-		}
-	}
-	return nil, fmt.Errorf("certificate %s is not in the archive", sum)
-}
-
-func digest(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
+	// claims are the compose hashes its evidence names, proven or not.
+	claims []string
 }
 
 // assess decides whether a certificate may be revoked. Only two things make revoking
 // right: nobody is served it, and the release it belongs to is no longer approved. What
 // cannot be established is refused, except, with -accept-undecided, a certificate whose
-// release is unknown or whose registry is not deployed: that is a person's call.
-func (r *run) assess(ctx context.Context, sum string) (*target, error) {
-	leaf, err := r.archive.cert(sum)
+// release is unknown or not said to be retired: that is a person's call.
+func (r *run) assess(ctx context.Context, named string) (*target, error) {
+	sum, leaf, err := r.archive.find(named)
 	if err != nil {
 		return nil, err
 	}
@@ -153,46 +91,61 @@ func (r *run) assess(ctx context.Context, sum string) (*target, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := evidence.VerifyArchivedCert(sub, r.names.domain, sum, r.verify)
+	// The CRL is asked below, for certificates without evidence too.
+	cfg := r.verify
+	cfg.Revocation = nil
+	res, err := evidence.VerifyArchivedCert(sub, r.names.domain, sum, cfg)
 	if err != nil {
 		return nil, err
 	}
-	rel := r.release(res)
+	rel := r.release(ctx, res)
+	t.ComposeHash, t.RecordState, t.claims = rel.compose, rel.state, rel.claims
+	rc := r.verify.Revocation(leaf, r.archive.chains)
+	t.Revocation = string(rc.State)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	t.ComposeHash, t.RecordState = rel.compose, rel.state
 
-	if where := r.served[sum]; where != "" {
+	if where := r.served[certID(leaf)]; where != "" {
 		return decide(actRefuse, "served now, by %s", where)
 	}
-	if rc := res.Revocation; rc != nil && rc.State == evidence.RevocationRevoked {
+	if rc.State == evidence.RevocationRevoked {
 		return decide(actSkip, "already revoked, at %s (%s)", rc.RevokedAt.UTC().Format(time.RFC3339), rc.Reason)
+	}
+	if rc.State.Undecided() {
+		rel.detail += "; whether it is revoked already could not be checked: " + rc.Detail
 	}
 	switch {
 	case rel.blocked:
 		return decide(actRefuse, "%s", rel.detail)
 	case rel.retired:
 		return decide(actRevoke, "%s", rel.detail)
-	case r.acceptUndecided:
-		return decide(actRevoke, "%s; accepted (-accept-undecided)", rel.detail)
+	case !r.acceptUndecided:
+		return decide(actRefuse, "%s (-accept-undecided to revoke it all the same)", rel.detail)
+	case len(r.silent) > 0:
+		// Nothing else would stop this certificate from being the one such a side serves.
+		return decide(actRefuse, "%s; and side %s publishes an address but shows no certificate, so it may be serving this one (-gone if its CVM is deleted)",
+			rel.detail, strings.Join(r.silent, ", "))
 	}
-	return decide(actRefuse, "%s (-accept-undecided to revoke it all the same)", rel.detail)
+	return decide(actRevoke, "%s; accepted (-accept-undecided)", rel.detail)
 }
 
 // releaseState is what a certificate's evidence and the registry say about the release
 // it belongs to. Neither blocked nor retired: undecided.
 type releaseState struct {
-	compose, state string // empty when no record proves a compose hash
-	blocked        bool   // still approved, or it cannot be told
-	retired        bool   // proven, and not approved now
+	compose, state string   // empty when no record proves a compose hash
+	claims         []string // every compose hash a record names, proven or not
+	blocked        bool     // still approved, or it cannot be told
+	retired        bool     // proven, and not approved now
 	detail         string
 }
 
 // release judges the certificate's release as if it were issued now: what is asked is
 // whether the release may still run, not whether it was approved at issuance. A record
-// that does not prove its compose hash can stop the revocation, never allow it.
-func (r *run) release(res evidence.CertResult) releaseState {
+// that does not prove its compose hash can stop the revocation, never allow it. What
+// proves it is every step but the approval of the compose itself: the event log that
+// names the compose hash is only as good as the OS image that wrote it.
+func (r *run) release(ctx context.Context, res evidence.CertResult) releaseState {
 	out := releaseState{detail: "no evidence on file proves which release it belongs to"}
 	for _, rec := range res.Records {
 		if !sha256Hex.MatchString(rec.ComposeHash) {
@@ -201,11 +154,11 @@ func (r *run) release(res evidence.CertResult) releaseState {
 		var d [32]byte
 		hex.Decode(d[:], []byte(rec.ComposeHash)) // cannot fail: it is 64 hex digits
 		proven := true
-		for _, s := range []int{evidence.StepEvidence, evidence.StepQuote, evidence.StepBinding, evidence.StepEventLog} {
-			proven = proven && rec.Steps[s].Outcome == evidence.Pass
+		for i, s := range rec.Steps {
+			proven = proven && (i == evidence.StepCodeIdentity || s.Outcome == evidence.Pass)
 		}
-		v := r.verify.Registry(registry.KindGateway, d, r.now())
-		state := v.State()
+		state, detail := recordNow(r.registry(ctx, d))
+		out.claims = append(out.claims, rec.ComposeHash)
 		if proven {
 			out.compose, out.state = rec.ComposeHash, state
 		}
@@ -215,19 +168,39 @@ func (r *run) release(res evidence.CertResult) releaseState {
 			if proven && !out.blocked {
 				out.retired, out.detail = true, fmt.Sprintf("%s is %s in the registry", name, state)
 			}
-		case string(registry.NotCovered):
+		case string(registry.NotCovered), earlierOnly:
 			if proven && !out.blocked {
-				out.detail = fmt.Sprintf("%s: %s, so nothing says it is retired", name, v.Detail)
+				out.detail = fmt.Sprintf("%s: %s, so nothing says it is retired", name, detail)
 			}
 		case string(registry.Approved):
 			out.blocked, out.detail = true, name+" is approved now; retire its record first"
 		case "pending":
 			out.blocked, out.detail = true, name+" has a record on its way into force"
 		default:
-			out.blocked, out.detail = true, name+": "+v.Detail
+			out.blocked, out.detail = true, name+": "+detail
 		}
 	}
 	return out
+}
+
+// earlierOnly is the state of a record that is in force in an earlier deployment of the
+// registry and that the current one does not hold. It may have been left behind because
+// the release was over, or not have been taken over yet: only a person can say.
+const earlierOnly = "earlier_only"
+
+// recordNow is a record's state from its verdict in each deployment, oldest first.
+func recordNow(vs []registry.Verdict) (state, detail string) {
+	for i := len(vs) - 1; i >= 0; i-- {
+		switch s := vs[i].State(); {
+		case s == "absent":
+			continue
+		case i < len(vs)-1 && (s == "approved" || s == "pending"):
+			return earlierOnly, "its record was never retired in the registry's earlier deployment, and the current one has none"
+		default:
+			return s, vs[i].Detail
+		}
+	}
+	return "absent", "no record"
 }
 
 // readServed records every certificate being served now: at the public name and on
@@ -236,11 +209,13 @@ func (r *run) release(res evidence.CertResult) releaseState {
 //
 // The public name and the live side must answer, with a certificate that verifies:
 // without them there is no telling what is served. Another side may be gone while its
-// DNS records are still there, which is how a retired side normally looks, so for those
-// an unanswered connection is only reported; the registry still guards its certificate.
+// DNS records are still there, which is how a retired side normally looks and also how
+// an outage does. Those are kept in r.silent unless -gone names them: the registry
+// guards the certificate of a side that is only out of reach, and where the registry
+// decides nothing, assess refuses.
 func (r *run) readServed(ctx context.Context, sw switches) error {
-	r.served = map[string]string{}
-	add := func(host, name string, must bool) error {
+	r.served, r.silent = map[string]string{}, nil
+	add := func(host, name string, must bool) (bool, error) {
 		var leaf *x509.Certificate
 		var err error
 		for try := range 3 {
@@ -248,24 +223,29 @@ func (r *run) readServed(ctx context.Context, sw switches) error {
 				break
 			}
 			if leaf, err = r.probe(ctx, host, must); err == nil {
-				break
+				// The platform's own certificate, say, is not the side answering.
+				if err = leaf.VerifyHostname(r.names.domain); err == nil {
+					break
+				}
 			}
 		}
 		if err != nil {
 			if must {
-				return fmt.Errorf("cannot tell what %s serves: %s: %w", name, host, err)
+				return false, fmt.Errorf("cannot tell what %s serves: %s: %w", name, host, err)
 			}
 			r.logf("%-12s no answer at %s (%v)", name, host, err)
-			return nil
+			return false, nil
 		}
-		sum := digest(leaf.Raw)
-		r.logf("%-12s serves %s", name, sum)
-		if r.served[sum] == "" {
-			r.served[sum] = name
+		r.logf("%-12s serves %s", name, digest(leaf.Raw))
+		if id := certID(leaf); r.served[id] == "" {
+			r.served[id] = name
 		}
-		return nil
+		return true, nil
 	}
-	if err := add(r.names.domain, "the public name", true); err != nil {
+	if slices.Contains(r.gone, sw.live) {
+		return fmt.Errorf("-gone names side %s, which is live", sw.live)
+	}
+	if _, err := add(r.names.domain, "the public name", true); err != nil {
 		return err
 	}
 	for _, s := range sw.sides {
@@ -280,10 +260,16 @@ func (r *run) readServed(ctx context.Context, sw switches) error {
 			}
 			r.logf("%-12s %s", name, s.missing)
 		}
+		silent := s.published && len(s.hosts) == 0
 		for _, h := range s.hosts {
-			if err := add(h, name, live); err != nil {
+			ok, err := add(h, name, live)
+			if err != nil {
 				return err
 			}
+			silent = silent || !ok
+		}
+		if silent && !slices.Contains(r.gone, s.label) {
+			r.silent = append(r.silent, s.label)
 		}
 	}
 	return nil
