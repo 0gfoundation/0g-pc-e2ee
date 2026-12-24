@@ -117,18 +117,26 @@ type Signer struct {
 	Verifiability string
 }
 
-// VerifiabilitySPML marks a provider whose answers are checked by sampled audit (SPML)
-// rather than by where they were computed. Its broker runs in a TEE and has a quote like
-// any other, but the GPU behind the broker does not: the prompt leaves the enclave in the
-// clear.
-const VerifiabilitySPML = "SPML"
+// The values of Service.verifiability that say the model does not run in a TEE.
+const (
+	// VerifiabilitySPML marks a provider whose answers are checked by sampled audit (SPML)
+	// rather than by where they were computed. Its broker runs in a TEE and has a quote like
+	// any other, but the GPU behind the broker does not: the prompt leaves the enclave in
+	// the clear.
+	VerifiabilitySPML = "SPML"
+	// VerifiabilityStandard marks a provider that only forwards to somebody else's API and
+	// has nothing verified. Its broker writes this itself (0g-serving-broker, providerType
+	// standard).
+	VerifiabilityStandard = "standard"
+)
 
 // GPUOutsideTEE reports whether a Service.verifiability says the model runs outside a TEE,
 // so that sealing a prompt to the provider would not keep it from the machine that
 // computes on it. Nothing in the quote says this — it covers the broker alone — so the
 // chain is where it can be read.
 func GPUOutsideTEE(verifiability string) bool {
-	return strings.EqualFold(strings.TrimSpace(verifiability), VerifiabilitySPML)
+	v := strings.TrimSpace(verifiability)
+	return strings.EqualFold(v, VerifiabilitySPML) || strings.EqualFold(v, VerifiabilityStandard)
 }
 
 // ProviderKey canonicalizes a provider address for use as a MAP KEY — caches,

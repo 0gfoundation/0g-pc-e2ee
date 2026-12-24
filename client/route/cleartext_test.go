@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -152,16 +153,24 @@ func TestCleartext_Verdicts(t *testing.T) {
 	}
 }
 
-// What claims no TEE deployment is not judged by a record it cannot have: an SPML
-// provider and a supply line are served in the clear by design.
+// What claims no TEE deployment is not judged by a record it cannot have: an SPML provider, a
+// standard one, which may have no quote at all, and a supply line are served in the clear by
+// design.
 func TestCleartext_NotJudged(t *testing.T) {
-	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
-	f.res.verifiability = chain.VerifiabilitySPML
-	f.sweep()
-	f.want(t, "SPML", prTestnetProvider, cleartextGPUOutsideTEE)
+	for _, v := range []string{"SPML", "standard"} {
+		for _, hasQuote := range []bool{true, false} {
+			f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+			f.res.verifiability = v
+			if !hasQuote {
+				f.res.url = "http://127.0.0.1:0"
+			}
+			f.sweep()
+			f.want(t, fmt.Sprintf("%s, has a quote: %v", v, hasQuote), prTestnetProvider, cleartextGPUOutsideTEE)
+		}
+	}
 
 	const line = "0x000000003F00000000000000000000000000abcd"
-	f = newCT(t, line, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
+	f := newCT(t, line, "testnet-rehearsal-v0.5.4", true, admitted(), nil)
 	f.res.services = nil // the chain does not know it
 	f.sweep()
 	f.want(t, "supply line", line, cleartextSupplyLine)
@@ -208,6 +217,84 @@ func TestCleartext_LeavesWithItsService(t *testing.T) {
 	f.now = f.now.Add(cleartextGrace)
 	f.sweep()
 	f.want(t, "gone", prTestnetProvider, cleartextUnknown)
+}
+
+// ctRegistry is a chain that names wrong as every provider's signer until it is acknowledged
+// again, and right from then on.
+type ctRegistry struct {
+	wrong, right *stubRegistry
+	again        atomic.Bool
+}
+
+func (c *ctRegistry) now() *stubRegistry {
+	if c.again.Load() {
+		return c.right
+	}
+	return c.wrong
+}
+
+func (c *ctRegistry) AcknowledgedSigner(ctx context.Context, a string) (chain.Signer, error) {
+	return c.now().AcknowledgedSigner(ctx, a)
+}
+
+func (c *ctRegistry) RefreshSigner(ctx context.Context, a string) (chain.Signer, error) {
+	return c.now().RefreshSigner(ctx, a)
+}
+
+// A provider refused for the time its broker's upgrade takes, until its new signer is
+// acknowledged, is back soon after that and not at the next sweep.
+func TestCleartext_RefusedIsBackBeforeTheNextSweep(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(prTestnetProvider), nil)
+	reg := &ctRegistry{wrong: &stubRegistry{signer: ocOther, ack: true}, right: f.r.registry.(*stubRegistry)}
+	f.r.registry, f.gate.recheck = reg, 10*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.r.runCleartext(ctx, time.Hour, f.res, nil)
+	}()
+	defer func() { cancel(); <-done }()
+	until := func(want cleartextVerdict) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); f.gate.verdict(prTestnetProvider) != want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("verdict = %s, want %s", f.gate.verdict(prTestnetProvider), want)
+			}
+		}
+	}
+	until(cleartextRefuted)
+	reg.again.Store(true)
+	until(cleartextPass)
+	if got := f.gate.Blocked(); len(got) != 0 {
+		t.Errorf("Blocked = %v, want none", got)
+	}
+}
+
+// Between sweeps only what enforce refuses is verified again, and not a provider the chain
+// does not acknowledge now, which the router does not route to: it may be gone for good.
+func TestCleartext_RechecksOnlyWhoIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		enforce, unacknowledged bool
+		recs                    *fakeRecords
+		want                    int32
+	}{
+		"refused":                         {true, false, admitted(), 1},
+		"refused, no longer acknowledged": {true, true, admitted(), 0},
+		"passing":                         {true, false, admitted(prTestnetProvider), 0},
+		"not enforced":                    {false, false, admitted(), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", tc.enforce, tc.recs, nil)
+			f.sweep()
+			reg := f.r.registry.(*stubRegistry)
+			before := reg.refreshs
+			f.res.unacknowledged = tc.unacknowledged
+			f.r.recheckCleartext(context.Background(), f.res)
+			if got := reg.refreshs - before; got != tc.want {
+				t.Errorf("verified %d providers, want %d", got, tc.want)
+			}
+		})
+	}
 }
 
 // Anybody can register a service. One the chain does not acknowledge is not routed to, so

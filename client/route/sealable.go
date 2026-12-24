@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,28 +80,37 @@ func (s *spmlProviders) list() []string {
 }
 
 // previewSealable previews req and returns the candidates that can be sealed to: not supply
-// lines, and not providers whose GPU is outside the TEE (SPML), both of which the router
-// ranks among the rest.
+// lines, and not providers whose GPU is outside the TEE (SPML here, though a standard provider
+// is one too: chain.GPUOutsideTEE), both of which the router ranks among the rest.
 //
 // The router offers only its best few, so each of those takes the place of one that can be
 // sealed to. The SPML providers already known are therefore excluded from the start, and
 // when one not known turns up, or nobody that can be sealed to does, the router is asked
-// again without the ones dropped. If it then has nobody left the list is empty, which core
-// ends as a request nobody could be sealed for: refused, or sent in the clear if the caller
-// permits that.
+// again without the ones dropped. If it then says it has nobody left the list is empty, which
+// core ends as a request nobody could be sealed for: refused, or sent in the clear if the
+// caller permits that.
 //
 // Asking again may only improve on an answer that stands without it: one with a provider
 // that can be sealed to, or one of supply lines alone. If that preview fails or is slow, the
 // answer stands. One with SPML providers and nobody that can be sealed to does not: a
-// provider that can be may rank behind them, and the prompt must not go out in the clear
-// because the router failed to say so.
+// provider that can be may rank behind them, and the prompt must not go out in the clear for
+// any reason but the router saying there is none (noOtherProvider). Short of that — the
+// preview fails, the router ignores the header, or SPML providers still come after
+// maxMorePreviews — the request fails.
 func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req wire.Request) ([]previewProvider, string, error) {
 	exclude := r.spml.list()
+	nobodyElse := false // the router's last answer about the providers left was that there are none
 	offered, transit, err := r.previewExcluding(ctx, ep, req, exclude)
-	if len(exclude) > 0 && err != nil && noOtherProvider(err) {
-		// Either only they serve this model or the request is at fault; without them
-		// excluded the router tells which.
-		offered, transit, err = r.previewTransit(ctx, ep, req)
+	if len(exclude) > 0 && err != nil {
+		nobodyElse = noOtherProvider(err)
+		if nobodyElse || objects(err) {
+			// Only they serve this model, or the request is at fault, or the block list
+			// (the caller's is in it) is; without them excluded the router tells which.
+			offered, transit, err = r.previewTransit(ctx, ep, req)
+			if !nobodyElse {
+				exclude = nil // it has not said who is left without them
+			}
+		}
 	}
 	if err != nil {
 		return nil, "", err
@@ -124,10 +134,10 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 		var t string
 		offered, t, err = r.previewExcluding(pctx, ep, req, exclude)
 		cancel()
+		if nobodyElse = noOtherProvider(err); nobodyElse || err != nil && stands {
+			break
+		}
 		if err != nil {
-			if stands || noOtherProvider(err) {
-				break
-			}
 			return nil, "", err
 		}
 		if t == core.TransitRequired {
@@ -138,6 +148,10 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 			out = next
 		}
 		sawSPML = sawSPML || len(spml) > 0
+	}
+	if len(out) == 0 && sawSPML && !nobodyElse {
+		return nil, "", upstream(http.StatusServiceUnavailable, fmt.Errorf(
+			"no provider of %s offered so far can be sealed to, and the router did not say there is no other", modelDesc(req)))
 	}
 	return out, transit, nil
 }
@@ -210,6 +224,18 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 	return kept, lines, spml
 }
 
+// NoneSealable reports whether nothing can be sealed to any of the providers at addresses:
+// each is a supply line, or one the chain says runs its GPU outside a TEE. One the chain
+// could not be read for may be one that can be, and so may no address at all.
+func (r *Router) NoneSealable(ctx context.Context, addresses []string) bool {
+	providers := make([]previewProvider, len(addresses))
+	for i, a := range addresses {
+		providers[i].Address = a
+	}
+	out, _, _ := r.dropUnsealable(ctx, providers)
+	return len(addresses) > 0 && len(out) == 0
+}
+
 // gpuOutsideTEE reports whether the chain says the provider runs its GPU outside a TEE. As
 // in groundSignerOnChain, a cached reading that says so is read again live first, within
 // the same rate limit, and stands if that fails.
@@ -227,31 +253,44 @@ func (r *Router) gpuOutsideTEE(ctx context.Context, address string) bool {
 }
 
 // noOtherProvider reports whether a preview that excluded providers failed because the
-// router has nobody else for the request, rather than because it could not answer. Its
-// first preview was answered, so what a 4xx objects to is what is left without them: the
-// providers' prices, capabilities or none at all.
+// router has nobody else for the request, which is what lets a prompt go out in the clear.
+// So it is only ever a yes for an answer that says exactly that: a 200 that lists nobody, or
+// an error code the router gives when a routing rule leaves no provider — the block list
+// itself, or a price, a capability or a tier nobody left meets. A status alone says less: the
+// router also answers 400 to a block list it finds too long, and what is in front of it
+// answers 403 with no code.
 func noOtherProvider(err error) bool {
 	var ce *core.Error
 	if !errors.As(err, &ce) {
 		return false
 	}
-	switch ce.Status {
-	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusNotImplemented:
-		return true
-	case http.StatusServiceUnavailable:
-		if !ce.Answer {
-			return true // a 200 that lists nobody (previewOnce)
-		}
-		var body struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		// Any other 503 is the router, or what is in front of it, not working.
-		return json.Unmarshal([]byte(ce.Body), &body) == nil &&
-			(body.Error.Code == "no_available_provider" || strings.HasPrefix(body.Error.Code, "no_provider_for_"))
+	if !ce.Answer {
+		return ce.Status == http.StatusServiceUnavailable // a 200 that lists nobody (previewOnce)
 	}
-	return false
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(ce.Body), &body) != nil {
+		return false
+	}
+	switch code := body.Error.Code; code {
+	case "provider_not_allowed", "no_available_provider",
+		"model_not_capable", "model_not_found", "og_not_supported", "usd_not_supported":
+		return true
+	case "unsupported_parameter":
+		return ce.Status == http.StatusBadRequest // its 503 is that the router could not tell
+	default:
+		return strings.HasPrefix(code, "no_provider_for_") || strings.HasPrefix(code, "no_provider_within_")
+	}
+}
+
+// objects reports whether err is the router, or what is in front of it, refusing a preview
+// for what is in it.
+func objects(err error) bool {
+	var ce *core.Error
+	return errors.As(err, &ce) && ce.Answer && (ce.Status == http.StatusBadRequest || ce.Status == http.StatusForbidden)
 }
 
 // BlockProviders adds addresses to the providers h excludes (ProviderBlockHeader).

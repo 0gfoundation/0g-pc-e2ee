@@ -243,6 +243,12 @@ the unsealed model first. Under `required`, the caller's or the router's, neithe
 happens: only a model the gateway seals is used. A caller that needs "0g/auto"
 encrypted sends `X-0G-Encrypted-Transit: required`.
 
+The router does not tell apart the providers nothing can be sealed to (supply lines, and
+those whose model the chain says does not run in a TEE). When a chosen model is one the
+gateway seals, has no other provider among those offered, and the request may not go out in
+the clear, the gateway asks again with them excluded (`autoRouter.choose`), so the next
+model serves a request the sealed path would have refused.
+
 **`preferred` gives no confidentiality from the router.** Whether a candidate can be
 prepared for sealing is decided by things the router controls: the candidate list
 itself and the endpoints in it. A router that wants a `preferred` caller's prompt can
