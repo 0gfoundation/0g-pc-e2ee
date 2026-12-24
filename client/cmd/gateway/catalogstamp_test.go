@@ -147,9 +147,9 @@ func TestCatalogStampLeavesOtherPathsAlone(t *testing.T) {
 func TestStampModelJSONShapes(t *testing.T) {
 	s := mustSealModels(t, "*")
 	for body, want := range map[string]string{
-		`{"hit":1}`:             `{"hit":1}`,
-		`{ "data" : null }`:     `{"data":null}`,
-		`{"data":[{"id":"a"}]}`: `{"data":[{"id":"a"}]}`,
+		`{"hit":1}`:                               `{"hit":1}`,
+		`{ "data" : null }`:                       `{"data":null}`,
+		`{"data":[{"id":"a"}]}`:                   `{"data":[{"id":"a"}]}`,
 		`{"data":[{"id":"a","e2ee":"required"}]}`: `{"data":[{"id":"a"}]}`,
 		`[{"id":"a","e2ee":"none"},"x"]`:          `[{"id":"a"},"x"]`,
 	} {
