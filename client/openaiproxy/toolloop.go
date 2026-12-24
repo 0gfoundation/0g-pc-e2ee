@@ -2,10 +2,10 @@ package openaiproxy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -56,6 +56,10 @@ type ToolLoop struct {
 	// MaxInFlight caps the loop requests served at once (design v3 P1); 0 is
 	// no cap of its own. A negative one makes the loop unavailable.
 	MaxInFlight int
+	// MaxPerCaller caps the loop requests one caller (one credential) has served
+	// at once, so that no caller takes every slot; 0 is no such cap. A negative
+	// one makes the loop unavailable.
+	MaxPerCaller int
 	// Unavailable, when set, is why the loop cannot run on this gateway
 	// (design v3 K19): a request the loop would serve is refused with 501.
 	Unavailable string
@@ -133,6 +137,12 @@ func (cfg *ToolLoop) config() *loopConfig {
 		case cfg.MaxInFlight > 0:
 			l.slots = make(chan struct{}, cfg.MaxInFlight)
 		}
+		switch {
+		case cfg.MaxPerCaller < 0:
+			l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("a negative cap of loop requests per caller (%d)", cfg.MaxPerCaller))
+		case cfg.MaxPerCaller > 0:
+			l.callers = &callerSlots{max: cfg.MaxPerCaller, held: map[[sha256.Size]byte]int{}}
+		}
 		// The cap reported is the one requests meet: none where the loop
 		// cannot run (design v3 L7).
 		if l.unavailable == "" && l.slots != nil {
@@ -167,9 +177,10 @@ func cmpOr(a, b string) string {
 }
 
 type loopConfig struct {
-	on    map[string]bool
-	tools map[string]*core.Client
-	slots chan struct{} // nil: no cap of its own
+	on      map[string]bool
+	tools   map[string]*core.Client
+	slots   chan struct{} // nil: no cap of its own
+	callers *callerSlots  // nil: no cap per caller
 	// unavailable: why the loop cannot run here; "" when it can.
 	unavailable string
 }
@@ -183,6 +194,42 @@ func (l *loopConfig) forSurface(c *core.Client) *loopConfig {
 	cp := *l
 	cp.unavailable = "the model client does not verify responses"
 	return &cp
+}
+
+// callerSlots counts the loop requests each caller has in progress. A caller is
+// its credential, kept only as a hash and only while it has one. It is for
+// fairness between callers, not a quota: an account with several keys is
+// several callers.
+type callerSlots struct {
+	max  int
+	mu   sync.Mutex
+	held map[[sha256.Size]byte]int
+}
+
+// callerKey is what callerSlots knows r's caller by: its API key, however the
+// header spells the scheme and the space around it, or the credential as sent
+// when that is no bearer key (the router refuses it).
+func callerKey(r *http.Request) string {
+	return cmpOr(bearerToken(r), credential(r))
+}
+
+// take takes one of the slots of the caller key names, and returns what gives it
+// back; false when the caller has max already.
+func (s *callerSlots) take(key string) (release func(), ok bool) {
+	k := sha256.Sum256([]byte(key))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held[k] >= s.max {
+		return nil, false
+	}
+	s.held[k]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.held[k]--; s.held[k] == 0 {
+			delete(s.held, k)
+		}
+	}, true
 }
 
 // loopFormat is the loop's format of a surface, and whether it has one.
@@ -209,6 +256,7 @@ const (
 	codeToolsNotEnabled       = "tools_not_enabled"
 	codeInvalidN              = "invalid_n"
 	codeToolLoopBusy          = "tool_loop_busy"
+	codeToolLoopCallerLimit   = "tool_loop_caller_limit"
 	codeToolLoopTimeout       = "tool_loop_timeout"
 	codeInvalidSealedResponse = "invalid_sealed_response"
 	codePinnedProvider        = "pinned_provider_unavailable"
@@ -655,6 +703,24 @@ func extendWriteDeadline(w http.ResponseWriter) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(loopWriteTimeout.get()))
 }
 
+// writeChunk is how much of an answer one loopWriteTimeout covers.
+const writeChunk = 64 << 10
+
+// writeInChunks writes b to w, each writeChunk of it given loopWriteTimeout
+// (P2a): a caller that reads at least that much in that time gets the whole
+// answer, however large, and one that stops is still found out.
+func writeInChunks(w http.ResponseWriter, b []byte) error {
+	for first := true; first || len(b) > 0; first = false {
+		n := min(len(b), writeChunk)
+		extendWriteDeadline(w)
+		if _, err := w.Write(b[:n]); err != nil {
+			return err
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
 // commit sends the 200 once (E1), with X-Should-Retry: false (E5: what fails
 // after it is answered in frames, and taken as maybe charged). ping writes a
 // first byte at once, for a front proxy holding the head back until one.
@@ -714,14 +780,14 @@ func (s *loopWriter) pings() {
 	}
 }
 
-// writeLocked writes text and flushes it, within loopWriteTimeout (P2a). A
-// write that fails is the caller gone: nothing more is written.
+// writeLocked writes text and flushes it, a chunk at a time within
+// loopWriteTimeout (P2a, writeInChunks). A write that fails is the caller gone:
+// nothing more is written.
 func (s *loopWriter) writeLocked(text string) error {
 	if s.failed {
 		return errCallerStalled
 	}
-	extendWriteDeadline(s.w)
-	_, err := io.WriteString(s.w, text)
+	err := writeInChunks(s.w, []byte(text))
 	if err != nil {
 		s.failLocked()
 	} else {
@@ -869,10 +935,25 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 
 	// P1: a slot, before anything is read or sent; given back as soon as
 	// loop.Run returns (E21), and on every other exit, a panic included.
+	// The caller's own cap comes first: a caller at it is told so (429, its own
+	// doing), whether or not the gateway is full (503).
+	callerRelease := func() {}
+	if lp.callers != nil {
+		var ok bool
+		if callerRelease, ok = lp.callers.take(callerKey(r)); !ok {
+			lr.result, lr.failure = metrics.ToolLoopShedResult, "E8j"
+			markShed(r.Context())
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds()))
+			writeErrorObject(w, http.StatusTooManyRequests, codedEnvelope("rate_limit_error", codeToolLoopCallerLimit,
+				"too many of your requests with tools are in progress; retry when one has finished"))
+			return
+		}
+	}
 	if lp.slots != nil {
 		select {
 		case lp.slots <- struct{}{}:
 		default:
+			callerRelease()
 			lr.result, lr.failure = metrics.ToolLoopShedResult, "E8c"
 			markShed(r.Context()) // the limiter working: logged so (shed=true)
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds()))
@@ -892,6 +973,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			if lp.slots != nil {
 				<-lp.slots
 			}
+			callerRelease()
 		})
 	}
 	defer release()
@@ -1253,8 +1335,7 @@ func writeLoopAnswer(ctx context.Context, w http.ResponseWriter, f toolloop.Form
 		var b []byte
 		if b, err = json.Marshal(toolloop.Answer(f, res.Response, res.Calls, res.Annotations)); err == nil {
 			w.Header().Set("Content-Type", "application/json")
-			extendWriteDeadline(w) // P2a
-			if _, werr := w.Write(b); werr != nil {
+			if werr := writeInChunks(w, b); werr != nil { // P2a
 				lr.result, lr.failure = metrics.ToolLoopClientGone, "E17"
 				// Charged, and the caller did not get it: the calls' ids are
 				// logged, as for any request that failed so (L4).
@@ -1315,7 +1396,7 @@ func classifyLoopFailure(callerCtx context.Context, err, roundErr error, calls [
 // classifyFailure is the row of a failure for a caller still there.
 func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 	timeout := loopFailure{code: "E13", status: http.StatusGatewayTimeout,
-		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; the calls answered so far are listed, one whose answer the time limit cut off included (but a streamed round cut before its first frame), not one that never got an answer")}
+		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; the calls answered so far are listed, one whose answer the time limit cut off included, not one that never got an answer")}
 	var (
 		rf *toolloop.RoundFailure
 		tf *toolloop.ToolFailure

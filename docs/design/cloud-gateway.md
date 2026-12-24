@@ -215,12 +215,15 @@ router, and one the mux would clean (`//v1/tools`, `//v1/tools/run`, `/v1/./tool
 `/v1/tools/../tools/run`) was answered by main's mux with a `307` redirect to the
 cleaned path, which was then forwarded if followed; here both are the `404`.
 
-**Settings.** `-tool-loop-max-inflight` (default 8; 0: no cap beyond `-max-inflight`),
+**Settings.** `-tool-loop-max-inflight` (default 64; 0: no cap beyond `-max-inflight`),
+`-tool-loop-max-per-caller` (default 16, counted by API key; 0: no cap; past it a
+request is answered `429` `tool_loop_caller_limit` with `Retry-After`),
 `-tool-loop-max-pdf-inflight` (default 4; 0: no cap), `-file-cache-ttl` (default
 `1h0m0s`) and `-file-cache-bytes` (default 268435456; either at 0 turns the cache
 off). A negative value, or a duration that does not parse, fails startup. None turns a
 tool on. Both deploy targets' compose files pass them in as
-`ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`,
+`ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER`,
+`ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`,
 `ZG_GATEWAY_FILE_CACHE_TTL` and `ZG_GATEWAY_FILE_CACHE_BYTES` with these defaults, so
 that turning a tool on later is a change of env file alone; adding them changed both
 measured compose files, and so their hashes.

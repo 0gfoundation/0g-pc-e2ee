@@ -16,9 +16,17 @@ import (
 // The tool loop's settings' built-in values (design v3 K20). None turns a tool
 // on: only a `tool:` entry of -seal-models does (sealModels.toolsOn).
 const (
-	// defaultToolLoopMaxInFlight is -tool-loop-max-inflight's: a quarter of the
-	// small machine's -max-inflight (32), until a load test of the loop sets it.
-	defaultToolLoopMaxInFlight = 8
+	// defaultToolLoopMaxInFlight is -tool-loop-max-inflight's, until a load test
+	// of the loop sets it. It keeps the loop, whose requests last longest, from
+	// taking every slot of -max-inflight, which counts them too; where that is
+	// no larger (a small machine) it does not, and main logs so. Of a loop
+	// request, the caller's body is held as it came (toolloop's conversation),
+	// but a round's buffered answer is held decoded, which for an answer of many
+	// tiny values is many times its size (at most 16 MiB sealed).
+	defaultToolLoopMaxInFlight = 64
+	// defaultToolLoopMaxPerCaller is -tool-loop-max-per-caller's: a quarter of
+	// the cap above.
+	defaultToolLoopMaxPerCaller = 16
 	// defaultToolLoopMaxPDF is -tool-loop-max-pdf-inflight's: four 7 MiB PDFs in
 	// flight, a few hundred MiB at most.
 	defaultToolLoopMaxPDF = 4
@@ -54,17 +62,25 @@ func toolsGuard(next http.Handler) http.Handler {
 	})
 }
 
-// toolLoopLimits are -tool-loop-max-inflight and -tool-loop-max-pdf-inflight.
-type toolLoopLimits struct{ requests, pdfs int }
+// toolLoopLimits are -tool-loop-max-inflight, -tool-loop-max-per-caller and
+// -tool-loop-max-pdf-inflight.
+type toolLoopLimits struct{ requests, perCaller, pdfs int }
 
-// parseToolLoopLimits checks the two limits: 0 is no cap of the loop's own,
+// sharesAll reports whether loop requests can take every slot of -max-inflight,
+// maxInFlight (0: no such cap, so none to take).
+func (l toolLoopLimits) sharesAll(maxInFlight int) bool {
+	return maxInFlight > 0 && (l.requests == 0 || l.requests >= maxInFlight)
+}
+
+// parseToolLoopLimits checks the limits: 0 is no cap of the loop's own,
 // as for -max-inflight, and a negative value fails startup rather than quietly
 // meaning no cap.
-func parseToolLoopLimits(requests, pdfs int) (toolLoopLimits, error) {
-	if requests < 0 || pdfs < 0 {
-		return toolLoopLimits{}, fmt.Errorf("-tool-loop-max-inflight %d / -tool-loop-max-pdf-inflight %d: must not be negative", requests, pdfs)
+func parseToolLoopLimits(requests, perCaller, pdfs int) (toolLoopLimits, error) {
+	if requests < 0 || perCaller < 0 || pdfs < 0 {
+		return toolLoopLimits{}, fmt.Errorf("-tool-loop-max-inflight %d / -tool-loop-max-per-caller %d / -tool-loop-max-pdf-inflight %d: must not be negative",
+			requests, perCaller, pdfs)
 	}
-	return toolLoopLimits{requests: requests, pdfs: pdfs}, nil
+	return toolLoopLimits{requests: requests, perCaller: perCaller, pdfs: pdfs}, nil
 }
 
 // fileCacheConfig is -file-cache-ttl and -file-cache-bytes: either at 0 turns
@@ -142,7 +158,7 @@ func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string
 	case len(missing) > 0:
 		unavailable = "no client for " + strings.Join(missing, ", ")
 	}
-	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, Unavailable: unavailable}
+	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, MaxPerCaller: limits.perCaller, Unavailable: unavailable}
 	// The reason is the loop's own, whichever it refuses on: those checked
 	// here, or one only the loop checks (unreachable from main today).
 	return loop, loop.Reason()

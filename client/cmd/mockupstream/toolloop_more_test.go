@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -244,29 +245,53 @@ func TestToolLoopErrorFrameIsCut(t *testing.T) {
 	}
 }
 
-// P1, E8c: a shed request is counted shed (result "shed", E8c, round 0), and
-// says no X-Should-Retry: nothing of it was sent.
+// P1, P1a, E8c, E8j: a request the gateway's cap or the caller's sheds is
+// counted shed (round 0) and logged so, and says no X-Should-Retry: nothing of
+// it was sent.
 func TestToolLoopShedIsCountedShed(t *testing.T) {
-	gw, tp := loopGateway(t, loopOpts{maxInFlight: 1})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		postCtx(t, ctx, gw, endpoint.Chat.Path, chatBody(searchIn(1, "mock-slow"), searchTool))
-	}()
-	for len(tp.to("/v1/tools/run")) == 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
-	series := `tool_loop_results_total{failure="E8c",format="chat",result="shed",round="0",stream="false"}`
-	before := scrape(t, series)
-	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool))
-	cancel()
-	<-done
-	if resp.StatusCode != 503 || len(resp.Header.Values("X-Should-Retry")) != 0 {
-		t.Errorf("%d %v %s", resp.StatusCode, resp.Header, raw)
-	}
-	if d := scrape(t, series) - before; d != 1 {
-		t.Errorf("shed +%v, want +1", d)
+	for _, tc := range []struct {
+		code   string
+		opts   loopOpts
+		status int
+	}{
+		{"E8c", loopOpts{maxInFlight: 1}, 503},
+		{"E8j", loopOpts{maxInFlight: 4, maxPerCaller: 1}, 429},
+	} {
+		var mu sync.Mutex
+		var buf bytes.Buffer
+		tc.opts.wrap = func(h http.Handler) http.Handler {
+			return openaiproxy.LogRequests(slog.New(slog.NewJSONHandler(&lockedWriter{w: &buf, mu: &mu}, nil)), h)
+		}
+		gw, tp := loopGateway(t, tc.opts)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			postCtx(t, ctx, gw, endpoint.Chat.Path, chatBody(searchIn(1, "mock-slow"), searchTool))
+		}()
+		for len(tp.to("/v1/tools/run")) == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		series := `tool_loop_results_total{failure="` + tc.code + `",format="chat",result="shed",round="0",stream="false"}`
+		before := scrape(t, series)
+		resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool))
+		if resp.StatusCode != tc.status || len(resp.Header.Values("X-Should-Retry")) != 0 {
+			t.Errorf("%s: %d %v %s", tc.code, resp.StatusCode, resp.Header, raw)
+		}
+		if d := scrape(t, series) - before; d != 1 {
+			t.Errorf("%s: shed +%v, want +1", tc.code, d)
+		}
+		var out string
+		for deadline := time.Now().Add(5 * time.Second); out == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			mu.Lock()
+			out = buf.String()
+			mu.Unlock()
+		}
+		if !strings.Contains(out, `"shed":true`) || !strings.Contains(out, `"tool_loop_failure":"`+tc.code+`"`) {
+			t.Errorf("%s: access line %s", tc.code, out)
+		}
+		cancel()
+		<-done
 	}
 }
 

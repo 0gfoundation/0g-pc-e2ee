@@ -623,7 +623,7 @@ var (
 	toolFormats     = labelSet(ToolFormatChat, ToolFormatMessages)
 	toolCurrencies  = labelSet("0g", "usd")
 	toolRefusalSet  = labelSet(ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable)
-	toolFailureCode = labelSet("", "E3a", "E3b", "E8", "E8a", "E8c", "E8d", "E8e", "E8f", "E8g", "E8h", "E8i",
+	toolFailureCode = labelSet("", "E3a", "E3b", "E8", "E8a", "E8c", "E8d", "E8e", "E8f", "E8g", "E8h", "E8i", "E8j",
 		"E9", "E9a", "E9b", "E10", "E11", "E12", "E13", "E14", "E15", "E17", "E18", "E19")
 )
 
