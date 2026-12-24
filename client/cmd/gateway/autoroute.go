@@ -41,6 +41,11 @@ import (
 // inference request. With -auto-retry, a request the chosen model refuses may
 // be sent once more to another model, dispatched the same way (autoretry.go).
 //
+// The router ranks a model by its providers without telling apart those nothing
+// can be sealed to. So a chosen model this gateway seals may have no provider to
+// seal to, and naming it would only have the request refused; unless the caller
+// allows the clear, such a model is passed over (choose).
+//
 // The router is not trusted, and here it picks the model — so it would also
 // pick whether the request is sealed. Under encrypted_transit=required (the
 // caller's header, or the router's merged value) a chosen model this gateway
@@ -132,6 +137,13 @@ const (
 	// (Within one instance; see "The classification" above.)
 	autoFailureTTL = time.Hour
 
+	// maxMoreChoices is how many more previews one model choice asks for to get
+	// past models with no provider to seal to (choose).
+	maxMoreChoices = 3
+	// maxChoiceProviders is how many of a chosen model's providers choose looks up,
+	// on chain: twice what the router offers, whatever it sends.
+	maxChoiceProviders = 8
+
 	maxAutoControlBody = 1 << 20
 )
 
@@ -214,8 +226,11 @@ type autoRouter struct {
 	// providers, when set, adds the providers a cleartext request may not be routed to
 	// to the preview: the model it chooses must have one left.
 	providers route.CleartextProviders
-	cache     *autoTaskCache
-	logger    *slog.Logger
+	// noneSealable, when set, reports whether nothing can be sealed to any of the
+	// providers at addresses (route.Router.NoneSealable); see choose.
+	noneSealable func(ctx context.Context, addresses []string) bool
+	cache        *autoTaskCache
+	logger       *slog.Logger
 }
 
 // newAutoRouter returns nil — auto off — unless s is a model list.
@@ -325,7 +340,7 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		if p, ok := req["provider"]; ok {
 			preReq = wire.Request{"provider": p}
 		}
-		pre, status, rbody, rh, err := a.preview(r, cred, ep, requested, map[string]any{"precheck": true}, preReq)
+		pre, status, rbody, rh, err := a.preview(r, cred, ep, requested, map[string]any{"precheck": true}, preReq, nil)
 		if err != nil {
 			openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
 			return nil, false
@@ -373,7 +388,7 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 	if len(opening.media) > 0 {
 		auto["input_modalities"] = opening.media
 	}
-	sel, status, rbody, rh, err := a.preview(r, cred, ep, requested, auto, req)
+	sel, status, rbody, rh, err := a.choose(r, cred, ep, requested, auto, req)
 	if err != nil {
 		fail()
 		openaiproxy.WriteError(w, http.StatusBadGateway, "gateway", "route preview failed")
@@ -656,7 +671,11 @@ func sealingFor(req wire.Request, size int) string {
 
 type autoPreviewResponse struct {
 	EncryptedTransit string `json:"encrypted_transit"`
-	Auto             struct {
+	// Providers are the chosen model's, the router's best few.
+	Providers []struct {
+		Address string `json:"address"`
+	} `json:"providers"`
+	Auto struct {
 		Model string `json:"model"`
 		// Tier is the tier the router applied, absent from a router without
 		// tiers. Of any type, so that an odd one is not a failed request.
@@ -664,11 +683,60 @@ type autoPreviewResponse struct {
 	} `json:"auto"`
 }
 
+// choose is preview for the choice of a model. When the request can only go out
+// sealed as the model chosen, and nothing can be sealed to any of the providers
+// offered for it, the router is asked again without those: for a provider of the
+// model ranked behind them, or else the next model. An answer that names no other
+// leaves the last choice, for the sealed path to refuse with its reason.
+func (a *autoRouter) choose(r *http.Request, cred string, ep endpoint.Endpoint, model string, auto map[string]any, req wire.Request) (
+	pr autoPreviewResponse, status int, body []byte, header http.Header, err error) {
+	pr, status, body, header, err = a.preview(r, cred, ep, model, auto, req, nil)
+	var past []string
+	for range maxMoreChoices {
+		if err != nil || status != http.StatusOK || a.noneSealable == nil || !a.seals(pr.Auto.Model) ||
+			callerAllowsClear(r) && !vetoesClear(pr.EncryptedTransit) {
+			break
+		}
+		addresses := make([]string, 0, len(pr.Providers))
+		for _, p := range pr.Providers[:min(len(pr.Providers), maxChoiceProviders)] {
+			addresses = append(addresses, strings.ToLower(p.Address))
+		}
+		if !a.noneSealable(r.Context(), addresses) ||
+			!slices.ContainsFunc(addresses, func(p string) bool { return !slices.Contains(past, p) }) {
+			break // it can be sealed, or the router does not honour the block list
+		}
+		past = append(past, addresses...)
+		next, nextStatus, nextBody, nextHeader, nextErr := a.preview(r, cred, ep, model, auto, req, past)
+		if nextErr != nil || nextStatus != http.StatusOK || next.Auto.Model == "" {
+			break
+		}
+		a.logger.Debug("auto routing passed over a model with no provider to seal to",
+			"model", openaiproxy.LogSafeModel(pr.Auto.Model), "next", openaiproxy.LogSafeModel(next.Auto.Model))
+		if vetoesClear(pr.EncryptedTransit) {
+			next.EncryptedTransit = pr.EncryptedTransit // whichever answer has it
+		}
+		pr, status, body, header = next, nextStatus, nextBody, nextHeader
+	}
+	return pr, status, body, header, err
+}
+
+// vetoesClear reports whether the router's encrypted_transit rules out the clear:
+// required, or a value this build predates, read as required like everywhere the
+// router's value enters (route.normalizeTransit).
+func vetoesClear(routerTransit string) bool {
+	switch strings.ToLower(strings.TrimSpace(routerTransit)) {
+	case "", core.TransitOff, core.TransitPreferred:
+		return false
+	}
+	return true
+}
+
 // preview calls the router's route preview for model — the auto model the
 // caller named (autoModelName) — with req stripped as the sealed path strips it
 // (the whole request for the model choice, only its provider object for the
-// precheck). A non-200 answer is returned, not an error.
-func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint, model string, auto map[string]any, req wire.Request) (
+// precheck), excluding the providers at block. A non-200 answer is returned, not
+// an error.
+func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint, model string, auto map[string]any, req wire.Request, block []string) (
 	pr autoPreviewResponse, status int, body []byte, header http.Header, err error) {
 	payload := map[string]any{}
 	if req != nil {
@@ -697,6 +765,7 @@ func (a *autoRouter) preview(r *http.Request, cred string, ep endpoint.Endpoint,
 		h = http.Header{}
 	}
 	blockProviders(h, a.providers)
+	route.BlockProviders(h, block)
 	status, body, header, err = a.post(ctx, a.previewURL, cred, h, b)
 	if err != nil || status != http.StatusOK {
 		return pr, status, body, header, err

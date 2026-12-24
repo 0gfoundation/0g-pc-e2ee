@@ -48,8 +48,9 @@ func TestSPML_NeverSealedTo(t *testing.T) {
 		} else if errors.Is(err, core.ErrProviderRefused) {
 			t.Errorf("enforce=%v: %v counts as a failed check, which rules out the plaintext its caller may permit", enforce, err)
 		}
-		if cands, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{}); err != nil || cands.Len() != 0 {
-			t.Errorf("enforce=%v: an SPML provider is a candidate (%v)", enforce, err)
+		// This router does not read the block list, so whether it has another is not known.
+		if cands, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{}); err == nil {
+			t.Errorf("enforce=%v: %d candidates, want an error", enforce, cands.Len())
 		}
 		if id, ok := r.ProviderIdentity(testProviderAddr); ok {
 			t.Errorf("enforce=%v: published an identity for it: %+v", enforce, id)

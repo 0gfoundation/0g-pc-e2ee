@@ -110,7 +110,6 @@ func TestSealable_PastSPML(t *testing.T) {
 		"the first 9":                    {append(slAddrs("5", 9), tee...), tee, 4},
 		"then supply lines":              {slices.Concat(slAddrs("5", 4), line, tee), tee, 3},
 		"nobody else":                    {slAddrs("5", 2), nil, 2},
-		"more than it goes past":         {append(slAddrs("5", 16), tee...), nil, 4},
 		"supply lines alone":             {line, nil, 2},
 		"supply lines first":             {append(line, tee...), tee, 2},
 		"a supply line among others":     {[]string{line[0], tee[0], tee[1]}, tee, 1},
@@ -130,6 +129,19 @@ func TestSealable_PastSPML(t *testing.T) {
 				t.Errorf("candidates %v after %d previews, want %v after %d", got, len(s.blocks), tc.want, tc.previews)
 			}
 		})
+	}
+}
+
+// More SPML providers than one request gets past do not make it a request nobody can be
+// sealed to for: it fails, and the next one starts past the ones it found.
+func TestSealable_MoreSPMLThanItGoesPast(t *testing.T) {
+	r := slNew(t, &slRouter{ranked: append(slAddrs("5", 16), slAddr("7", 0))})
+	ctx := core.WithPlaintextPermitted(context.Background())
+	if cands, err := r.Resolve(ctx, endpoint.Chat, wire.Request{}); err == nil {
+		t.Errorf("Resolve = %d candidates, want an error", cands.Len())
+	}
+	if cands, err := r.Resolve(ctx, endpoint.Chat, wire.Request{}); err != nil || cands.Len() != 1 {
+		t.Errorf("the next Resolve = %v, %v; want the TEE provider", cands, err)
 	}
 }
 
@@ -217,6 +229,31 @@ func TestSealable_SupplyLinesStandWhenAskingAgainFails(t *testing.T) {
 	}
 }
 
+// Nothing can be sealed to a supply line or an SPML provider; a provider the chain could not
+// be read for may be one that can.
+func TestNoneSealable(t *testing.T) {
+	line, spml, tee := slAddr("00000000", 1), slAddr("5", 1), slAddr("7", 1)
+	r := slNew(t, &slRouter{})
+	unread := newOnChainRouter(&stubRegistry{err: errors.New("rpc down")}, true)
+	for _, tc := range []struct {
+		r         *Router
+		addresses []string
+		want      bool
+	}{
+		{r, []string{spml}, true},
+		{r, []string{line, spml}, true},
+		{r, []string{spml, tee}, false},
+		{r, []string{"0xp"}, false},
+		{r, nil, false},
+		{unread, []string{spml}, false},
+		{unread, []string{line}, true},
+	} {
+		if got := tc.r.NoneSealable(context.Background(), tc.addresses); got != tc.want {
+			t.Errorf("NoneSealable(%v) = %v, want %v", tc.addresses, got, tc.want)
+		}
+	}
+}
+
 // What the caller excluded stays excluded when the router is asked again.
 func TestSealable_KeepsTheCallersBlockList(t *testing.T) {
 	tee, spml := slAddrs("7", 2), slAddr("5", 0)
@@ -233,32 +270,86 @@ func TestSealable_KeepsTheCallersBlockList(t *testing.T) {
 	}
 }
 
-// The second answer decides whether a request nobody could be sealed for may go out in the
-// clear, so only the router saying it has nobody else counts as that.
-func TestSealable_SecondAnswer(t *testing.T) {
-	same := func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(previewResponse{Providers: []previewProvider{{Address: slAddr("5", 0)}}})
+// What the router answers without the SPML providers decides whether the prompt may go out in
+// the clear, so only its saying that it has nobody else does that, and a TEE provider may
+// rank behind them after any other answer. The same whether they were known, and so left out
+// of the first preview, or turned up in it.
+func TestSealable_OnlyNobodyElsePermitsPlaintext(t *testing.T) {
+	spml := slAddr("5", 0)
+	list := func(providers ...previewProvider) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(previewResponse{Providers: providers})
+		}
 	}
 	for name, tc := range map[string]struct {
-		again http.HandlerFunc
-		fails bool
+		without http.HandlerFunc // the answer to a preview that excludes the SPML provider
+		clear   bool
 	}{
-		"nobody":                     {slError(503, "no_available_provider"), false},
-		"nobody in price":            {slError(400, "no_provider_within_max_price"), false},
-		"an empty list":              {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"providers":[]}`)) }, false},
-		"the header is not read":     {same, false},
-		"policy unreadable":          {slError(503, "routing_policy_unavailable"), true},
-		"a gateway in front fails":   {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, true},
-		"the router fails":           {slError(500, "internal_error"), true},
-		"the caller is rate limited": {slError(429, "rate_limit_exceeded"), true},
+		"nobody":                     {slError(403, "provider_not_allowed"), true},
+		"nobody is up":               {slError(503, "no_available_provider"), true},
+		"nobody in the tier":         {slError(503, "no_provider_for_trust_mode"), true},
+		"nobody in price":            {slError(400, "no_provider_within_max_price"), true},
+		"nobody that can":            {slError(400, "model_not_capable"), true},
+		"nobody for the parameters":  {slError(400, "unsupported_parameter"), true},
+		"nobody left":                {slError(404, "model_not_found"), true},
+		"nobody for the account":     {slError(501, "og_not_supported"), true},
+		"an empty list":              {list(), true},
+		"the block list is too long": {slError(400, "invalid_provider_header"), false},
+		"another 400":                {slError(400, "invalid_request"), false},
+		"another 403":                {slError(403, "insufficient_scope"), false},
+		"a firewall's 403":           {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, false},
+		"a proxy's 404":              {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) }, false},
+		"parameters not checked":     {slError(503, "unsupported_parameter"), false},
+		"policy unreadable":          {slError(503, "routing_policy_unavailable"), false},
+		"a gateway in front fails":   {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, false},
+		"the router fails":           {slError(500, "internal_error"), false},
+		"the caller is rate limited": {slError(429, "rate_limit_exceeded"), false},
+		"the block list is not read": {list(previewProvider{Address: spml}), false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			s := &slRouter{ranked: slAddrs("5", 1), again: tc.again}
-			cands, err := slNew(t, s).Resolve(context.Background(), endpoint.Chat, wire.Request{})
-			if (err != nil) != tc.fails || err == nil && cands.Len() != 0 {
-				t.Errorf("Resolve = %v, %v; want it to fail: %v", cands, err, tc.fails)
-			}
-		})
+		for _, known := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, known %v", name, known), func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.Contains(r.Header.Get(ProviderBlockHeader), spml) {
+						tc.without(w, r)
+						return
+					}
+					list(previewProvider{Address: spml})(w, r)
+				}))
+				t.Cleanup(srv.Close)
+				r := New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()),
+					WithOnChainVerification(slChain{}, true, discardLogger()))
+				if known {
+					r.spml.add(spml)
+				}
+				_, err := core.NewWithResolver(r).Complete(core.WithPlaintextPermitted(context.Background()), wire.Request{
+					"model": json.RawMessage(`"m"`), "messages": json.RawMessage(`[{"role":"user","content":"hi"}]`),
+				})
+				if err == nil || errors.Is(err, core.ErrNoEncryptedProvider) != tc.clear {
+					t.Errorf("err = %v, want the request sent in the clear: %v", err, tc.clear)
+				}
+			})
+		}
+	}
+}
+
+// A block list the router does not take, ours with a long one of the caller's, does not cost
+// a request the TEE provider the router offers without ours.
+func TestSealable_BlockListRefused(t *testing.T) {
+	spml, tee := slAddr("5", 0), slAddr("7", 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(ProviderBlockHeader) != "" {
+			slError(400, "invalid_provider_header")(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(previewResponse{Providers: []previewProvider{{Address: spml}, {Address: tee}}})
+	}))
+	t.Cleanup(srv.Close)
+	r := New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithOnChainVerification(slChain{}, true, discardLogger()))
+	r.spml.add(spml)
+	cands, err := r.Resolve(context.Background(), endpoint.Chat, wire.Request{})
+	if err != nil || cands.Len() != 1 {
+		t.Errorf("Resolve = %v, %v; want the TEE provider", cands, err)
 	}
 }
 

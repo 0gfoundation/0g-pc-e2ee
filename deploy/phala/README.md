@@ -1294,20 +1294,25 @@ every service type, whether or not the router's catalog lists it:
 | `refuted` | a check went against it: signer, a record not in force, a build that is not a release | yes |
 | `unverified` | its service was read from the chain, and it could not be verified; one that passed keeps its `pass` for 15 minutes first | yes |
 | `supply_line` | the router's own API line, not a TEE deployment | no |
-| `gpu_outside_tee` | an SPML provider | no |
+| `gpu_outside_tee` | an SPML provider, or a `standard` one, which only forwards: by its on-chain `verifiability` its model does not run in a TEE | no |
 | `unknown` | the chain does not acknowledge it, or no sweep has read it from the chain yet | no |
 
 **Nothing is refused before the first sweep that can read the chain completes**: until then
-the gateway does not know who the providers are or which of them are SPML, and refusing
+the gateway does not know who the providers are or which of them claim no TEE, and refusing
 every unsealed request would take the supply lines down too. That takes some seconds after a
 start, up to a minute or so while a provider does not answer for its quote. `/readyz` does
 not wait for it: it is about the sealed sweep, which this one runs beside and never holds
 up. Sealed requests are checked one by one and have no such gap.
 
+**A refused provider is verified again every 30 seconds**, not only at the next sweep
+(`ZG_GATEWAY_WARM`, 4 minutes), as long as the chain acknowledges it. So after a broker
+upgrade its unsealed requests come back within about that of its new signer being
+acknowledged, as its sealed ones do.
+
 **What an outage does.** The router's catalog: nothing, this does not read it. The chain,
 Intel's collateral or the registry: a provider that passed goes on passing for 15 minutes
 after its last verification, then is `unverified`; one that was refused stays refused, and
-SPML stays SPML.
+a provider that claims no TEE stays one.
 
 **It is a rule for the router, not a proof.** The router could ignore the header, and
 `X-Provider` is its word. That is the trust a request that is not sealed already places in
@@ -1827,11 +1832,13 @@ and warmer liveness).
   outcome other than `ok`/`ok_stale` is now a skipped candidate. The negatives are
   counted apart because they need different responses — `mismatch`/`not_acknowledged`
   are verdicts about the provider and are what enforce is for, while `lookup_failed` is
-  our own chain RPC. `gpu_outside_tee` is an SPML provider, skipped by design: nothing
-  is wrong with it, but the router offers it for a model this gateway seals. It is
-  excluded from the previews that follow, so that it does not take a TEE provider's place;
-  a model with SPML providers only counts as one without encryption, so a caller that sent
-  `X-0G-Encrypted-Transit: preferred` is served in the clear. A 30s cooldown after a failed lookup keeps an ongoing outage from
+  our own chain RPC. `gpu_outside_tee` is an SPML or `standard` provider, skipped by
+  design: nothing is wrong with it, but the router offers it for a model this gateway
+  seals. It is excluded from the previews that follow, so that it does not take a TEE
+  provider's place; a model with such providers only counts as one without encryption, so
+  a caller that sent `X-0G-Encrypted-Transit: preferred` is served in the clear, but only
+  once the router has said that it has no other provider. Any other answer fails the
+  request. `0g/auto` passes over such a model for a request that must be sealed. A 30s cooldown after a failed lookup keeps an ongoing outage from
   costing every request the retry budget, so watch `lookup_failed` together with
   `warmer_signer_refreshes_total{result="failed"}` — the warmer's read is forced past
   the cache and the grace window, which makes it the leading indicator of the two.

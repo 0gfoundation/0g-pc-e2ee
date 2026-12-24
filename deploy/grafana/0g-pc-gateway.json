@@ -4246,7 +4246,7 @@
           "sort": "desc"
         }
       },
-      "description": "Every provider the chain acknowledges, by the verdict of the check's last sweep; the highest replica. gpu_outside_tee is SPML, which is not judged."
+      "description": "Every provider the chain acknowledges, by the verdict of the check's last sweep; the highest replica. gpu_outside_tee is SPML or standard: it claims no TEE, and is not judged."
     },
     {
       "id": 118,

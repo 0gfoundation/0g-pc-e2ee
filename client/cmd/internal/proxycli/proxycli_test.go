@@ -182,6 +182,9 @@ func TestBuildDirectMode(t *testing.T) {
 	if built.ProviderIdentities() != nil {
 		t.Error("direct mode should expose no provider-identity source")
 	}
+	if built.NoneSealable() != nil {
+		t.Error("direct mode has no router to tell which providers can be sealed to")
+	}
 }
 
 // The provider-identity source exists exactly when a verdict could ever be

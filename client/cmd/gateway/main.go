@@ -548,6 +548,7 @@ func main() {
 				autoClassifier: *autoClassifier,
 				autoRetry:      *autoRetry,
 				providers:      cleartextProviders,
+				noneSealable:   built.NoneSealable(),
 			}),
 			withQuoter(quoter)))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
@@ -777,6 +778,9 @@ type entryPolicy struct {
 	// providers checks the providers of requests forwarded unsealed
 	// (cleartextproviders.go). nil: no check.
 	providers route.CleartextProviders
+	// noneSealable tells the providers nothing can be sealed to, for the model
+	// "0g/auto" chooses (autoroute.go). nil: not told apart.
+	noneSealable func(ctx context.Context, addresses []string) bool
 	// catalogCacheTTL is how long a public catalog read is reused (catalogcache.go).
 	//
 	// ZERO MEANS defaultCatalogCacheTTL, not "off". That reads backwards for a
@@ -1095,6 +1099,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	if auto != nil {
 		auto.retry = policy.autoRetry
 		auto.providers = policy.providers
+		auto.noneSealable = policy.noneSealable
 	}
 	gated.Handle("/", policy.sealModels.dispatchAuto(sealed, passthrough, auto))
 	// The body-read bound sits INSIDE the cap, so its clock starts when a slot is

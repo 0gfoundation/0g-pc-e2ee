@@ -182,12 +182,13 @@ provider or the *readings*. Two rules follow, both enforced in `client/route`:
   fastidiousness.
 
 One reading refuses a provider that passes the comparison, in warn mode as well: a
-`Service.verifiability` of `SPML`. Such a provider's answers are checked by sampled
+`Service.verifiability` of `SPML`, or of `standard`. An SPML provider's answers are checked by sampled
 audit, not by where they were computed. Its broker is an enclave with a good quote and an
 acknowledged signer, so hops 3–5 all hold, but the GPU behind it is outside the TEE, and a
 prompt sealed to the broker is opened there. The quote covers the broker alone and cannot
-say so; the chain does. Nothing is sealed to it (`gpu_outside_tee`), and
-`GET /v1/providers/{address}/identity` reports nothing about it.
+say so; the chain does. A `standard` provider only forwards to somebody else's API, and
+claims no TEE at all. Nothing is sealed to either (`gpu_outside_tee`), and
+`GET /v1/providers/{address}/identity` reports nothing about them.
 
 None of these hops cover a request the gateway does not seal: the router picks its
 provider and reads its prompt. The gateway can still keep such a request off a TEE

@@ -37,7 +37,8 @@ func vfService(verifiability string) []byte {
 func TestGPUOutsideTEE(t *testing.T) {
 	for v, want := range map[string]bool{
 		"SPML": true, "spml": true, " SPML ": true,
-		"TeeML": false, "standard": false, "": false,
+		"standard": true, "Standard ": true,
+		"TeeML": false, "OpML": false, "": false,
 	} {
 		if got := GPUOutsideTEE(v); got != want {
 			t.Errorf("GPUOutsideTEE(%q) = %v, want %v", v, got, want)

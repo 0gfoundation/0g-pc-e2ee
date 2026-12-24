@@ -362,6 +362,16 @@ func (b *Built) CleartextProviders(logger *slog.Logger) (route.CleartextProvider
 	return b.router.CleartextProviders(logger), nil
 }
 
+// NoneSealable returns route.Router.NoneSealable, by which the gateway tells that a model
+// chosen for "0g/auto" has nobody to seal the request to; nil in direct-broker mode, which
+// does not route.
+func (b *Built) NoneSealable() func(ctx context.Context, addresses []string) bool {
+	if b.router == nil {
+		return nil
+	}
+	return b.router.NoneSealable
+}
+
 // BuildOption states something about the BINARY that Build cannot infer from the
 // flags — today, which sealed surfaces it actually mounts.
 type BuildOption func(*buildConfig)

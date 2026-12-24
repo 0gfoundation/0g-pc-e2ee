@@ -561,10 +561,10 @@ type providerOpts struct {
 // every one that applies rather than the first: an allowlist with no entry means the
 // boot-chain comparison cannot happen, a provider that publishes no app-compose means
 // what runs inside it was not read, a compose the registry has no record for means
-// nobody admitted what it booted, -no-quote skips hops 2–4 outright, and an SPML provider
-// has a GPU no quote covers. Any of them
-// leaves the run incomplete however well every other hop went, which is the distinction
-// a CI gate needs — it would otherwise read an unconsulted check as a pass.
+// nobody admitted what it booted, -no-quote skips hops 2–4 outright, and an SPML or
+// standard provider has a GPU no quote covers. Any of them leaves the run incomplete
+// however well every other hop went, which is the distinction a CI gate needs — it would
+// otherwise read an unconsulted check as a pass.
 //
 // The third is deliberately a skip and not a failure: a compose nobody admitted is
 // unverified, not refuted. A record that exists and is not in force — revoked, marked

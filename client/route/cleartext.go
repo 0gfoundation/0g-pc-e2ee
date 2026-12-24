@@ -26,10 +26,11 @@ package route
 //   - a supply line, an API the router's operator runs: an address of its form
 //     (isSupplyLine) that the chain has no service for. The form alone would let a
 //     provider out of the check, as anybody can grind such an address and register it;
-//   - an SPML provider (chain.GPUOutsideTEE), whose GPU is outside the TEE. Being
-//     unsealable is its published property, not a failed check. Nor is saying so a way
-//     out: the contract takes back the acknowledgement of a service whose verifiability
-//     changes, and the router drops it until the owner gives it again.
+//   - one the chain says computes outside a TEE (chain.GPUOutsideTEE): SPML, or a
+//     standard provider, which only forwards. Being unsealable is its published property,
+//     not a failed check. Nor is saying so a way out: the contract takes back the
+//     acknowledgement of a service whose verifiability changes, and the router drops it
+//     until the owner gives it again.
 //
 // A provider is judged from the first sweep that read its service from the chain and tried
 // to verify it. Until then it is not named: a chain that cannot be read says nothing about
@@ -41,10 +42,18 @@ package route
 // include ones this gateway never seals to, and one of those not answering must not delay
 // the sealed sweep, its quote cache or /readyz. Neither does it depend on the router's
 // catalog, so an outage of that does not let the records of healthy providers lapse.
+//
+// Between sweeps, under enforce, it verifies again the providers being refused, every
+// cleartextRecheck. A broker upgrade is refused while it lasts: a new enclave has a signer the
+// chain does not name until the owner acknowledges it. Once that is done the provider is fine,
+// and the router routes to it again within a minute, so it must not stay refused until the next
+// sweep, minutes away. The sealed path reads the chain again on the spot instead
+// (groundSignerOnChain).
 
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -83,6 +92,9 @@ const (
 	// a sweep not to repeat it. Below any warm interval in use, so what only this sweep
 	// verifies is verified every time.
 	cleartextReuse = 2 * time.Minute
+	// cleartextRecheck is how often the providers being refused are verified again between
+	// sweeps. Below the minute the router takes to route to a provider acknowledged again.
+	cleartextRecheck = 30 * time.Second
 )
 
 // cleartextVerdict is the conclusion on one provider, and the metric label it counts
@@ -116,6 +128,8 @@ type cleartextGate struct {
 	router *Router
 	logger *slog.Logger
 	now    func() time.Time
+	// recheck is cleartextRecheck, but in tests.
+	recheck time.Duration
 
 	mu sync.Mutex
 	// fleet is who the check judges, by chain.ProviderKey: see WHO IS JUDGED.
@@ -145,24 +159,39 @@ func (r *Router) CleartextProviders(logger *slog.Logger) CleartextProviders {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	r.cleartext = &cleartextGate{router: r, logger: logger, now: time.Now, warmedAt: map[string]time.Time{}}
+	r.cleartext = &cleartextGate{router: r, logger: logger, now: time.Now, recheck: cleartextRecheck, warmedAt: map[string]time.Time{}}
 	return r.cleartext
 }
 
 // runCleartext sweeps for the cleartext check until ctx is cancelled: at once, then after
 // each sweep of the warmer (warmed), whose verifications it reuses, or an interval after its
-// own last one when the warmer's takes longer.
+// own last one when the warmer's takes longer. In between it goes over the refused providers.
 func (r *Router) runCleartext(ctx context.Context, interval time.Duration, endpoints EndpointResolver, warmed <-chan struct{}) {
 	for {
 		r.sweepCleartext(ctx, endpoints)
-		t := time.NewTimer(interval)
+		if !r.recheckUntilDue(ctx, interval, endpoints, warmed) {
+			return
+		}
+	}
+}
+
+// recheckUntilDue verifies the refused providers every g.recheck until the next sweep is due,
+// and reports whether it is; if not, ctx was cancelled.
+func (r *Router) recheckUntilDue(ctx context.Context, interval time.Duration, endpoints EndpointResolver, warmed <-chan struct{}) bool {
+	due, recheck := time.NewTimer(interval), time.NewTimer(r.cleartext.recheck)
+	defer due.Stop()
+	defer recheck.Stop()
+	for {
 		select {
 		case <-ctx.Done():
-			t.Stop()
-			return
+			return false
 		case <-warmed:
-			t.Stop()
-		case <-t.C:
+			return true
+		case <-due.C:
+			return true
+		case <-recheck.C:
+			r.recheckCleartext(ctx, endpoints)
+			recheck.Reset(r.cleartext.recheck) // from its end, so that a slow one cannot crowd out the sweep
 		}
 	}
 }
@@ -179,11 +208,51 @@ func (r *Router) sweepCleartext(ctx context.Context, endpoints EndpointResolver)
 		r.logger.Warn("cleartext check: could not list the services on chain; going over the known providers", "err", err)
 	}
 	fleet := g.listed(services, err == nil)
+	r.verifyCleartext(ctx, slices.Collect(maps.Values(fleet)), true)
+	if ctx.Err() != nil {
+		return // what a cancelled sweep did not verify is no verdict on anybody
+	}
+	g.swept(ctx, fleet)
+}
 
+// recheckCleartext verifies the providers being refused again and judges them on that. Not
+// one the chain does not acknowledge now: the router does not route to it, and it may have
+// been shut down for good. Without enforce nobody is refused.
+func (r *Router) recheckCleartext(ctx context.Context, endpoints EndpointResolver) {
+	g := r.cleartext
+	refused := g.Blocked()
+	if len(refused) == 0 {
+		return
+	}
+	services, err := endpoints.Services(ctx)
+	if err != nil {
+		return // they stay refused, and the next sweep logs it if it lasts
+	}
+	fleet := g.listed(nil, false)
+	var again []*cleartextProvider
+	for _, s := range services {
+		if p := fleet[chain.ProviderKey(s.Provider)]; p != nil && s.Acknowledged && slices.Contains(refused, p.address) {
+			p.service, p.listedAt = s.ServiceInfo, g.now()
+			again = append(again, p)
+		}
+	}
+	if len(again) == 0 {
+		return
+	}
+	r.verifyCleartext(ctx, again, false)
+	if ctx.Err() != nil {
+		return
+	}
+	g.swept(ctx, fleet)
+}
+
+// verifyCleartext verifies providers, cleartextWorkers at a time; with reuse, not those a sweep
+// just did.
+func (r *Router) verifyCleartext(ctx context.Context, providers []*cleartextProvider, reuse bool) {
 	slots := make(chan struct{}, cleartextWorkers)
 	var wg sync.WaitGroup
-	for _, p := range fleet {
-		if g.warmedRecently(p.address) {
+	for _, p := range providers {
+		if reuse && r.cleartext.warmedRecently(p.address) {
 			continue
 		}
 		slots <- struct{}{}
@@ -194,10 +263,6 @@ func (r *Router) sweepCleartext(ctx context.Context, endpoints EndpointResolver)
 		}()
 	}
 	wg.Wait()
-	if ctx.Err() != nil {
-		return // what a cancelled sweep did not verify is no verdict on anybody
-	}
-	g.swept(ctx, fleet)
 }
 
 // listed is the fleet the next sweep goes over: the known one, brought up to date with the
