@@ -1,6 +1,8 @@
 package route
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -27,8 +29,64 @@ func registryLine(t *testing.T) (*TeeLines, *teeLine) {
 	return lines, lines.snapshot()[l.Address]
 }
 
-// Inject a verified quote at the cache boundary. Only its measured digests
-// and the previewed synthetic address may select registry records.
+type fakeTeeRecords struct {
+	*fakeRecords
+	answer registry.Verdict
+}
+
+func teeRecords(answer registry.Verdict) *fakeTeeRecords {
+	return &fakeTeeRecords{fakeRecords: admitted(), answer: answer}
+}
+
+func (f *fakeTeeRecords) CheckTeeTLSCompose(_ context.Context, hash [32]byte) registry.Verdict {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls.Add(1)
+	f.asked = append(f.asked, recordKey{teeTLS: true, hash: hash})
+	return f.answer
+}
+
+// The same hash must not share approvals across kinds, even if the
+// provider address coincides with a Router address.
+func TestTeeComposeScopeIsolation(t *testing.T) {
+	lines, l := registryLine(t)
+	log := discardLogger()
+	facts := quoteFacts{record: recordFacts{have: true, hash: [32]byte{9}, os: osFacts{have: true, digest: [32]byte{7}}}}
+	for _, tc := range []struct {
+		name        string
+		checker     ProviderRecordChecker
+		tee, broker bool
+	}{
+		{"only scoped", &fakeTeeRecords{admitted(l.Address), prAbsent}, false, true},
+		{"only global", teeRecords(prApproved), true, false},
+		{"legacy checker", admitted(l.Address), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New("", WithTeeLines(lines), WithProviderEnforce(true), WithReleaseVerifier(fleetStub(), log), WithProviderRecords(tc.checker, log), WithProviderOSRecords(&fakeOSRecords{answer: prApproved}, log))
+			if (r.refuseProvider(t.Context(), l.Address, facts) == nil) != tc.broker {
+				t.Fatal("wrong broker verdict")
+			}
+			if (r.approveLine(t.Context(), l, facts) == nil) != tc.tee {
+				t.Fatal("wrong TeeTLS verdict")
+			}
+			f := facts.record
+			f.teeTLS = true
+			id := registry.RecordID(4, registry.PlatformDstack, f.hash, nil)
+			for _, addr := range []string{l.Address, slAddr("00000001", 99)} {
+				v := r.judgeRecord(addr, f, false)
+				if v.recordID != "0x"+hex.EncodeToString(id[:]) || v.pending || (v.verdict == VerdictPass) != tc.tee {
+					t.Fatalf("wrong global result: %+v", v)
+				}
+			}
+			f.hash[0]++
+			if r.judgeRecord(l.Address, f, false).verdict == VerdictPass {
+				t.Fatal("new compose reused cached approval")
+			}
+		})
+	}
+}
+
+// Only measured digests select the TeeTLS registry records.
 func TestTeeRegistryEnforce(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
@@ -49,7 +107,7 @@ func TestTeeRegistryEnforce(t *testing.T) {
 			lines, l := registryLine(t)
 			log := discardLogger()
 			os := &fakeOSRecords{answer: tc.os}
-			rec := newFakeRecords(map[string]registry.Verdict{l.Address: tc.compose})
+			rec := teeRecords(tc.compose)
 			r := New("", WithTeeLines(lines), WithProviderEnforce(true), WithReleaseVerifier(fleetStub(), log), WithProviderRecords(rec, log), WithProviderOSRecords(os, log))
 			gate := r.CleartextProviders(log)
 			if !slices.Equal(gate.Blocked(), []string{l.Address}) {
@@ -72,8 +130,8 @@ func TestTeeRegistryEnforce(t *testing.T) {
 				t.Fatalf("OS keys %x", os.asked)
 			}
 			if tc.os.Outcome == registry.Approved {
-				a, _ := parseProviderAddress(l.Address)
-				if rec.calls.Load() != 1 || rec.asked[0] != (recordKey{provider: a, hash: q.facts.record.hash}) {
+
+				if rec.calls.Load() != 1 || rec.asked[0] != (recordKey{teeTLS: true, hash: q.facts.record.hash}) {
 					t.Fatalf("compose keys %v", rec.asked)
 				}
 			}
@@ -88,7 +146,7 @@ func TestTeeRegistryEnforce(t *testing.T) {
 func TestTeeRegistryRechecksWarmQuote(t *testing.T) {
 	lines, l := registryLine(t)
 	log := discardLogger()
-	rec := admitted()
+	rec := teeRecords(prAbsent)
 	os := &fakeOSRecords{answer: prApproved}
 	r := New("", WithTeeLines(lines), WithProviderEnforce(true), WithReleaseVerifier(fleetStub(), log), WithProviderRecords(rec, log), WithProviderOSRecords(os, log))
 	gate := r.CleartextProviders(log)
@@ -99,7 +157,9 @@ func TestTeeRegistryRechecksWarmQuote(t *testing.T) {
 		t.Fatal("missing record accepted")
 	}
 	for i, answer := range []registry.Verdict{prApproved, prRevoked} {
-		rec.set(l.Address, answer)
+		rec.mu.Lock()
+		rec.answer = answer
+		rec.mu.Unlock()
 		r.records.mu.Lock()
 		r.records.now = func() time.Time { return time.Now().Add(time.Duration(i+1) * 6 * time.Minute) }
 		r.records.mu.Unlock()

@@ -38,10 +38,11 @@ const (
 
 // Kinds, as numbered in 0g-pc-trust contracts/README.md. Numbers are never reused.
 const (
-	KindGateway         uint8 = 0
-	KindOSImage         uint8 = 1
-	KindProviderCompose uint8 = 2
-	KindProviderOSImage uint8 = 3
+	KindGateway               uint8 = 0
+	KindOSImage               uint8 = 1
+	KindProviderCompose       uint8 = 2
+	KindProviderOSImage       uint8 = 3
+	KindProviderTeeTLSCompose uint8 = 4
 )
 
 // PlatformDstack is "dstack" as a left-aligned, zero-padded bytes32.
@@ -143,8 +144,7 @@ func Platform(name string) [32]byte {
 	return p
 }
 
-// Scopes (§8). Gateway and OS image records have an empty scope: the environment is
-// the contract, not part of the record.
+// Scopes (§8). Gateway, TeeTLS compose and OS image records have an empty scope.
 //
 // ProviderScope is a provider record's scope: abi.encode(address provider), exactly
 // one provider.

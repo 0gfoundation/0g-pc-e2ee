@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/hex"
 	"testing"
 )
 
@@ -51,5 +52,20 @@ func TestProvidersDeployed(t *testing.T) {
 		if got := p.Deployed(); got != want {
 			t.Errorf("%s: Deployed() = %v, want %v", env, got, want)
 		}
+	}
+}
+
+func TestTeeTLSComposeUsesEmptyScope(t *testing.T) {
+	p, err := NewProviders("staging", "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := digest32("a1")
+	v := p.CheckTeeTLSCompose(t.Context(), hash)
+	// Independent cast abi-encode / keccak vector for kind 4, dstack,
+	// digest 0xa1 (left padded), and keccak256(empty bytes).
+	const want = "03d4dbedd0aaadf95578a64873012e1ea881e63bc17c0aada8b210b666541383"
+	if v.Outcome != Unknown || hex.EncodeToString(v.RecordID[:]) != want {
+		t.Fatalf("unexpected TeeTLS lookup: %+v", v)
 	}
 }

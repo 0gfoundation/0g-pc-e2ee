@@ -226,7 +226,7 @@ func (r *Router) materializeLine(ctx context.Context, l *teeLine, p previewProvi
 }
 
 // Always recheck PC Trust, including on a quote-cache hit. A preview
-// chooses a candidate but cannot approve its OS or scoped compose.
+// chooses a candidate but cannot approve its OS or TeeTLS compose.
 func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) error {
 	if !r.teeEnforced() {
 		return upstream(0, refusal(errors.New("TeeTLS registry enforcement required")))
@@ -235,6 +235,7 @@ func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) 
 	if os.verdict != VerdictPass {
 		return upstream(0, refusal(fmt.Errorf("TeeTLS OS image not approved: %s", os.verdict)))
 	}
+	facts.record.teeTLS = true
 	return r.refuseProvider(ctx, l.Address, facts)
 }
 
@@ -246,6 +247,7 @@ func (r *Router) lineReady(l *teeLine) bool {
 		return false
 	}
 	q, ok := l.verifier.quoteCache.get(u)
+	q.facts.record.teeTLS = true
 	return ok && r.judgeOSRecord(q.facts.record.os, true).verdict == VerdictPass &&
 		r.judgeRecord(l.Address, q.facts.record, true).verdict == VerdictPass &&
 		r.runtimePasses(r.judgeRuntime(q.facts.runtime, lookup{start: true}).verdict)

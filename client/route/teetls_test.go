@@ -57,7 +57,7 @@ func (tr teeLocalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func testTeeRouter(t *testing.T, url string, lines *TeeLines) *Router {
 	log := discardLogger()
-	return New(url, WithTeeLines(lines), WithProviderEnforce(true), WithReleaseVerifier(fleetStub(), log), WithProviderRecords(admitted(testLine(t).Address), log), WithProviderOSRecords(&fakeOSRecords{answer: prApproved}, log))
+	return New(url, WithTeeLines(lines), WithProviderEnforce(true), WithReleaseVerifier(fleetStub(), log), WithProviderRecords(teeRecords(prApproved), log), WithProviderOSRecords(&fakeOSRecords{answer: prApproved}, log))
 }
 
 func TestTeeLinePolicy(t *testing.T) {
@@ -618,7 +618,7 @@ func TestTeeLineMixedPreviews(t *testing.T) {
 			r.providersURL = teeCatalogServer(t, testTeeOrigin, "").URL + providersPath
 			r.lines = lines
 			r.providerEnforce = true
-			WithProviderRecords(admitted(l.Address), discardLogger())(r)
+			WithProviderRecords(teeRecords(prApproved), discardLogger())(r)
 			WithProviderOSRecords(&fakeOSRecords{answer: prApproved}, discardLogger())(r)
 			WithReleaseVerifier(fleetStub(), discardLogger())(r)
 			r.registry = teeTestChain{t: t}
