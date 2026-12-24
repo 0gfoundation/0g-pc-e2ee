@@ -7,7 +7,7 @@ name: Phala deploy
 # stays a separate run. blue-green.md, "Deploying a side from GitHub Actions", has
 # the setup.
 #
-#   plan    admins only; resolves the release (default: the newest release-*) and
+#   plan    admins only, whoever starts or re-runs it; resolves the release (default: the newest release-*) and
 #           the side: `inactive` is the main side the traffic switch does not name,
 #           read from public DNS now (deploy-side.sh --resolve-side). Every later
 #           job uses that resolved side, so issuance is aimed at the side that is
@@ -166,7 +166,7 @@ jobs:
           SWITCH: ${{ inputs.switch }}
           RELEASE: ${{ inputs.release }}
           DRY_RUN: ${{ inputs.dry_run }}
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ github.triggering_actor }} # who started this attempt; actor is who started the first
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -340,6 +340,20 @@ jobs:
       # (deploy/phala/app-compose.cjs); this is for the record's reviewer.
       pre_launch: ${{ steps.record.outputs.pre_launch }}
     steps:
+      # Again, before anything else in the job that is handed the secrets: a re-run of
+      # this job alone does not run plan again.
+      - name: Admins only
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          permission="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq .permission)" \
+            || { echo "::error::could not read ${ACTOR}'s permission on ${REPO}; refusing"; exit 1; }
+          [ "$permission" = admin ] \
+            || { echo "::error::${ACTOR} has '${permission}' on ${REPO}; only an admin may deploy"; exit 1; }
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -633,7 +647,7 @@ jobs:
         env:
           APP_ID: ${{ vars.TRUST_APP_ID }}
           APP_KEY: ${{ secrets.TRUST_APP_PRIVATE_KEY }}
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ github.triggering_actor }}
           TARGET: ${{ inputs.target }}
           TAG: ${{ needs.plan.outputs.tag }}
           REPO: ${{ github.repository }}

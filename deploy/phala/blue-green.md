@@ -614,9 +614,9 @@ repository admin:
    left in those keys. Locally, the same file, with the token in `secrets.env`
    ([below](#running-it-locally)): `./switch.sh --env-file env/mainnet.env status`.
 4. **Admins only.** The workflow refuses to run — any command, `status`
-   included — unless the account that triggered it has *admin* on this repository
-   (organization owners do), and refuses if it cannot look that up. Anyone with write
-   access can dispatch a workflow, so this is checked in the workflow itself, which
+   included — unless the account that started it, or that re-runs it, has *admin* on
+   this repository (organization owners do), and refuses if it cannot look that up.
+   Anyone with write access can dispatch a workflow, or re-run an admin's, so this is checked in the workflow itself, which
    makes it binding only while `main` cannot be changed past review: keep branch
    protection on `main`. The environments' required reviewers are the
    gate that holds regardless.

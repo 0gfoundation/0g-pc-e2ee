@@ -5,7 +5,7 @@ name: Certificate revoke
 # certificates", says when to run it and has the one-time setup.
 #
 # It is guarded the way dns-switch.yml is, whose header explains each of these: admins
-# only, checked before anything else; the Environment dns-<target>, whose reviewers
+# only, whoever starts or re-runs it, checked before anything else; the Environment dns-<target>, whose reviewers
 # approve every run; and that workflow's concurrency group, because this one moves the
 # issuance switch too, for the few minutes a challenge takes. The command itself
 # refuses a certificate that is being served or whose release is still approved.
@@ -67,7 +67,7 @@ jobs:
           ACCEPT_UNDECIDED: ${{ inputs.accept_undecided }}
           GONE: ${{ inputs.gone }}
           DRY_RUN: ${{ inputs.dry_run }}
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ github.triggering_actor }} # who started this attempt; actor is who started the first
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -103,6 +103,20 @@ jobs:
     timeout-minutes: 30
     environment: ${{ needs.plan.outputs.environment }}
     steps:
+      # Again, before anything else in the job that is handed the secrets: a re-run of
+      # this job alone does not run plan again.
+      - name: Admins only
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          permission="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq .permission)" \
+            || { echo "::error::could not read ${ACTOR}'s permission on ${REPO}; refusing"; exit 1; }
+          [ "$permission" = admin ] \
+            || { echo "::error::${ACTOR} has '${permission}' on ${REPO}; only an admin may revoke certificates"; exit 1; }
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
