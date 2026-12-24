@@ -8,10 +8,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -115,7 +118,7 @@ func TestDecision(t *testing.T) {
 		{"retired", "retired", actRevoke, actRevoke},
 		{"revoked record", "revoked", actRevoke, actRevoke},
 		{"compromised", "compromised", actRevoke, actRevoke},
-		{"never published", "absent", actRevoke, actRevoke},
+		{"never published", "absent", actRefuse, actRevoke},
 		{"approved", "approved", actRefuse, actRefuse},
 		{"pending", "pending", actRefuse, actRefuse},
 		{"registry unreadable", "unknown", actRefuse, actRefuse},
@@ -642,7 +645,7 @@ func TestComposeMatchesNothing(t *testing.T) {
 
 // A release the registry's current deployment never took over was not retired.
 func TestEarlierDeployment(t *testing.T) {
-	for state, want := range map[string]string{"approved": actRefuse, "pending": actRefuse, "retired": actRevoke, "absent": actRevoke, "unknown": actRefuse} {
+	for state, want := range map[string]string{"approved": actRefuse, "pending": actRefuse, "retired": actRevoke, "absent": actRefuse, "unknown": actRefuse} {
 		w := newWorld(t)
 		sum, compose := w.fileVector("positive-staging-side-b")
 		w.earlier[compose] = append(w.earlier[compose], verdict(state))
@@ -783,7 +786,7 @@ func TestSeveralReleases(t *testing.T) {
 		compose string
 	}{
 		"both retired":               {record(y, pass), "retired", "", retired, x},
-		"other never published":      {record(y, pass), "absent", "", retired, x},
+		"other never published":      {record(y, pass), "absent", "", undecided, y},
 		"other approved":             {record(y, pass), "approved", "", blocked, y},
 		"other pending":              {record(y, pass), "pending", "", blocked, y},
 		"other unknown":              {record(y, pass), "unknown", "", blocked, y},
@@ -834,4 +837,135 @@ func TestSeveralReleasesRefused(t *testing.T) {
 		t.Fatalf("%+v, %v", got[0], err)
 	}
 	w.untouched()
+}
+
+// A standby can run a release that was never published. With no record of it and no
+// answer from the side, nothing says the certificate is out of use.
+func TestNeverPublishedAndSilentSide(t *testing.T) {
+	w := newWorld(t)
+	sum, compose := w.fileVector("positive-staging-side-b")
+	w.approval[compose] = "absent"
+	delete(w.tls, "appb-443s."+testBase)
+	got, err := w.revoke(request{certs: []string{sum}, apply: true})
+	if err == nil || got[0].Action != actRefuse || !strings.Contains(got[0].Detail, "-accept-undecided") {
+		t.Fatalf("%+v, %v", got[0], err)
+	}
+	w.run.acceptUndecided = true
+	got, err = w.revoke(request{certs: []string{sum}, apply: true})
+	if err == nil || !strings.Contains(got[0].Detail, "side b") {
+		t.Fatalf("accepted: %+v, %v", got[0], err)
+	}
+	w.untouched()
+}
+
+func TestBackoff(t *testing.T) {
+	for _, c := range []struct {
+		n     int
+		after string
+		want  time.Duration
+	}{
+		{1, "", time.Second}, {4, "", 8 * time.Second}, {5, "", 0},
+		{1, "20", 20 * time.Second}, {4, "1", 8 * time.Second}, {1, "31", 0}, {5, "1", 0},
+		{1, "0", time.Second}, {1, "soon", time.Second},
+		{1, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), 0},
+	} {
+		res := &http.Response{Header: http.Header{}}
+		if c.after != "" {
+			res.Header.Set("Retry-After", c.after)
+		}
+		if got := backoff(c.n, nil, res); got != c.want {
+			t.Errorf("answer %d, Retry-After %q: %s, want %s", c.n, c.after, got, c.want)
+		}
+	}
+}
+
+// failWith answers a request as a CA in trouble does.
+func failWith(rw http.ResponseWriter, code int, kind, detail string) {
+	rw.Header().Set("Content-Type", "application/problem+json")
+	rw.WriteHeader(code)
+	fmt.Fprintf(rw, `{"type":"urn:ietf:params:acme:error:%s","detail":%q}`, kind, detail)
+}
+
+// One certificate the CA keeps failing on ends with the CA's own error, and the others
+// get their turn.
+func TestCAKeepsFailing(t *testing.T) {
+	w := newWorld(t)
+	w.run.acceptUndecided = true
+	w.run.perCert = time.Second
+	var sums []string
+	for range 5 {
+		sums = append(sums, w.file(w.issue(testDomain, "Let's Encrypt")))
+	}
+	var mu sync.Mutex
+	asked := map[string]int{}
+	w.down = func(rw http.ResponseWriter, req *http.Request, sum string) bool {
+		mu.Lock()
+		asked[sum]++
+		n := asked[sum]
+		mu.Unlock()
+		switch {
+		case sum == sums[0]:
+			failWith(rw, 503, "serverInternal", "down for maintenance")
+		case sum == sums[1]:
+			rw.Header().Set("Retry-After", "3600")
+			failWith(rw, 429, "rateLimited", "too many revocations")
+		case sum == sums[2] && n == 1:
+			failWith(rw, 500, "serverInternal", "database is away")
+		case sum == sums[2]: // and then no answer at all
+			<-req.Context().Done()
+		case sum == sums[3] && n == 1:
+			failWith(rw, 500, "serverInternal", "a hiccup")
+		default:
+			return false
+		}
+		return true
+	}
+	got, err := w.revoke(request{certs: sums, apply: true})
+	if err == nil || !strings.Contains(err.Error(), "3 failed and 0 were not attempted") {
+		t.Errorf("error %v", err)
+	}
+	for i, c := range []struct {
+		action, detail string
+		asked          int
+	}{
+		{actFailed, "down for maintenance", 5},
+		{actFailed, "too many revocations", 1},
+		{actFailed, "database is away; it may be revoked", 2},
+		{actRevoked, "", 2},
+		{actRevoked, "", 1},
+	} {
+		if got[i].Action != c.action || !strings.Contains(got[i].Detail, c.detail) || asked[sums[i]] != c.asked {
+			t.Errorf("certificate %d: %s %q after %d request(s); want %s %q after %d", i, got[i].Action, got[i].Detail, asked[sums[i]], c.action, c.detail, c.asked)
+		}
+		if strings.Contains(got[i].Detail, "cancelled") {
+			t.Errorf("certificate %d: nobody cancelled anything: %s", i, got[i].Detail)
+		}
+	}
+	w.settled()
+}
+
+// The run's own time running out is not a cancellation, and keeps what the CA said.
+func TestRunOutOfTime(t *testing.T) {
+	w := newWorld(t)
+	n := 0
+	w.down = func(rw http.ResponseWriter, req *http.Request, _ string) bool {
+		if n++; n == 1 {
+			failWith(rw, 500, "serverInternal", "database is away")
+		} else {
+			<-req.Context().Done()
+		}
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	todo := []*target{{Action: actRevoke, der: []byte("x")}, {Action: actRevoke, der: []byte("y")}}
+	if err := w.run.revokeAll(ctx, todo); err == nil {
+		t.Error("no error")
+	}
+	if d := todo[0].Detail; todo[0].Action != actFailed || !strings.Contains(d, "out of time") || !strings.Contains(d, "database is away") {
+		t.Errorf("%s %q", todo[0].Action, d)
+	}
+	if d := todo[1].Detail; todo[1].Action != actRevoke || d != "not attempted: the run was out of time" {
+		t.Errorf("%s %q", todo[1].Action, d)
+	}
 }

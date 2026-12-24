@@ -914,8 +914,8 @@ anything is changed:
 - one whose release has a record in force, or on its way, or cannot be looked up;
 - one whose release is unproven (no evidence on file, from before the records began, or
   evidence that fails a step, such as an OS image no longer approved), or that nothing
-  says is retired: the registry is not deployed, which is mainnet today, or the record is
-  still in force in an earlier deployment of it and absent from the current one.
+  says is retired: the registry is not deployed, which is mainnet today, has no record of
+  the release at all, or holds one still in force in an earlier deployment of it only.
   When its records name several releases, all of them have to be retired.
   `accept_undecided` revokes those all the same: check yourself that no CVM holds them.
   It lifts neither of the refusals above. Nothing but the side itself could then say it

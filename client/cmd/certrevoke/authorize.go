@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,14 +180,41 @@ func (r *run) withChallenge(ctx context.Context, sw switches, value string, f fu
 	return f()
 }
 
-// revokedAlready notes when the CA answers that a certificate is revoked already, which
-// acme.Client reports as success.
-type revokedAlready struct {
-	http.RoundTripper
-	seen bool
+// backoff is how long to wait before asking the CA again, after its nth answer that is
+// worth a retry (a 5xx, a 429, a stale nonce). 0 gives up, and the caller then gets what
+// the CA answered. acme.Client's own never does: it would repeat one request until the
+// run's time was up.
+func backoff(n int, _ *http.Request, res *http.Response) time.Duration {
+	const tries, longest = 5, 30 * time.Second
+	if n >= tries {
+		return 0
+	}
+	d := time.Second << (n - 1)
+	if v := res.Header.Get("Retry-After"); v != "" {
+		var after time.Duration
+		if secs, err := strconv.Atoi(v); err == nil {
+			after = time.Duration(secs) * time.Second
+		} else if at, err := http.ParseTime(v); err == nil {
+			after = time.Until(at)
+		}
+		if after > longest { // a rate limit: no use waiting for it here
+			return 0
+		}
+		d = max(d, after)
+	}
+	return d
 }
 
-func (t *revokedAlready) RoundTrip(req *http.Request) (*http.Response, error) {
+// caAnswers watches what the CA answers. acme.Client reports a certificate that was
+// revoked already as success, and drops an error answer when the time runs out during
+// the retry after it.
+type caAnswers struct {
+	http.RoundTripper
+	already bool   // it said the certificate was revoked already
+	failure string // its last other error
+}
+
+func (t *caAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 	res, err := t.RoundTripper.RoundTrip(req)
 	if err != nil || res.StatusCode < 400 {
 		return res, err
@@ -196,11 +225,19 @@ func (t *revokedAlready) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	res.Body = io.NopCloser(bytes.NewReader(b))
-	t.seen = t.seen || bytes.Contains(b, []byte("urn:ietf:params:acme:error:alreadyRevoked"))
+	var problem struct{ Type, Detail string }
+	_ = json.Unmarshal(b, &problem) // not every error has one
+	if problem.Type == "urn:ietf:params:acme:error:alreadyRevoked" {
+		t.already = true
+	} else {
+		t.failure = strings.TrimSpace(fmt.Sprintf("%s %s %s", res.Status, problem.Type, problem.Detail))
+	}
 	return res, nil
 }
 
-// revokeAll revokes each certificate in turn. A cancelled run starts no further one.
+// revokeAll revokes each certificate in turn. One the CA does not revoke, in its tries
+// and its time, does not keep the others from being asked for. A run that is cancelled
+// or out of time starts no further one.
 func (r *run) revokeAll(ctx context.Context, todo []*target) error {
 	hc := http.Client{}
 	if r.acme.HTTPClient != nil {
@@ -209,29 +246,47 @@ func (r *run) revokeAll(ctx context.Context, todo []*target) error {
 	if hc.Transport == nil {
 		hc.Transport = http.DefaultTransport
 	}
-	watch := &revokedAlready{RoundTripper: hc.Transport}
-	hc.Transport = watch
+	ca := &caAnswers{RoundTripper: hc.Transport}
+	hc.Transport = ca
 	r.acme.HTTPClient = &hc
 
+	stopped := func() string {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "the run was out of time"
+		}
+		return "the run was cancelled"
+	}
 	failed, left := 0, 0
 	for _, t := range todo {
 		if ctx.Err() != nil {
 			left++
-			t.Detail = "not attempted: the run was cancelled"
+			t.Detail = "not attempted: " + stopped()
 			continue
 		}
-		watch.seen = false
-		err := r.acme.RevokeCert(ctx, nil, t.der, acme.CRLReasonCessationOfOperation)
+		ca.already, ca.failure = false, ""
+		cctx, cancel := context.WithTimeout(ctx, r.perCert)
+		err := r.acme.RevokeCert(cctx, nil, t.der, acme.CRLReasonCessationOfOperation)
+		cancel()
+		var answer *acme.Error
 		switch {
 		case err != nil:
 			failed++
 			t.Action, t.Detail = actFailed, err.Error()
+			if !errors.As(err, &answer) { // no answer to the last request
+				if ca.failure != "" {
+					t.Detail += "; before that the CA answered " + ca.failure
+				}
+				t.Detail += "; it may be revoked all the same, and the CA's CRL will say"
+			}
 			if ctx.Err() != nil {
-				t.Detail = "cancelled while the CA was being asked, so it may be revoked: its CRL will say"
+				t.Detail = stopped() + " while the CA was being asked: " + t.Detail
 			}
 			r.logf("FAILED  %s: %s", t.CertSHA256, t.Detail)
-		case watch.seen:
+		case ca.already:
 			t.Action, t.Detail = actSkip, "the CA answers that it is revoked already; its CRL has the time and the reason"
+			if ca.failure != "" {
+				t.Detail += " (it may have been this run: an earlier try got " + ca.failure + ")"
+			}
 			r.logf("skip    %s: %s", t.CertSHA256, t.Detail)
 		default:
 			at := r.now().UTC().Truncate(time.Second)

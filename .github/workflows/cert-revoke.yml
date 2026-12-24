@@ -31,7 +31,7 @@ on:
         required: false
         type: string
       accept_undecided:
-        description: "Also revoke named certificates whose release is unproven, or whose registry is not deployed yet"
+        description: "Also revoke named certificates whose release is unproven, or that the registry does not say is retired"
         required: false
         type: boolean
         default: false
