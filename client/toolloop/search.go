@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -121,7 +124,34 @@ func parseSearchOutput(raw json.RawMessage) (*searchOutput, State, string) {
 	if why := overBounds(out.Results); why != "" {
 		return nil, ST6, why
 	}
+	out.Results = slices.DeleteFunc(out.Results, func(r searchResult) bool { return r.URL != "" && !isWebURL(r.URL) })
+	for i := range out.Results {
+		// A title is one line of the model's text: a line break in it would read
+		// as a line of the gateway's own (fullText).
+		out.Results[i].Title = strings.Join(strings.Fields(out.Results[i].Title), " ")
+	}
 	return out, ST5, ""
+}
+
+// isWebURL reports whether s is an http or https link with a host name, and no
+// control character or line break: a result with any other link
+// ("javascript:…") is neither given to the model nor cited, since a caller
+// shows a citation as a link (design v3 K15). One with no link at all is given
+// to the model, and not cited (cite). What follows the host is not judged: a
+// page's own link may have a bare "%" there, which url.Parse refuses.
+func isWebURL(s string) bool {
+	if strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
+		return false
+	}
+	scheme, rest, ok := strings.Cut(s, "://")
+	if !ok || !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
+		return false
+	}
+	if i := strings.IndexAny(rest, `/?#\`); i >= 0 {
+		rest = rest[:i]
+	}
+	u, err := url.Parse("https://" + rest)
+	return err == nil && u.Hostname() != ""
 }
 
 // overBounds says which bound of F13 results are past ("" when none is),

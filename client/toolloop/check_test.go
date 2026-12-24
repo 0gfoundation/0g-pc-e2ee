@@ -207,6 +207,8 @@ func checkCases() map[string]wire.Request {
 		"function web_search no search": withTools(`[{"type":"function","function":{"name":"web_search"}}]`),
 		"conflict by name":              withTools(`[{"type":"0g:web_search"},{"name":"web_search","input_schema":{}}]`),
 		"conflict by function":          withTools(`[{"type":"0g:web_search"},{"type":"function","function":{"name":"web_search"}}]`),
+		"search named web_search":       withTools(`[{"type":"0g:web_search","name":"web_search"}]`),
+		"search function web_search":    withTools(`[{"type":"0g:web_search","function":{"name":"web_search"}},{"name":"x"}]`),
 		"conflict before search":        withTools(`[{"type":"function","function":{"name":"web_search"}},{"type":"0g:web_search"}]`),
 		"conflict last key wins no":     withTools(`[{"type":"0g:web_search"},{"name":"web_search","NAME":"x"}]`),
 		"conflict last key wins yes":    withTools(`[{"type":"0g:web_search"},{"NAME":"x","name":"web_search"}]`),
