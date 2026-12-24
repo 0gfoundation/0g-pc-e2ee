@@ -21,8 +21,8 @@ see there are no gaps — and where the gaps still are.
 >   `PROVIDER_COMPOSE` record admits one compose hash for one provider after a human
 >   review — in `pcverify -provider` and in the gateway's sealing path, together with the
 >   build a provider runs NOW (its RTMR3 runtime records) (`provider_record`,
->   `runtime_release`). The two are a gate under `-provider-enforce`, which is **off** in
->   the deployed gateway: no provider's compose is admitted yet.
+>   `runtime_release`). The two are a gate under `-provider-enforce`, which is on in
+>   staging and **off** in mainnet, where no registry is deployed yet.
 > - **hop 5** — wired, observed, and enforce is **on**: a provider the registry does not
 >   vouch for is skipped, not warned about.
 > - **hop 11** — enforced, but only because `-verify-responses` is on; it is off by default.
@@ -302,9 +302,9 @@ must be an accepted release whose keys are the quote's (`evidence/rtmr3.go`). Th
 and the sidecar make that runtime judgement too, on every quote they verify, and report it
 as `runtime_release`, and look the compose up in the registry and report it as
 `provider_record` (`route/runtimerelease.go`, `route/providerrecord.go`), and
-`-provider-enforce` makes the two a gate together (`route/enforce.go`). What is not done
-is turning that gate on: no provider's compose is admitted yet, and the upstream set the
-records carry has no rules to judge it by.
+`-provider-enforce` makes the two a gate together (`route/enforce.go`). It is on in
+staging. What is not done is turning it on in mainnet, whose registry is not deployed yet,
+and judging the upstream set the records carry, for which there are no rules.
 
 Hop 3 is no longer blocked on either of the two things that used to hold it — the shape
 of an allowlist entry, and having no published source for its values. Its allowlist takes one entry per OS image
