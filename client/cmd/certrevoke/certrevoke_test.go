@@ -762,3 +762,76 @@ func TestCancelledWhileRevoking(t *testing.T) {
 		t.Errorf("authorization left %s", w.authz)
 	}
 }
+
+// Several records can prove several releases. The certificate is retired only when all
+// of them are, in whichever order they are read.
+func TestSeveralReleases(t *testing.T) {
+	x, y := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	record := func(compose string, outcome evidence.Outcome) evidence.RecordResult {
+		rec := evidence.RecordResult{ComposeHash: compose}
+		for i := range rec.Steps {
+			rec.Steps[i].Outcome = outcome
+		}
+		return rec
+	}
+	pass, fail := evidence.Pass, evidence.Fail
+	for name, c := range map[string]struct {
+		other   evidence.RecordResult
+		state   string // of the other's release; the first one's is retired
+		earlier string
+		want    standing
+		compose string
+	}{
+		"both retired":               {record(y, pass), "retired", "", retired, x},
+		"other never published":      {record(y, pass), "absent", "", retired, x},
+		"other approved":             {record(y, pass), "approved", "", blocked, y},
+		"other pending":              {record(y, pass), "pending", "", blocked, y},
+		"other unknown":              {record(y, pass), "unknown", "", blocked, y},
+		"other not covered":          {record(y, pass), "not_covered", "", undecided, y},
+		"other left behind":          {record(y, pass), "absent", "approved", undecided, y},
+		"unproven other approved":    {record(y, fail), "approved", "", blocked, ""},
+		"unproven other left behind": {record(y, fail), "absent", "approved", undecided, ""},
+		"unproven other retired":     {record(y, fail), "retired", "", retired, x},
+		"other names no release":     {record("", fail), "", "", undecided, ""},
+	} {
+		w := newWorld(t)
+		w.approval[x], w.approval[y] = "retired", c.state
+		if c.earlier != "" {
+			w.earlier[y] = []registry.Verdict{verdict(c.earlier)}
+		}
+		first := record(x, pass)
+		for _, recs := range [][]evidence.RecordResult{{first, c.other}, {c.other, first}} {
+			got := w.run.release(context.Background(), evidence.CertResult{Records: recs})
+			compose := got.compose
+			if c.want == retired && compose == y { // either will do
+				compose = x
+			}
+			if got.standing != c.want || compose != c.compose {
+				t.Errorf("%s: standing %d, release %q (%s); want %d, %q", name, got.standing, got.compose, got.detail, c.want, c.compose)
+			}
+		}
+	}
+}
+
+// The same through a whole run: two records of one certificate, one release retired and
+// the other not known to be.
+func TestSeveralReleasesRefused(t *testing.T) {
+	w := newWorld(t)
+	sum, compose := w.fileVector("positive-staging-side-b")
+	w.approval[compose] = "retired"
+	dir := "evidence/dstack/" + testDomain + "/" + sum + "/"
+	w.fsys[dir+strings.Repeat("e", 64)+"/quote.json"] = &fstest.MapFile{Data: []byte("{}")}
+	got, err := w.revoke(request{certs: []string{sum}, apply: true})
+	if err == nil || got[0].Action != actRefuse {
+		t.Fatalf("%+v, %v", got[0], err)
+	}
+	w.untouched()
+
+	// Accepting it does not excuse a side that may be serving it.
+	w.run.acceptUndecided = true
+	delete(w.tls, "appb-443s."+testBase)
+	if got, err = w.revoke(request{certs: []string{sum}, apply: true}); err == nil || !strings.Contains(got[0].Detail, "side b") {
+		t.Fatalf("%+v, %v", got[0], err)
+	}
+	w.untouched()
+}

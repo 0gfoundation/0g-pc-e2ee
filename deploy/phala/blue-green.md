@@ -916,6 +916,7 @@ anything is changed:
   evidence that fails a step, such as an OS image no longer approved), or that nothing
   says is retired: the registry is not deployed, which is mainnet today, or the record is
   still in force in an earlier deployment of it and absent from the current one.
+  When its records name several releases, all of them have to be retired.
   `accept_undecided` revokes those all the same: check yourself that no CVM holds them.
   It lifts neither of the refusals above. Nothing but the side itself could then say it
   still serves the certificate, so every side with an address in DNS has to answer, or be

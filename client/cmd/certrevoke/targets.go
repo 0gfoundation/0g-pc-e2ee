@@ -116,9 +116,9 @@ func (r *run) assess(ctx context.Context, named string) (*target, error) {
 		rel.detail += "; whether it is revoked already could not be checked: " + rc.Detail
 	}
 	switch {
-	case rel.blocked:
+	case rel.standing == blocked:
 		return decide(actRefuse, "%s", rel.detail)
-	case rel.retired:
+	case rel.standing == retired:
 		return decide(actRevoke, "%s", rel.detail)
 	case !r.acceptUndecided:
 		return decide(actRefuse, "%s (-accept-undecided to revoke it all the same)", rel.detail)
@@ -130,25 +130,41 @@ func (r *run) assess(ctx context.Context, named string) (*target, error) {
 	return decide(actRevoke, "%s; accepted (-accept-undecided)", rel.detail)
 }
 
-// releaseState is what a certificate's evidence and the registry say about the release
-// it belongs to. Neither blocked nor retired: undecided.
+// standing is what the evidence and the registry say about a release, or about all the
+// releases a certificate's records name. The greatest one holds.
+type standing int
+
+const (
+	unproven  standing = iota // no record proves which release it is
+	retired                   // proven, and not approved now
+	undecided                 // nothing says it is retired
+	blocked                   // still approved, or it cannot be told
+)
+
+// releaseState is the standing of the release a certificate belongs to.
 type releaseState struct {
-	compose, state string   // empty when no record proves a compose hash
+	standing
+	compose, state string   // the release that decided; empty when no record proves one
 	claims         []string // every compose hash a record names, proven or not
-	blocked        bool     // still approved, or it cannot be told
-	retired        bool     // proven, and not approved now
 	detail         string
 }
 
 // release judges the certificate's release as if it were issued now: what is asked is
-// whether the release may still run, not whether it was approved at issuance. A record
-// that does not prove its compose hash can stop the revocation, never allow it. What
-// proves it is every step but the approval of the compose itself: the event log that
-// names the compose hash is only as good as the OS image that wrote it.
+// whether the release may still run, not whether it was approved at issuance. What
+// proves a record's compose hash is every step but the approval of the compose itself:
+// the event log that names it is only as good as the OS image that wrote it.
+//
+// Records can name several releases, of a CVM upgraded in place say, and any of them may
+// be the one still holding the key. So the certificate is retired only when every one of
+// them is. A record that proves nothing can stop the revocation, never allow it.
 func (r *run) release(ctx context.Context, res evidence.CertResult) releaseState {
 	out := releaseState{detail: "no evidence on file proves which release it belongs to"}
 	for _, rec := range res.Records {
 		if !sha256Hex.MatchString(rec.ComposeHash) {
+			if out.standing < undecided {
+				out.standing, out.compose, out.state = undecided, "", ""
+				out.detail = "a record on file does not say which release it is of"
+			}
 			continue
 		}
 		var d [32]byte
@@ -159,25 +175,30 @@ func (r *run) release(ctx context.Context, res evidence.CertResult) releaseState
 		}
 		state, detail := recordNow(r.registry(ctx, d))
 		out.claims = append(out.claims, rec.ComposeHash)
-		if proven {
-			out.compose, out.state = rec.ComposeHash, state
-		}
+
 		name := "its release " + rec.ComposeHash[:12] + "…"
+		var is standing
 		switch state {
 		case "retired", "revoked", "compromised", "absent":
-			if proven && !out.blocked {
-				out.retired, out.detail = true, fmt.Sprintf("%s is %s in the registry", name, state)
+			if !proven {
+				continue
 			}
+			is, detail = retired, fmt.Sprintf("%s is %s in the registry", name, state)
 		case string(registry.NotCovered), earlierOnly:
-			if proven && !out.blocked {
-				out.detail = fmt.Sprintf("%s: %s, so nothing says it is retired", name, detail)
-			}
+			is, detail = undecided, fmt.Sprintf("%s: %s, so nothing says it is retired", name, detail)
 		case string(registry.Approved):
-			out.blocked, out.detail = true, name+" is approved now; retire its record first"
+			is, detail = blocked, name+" is approved now; retire its record first"
 		case "pending":
-			out.blocked, out.detail = true, name+" has a record on its way into force"
+			is, detail = blocked, name+" has a record on its way into force"
 		default:
-			out.blocked, out.detail = true, name+": "+detail
+			is, detail = blocked, name+": "+detail
+		}
+		if is <= out.standing {
+			continue
+		}
+		out.standing, out.detail, out.compose, out.state = is, detail, "", ""
+		if proven {
+			out.compose, out.state = rec.ComposeHash, state
 		}
 	}
 	return out
