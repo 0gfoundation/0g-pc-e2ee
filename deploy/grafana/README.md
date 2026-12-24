@@ -275,14 +275,15 @@ screen:
    compose it booted, against the 0G Private Computer registry) — as `no_match` rates and
    by verdict, and the candidates `ZG_GATEWAY_PROVIDER_ENFORCE` refused, by check. Both
    verdicts are counted once per verification and provider, not per request. With
-   enforce off (as deployed) the refusals panel stays empty and this row is the survey
-   enforce is decided on, in the role row 7 played for on-chain enforce: turn it on when
-   every provider being routed to reads `pass` in both by-verdict panels. Read `no_match` as the only finding; `no_baseline` (no registry
-   record for the provider's compose), `not_checked` (no runtime image record, or the
-   check is off) and `unavailable` (a check that did not run — on a new build or
-   compose, for the moment its provenance is fetched or the registry read in the
-   background) say nothing against a provider, and until providers' composes are
-   admitted `no_baseline` is all the provider-record panel shows.
+   enforce off (mainnet; staging has it on) the refusals panel stays empty and this row is
+   the survey enforce is decided on, in the role row 7 played for on-chain enforce: turn it
+   on when every provider being routed to reads `pass` in the provider-record panel, and
+   `pass` or `not_checked` in the runtime-release one. Read `no_match` as the only finding;
+   `no_baseline` (no registry record for the provider's compose), `not_checked` (no
+   runtime image record, or the check is off) and `unavailable` (a check that did not run
+   — on a new build or compose, for the moment its provenance is fetched or the registry
+   read in the background) say nothing against a provider, and on mainnet, until its
+   registry is deployed, `no_baseline` is all the provider-record panel shows.
    The row's second line is the provider's guest OS image looked up as a
    `PROVIDER_OS_IMAGE` record (`zg_gateway_provider_os_record_checks_total{verdict,list}`),
    split by what the built-in allowlist said about the same quote. Where the environment
@@ -395,8 +396,8 @@ highest-signal ones:
 - `sum(rate(zg_gateway_runtime_release_checks_total{verdict="no_match"}[15m])) > 0` and
   the same on `zg_gateway_provider_record_checks_total` — a provider runs a broker build
   that is not a release, or a compose whose registry record is no longer in force.
-  Notify, do not page: both are observed, so the gateway is still sealing to that
-  provider, and on today's fleet they fire (cn-19, cn-20, cn-41 run builds the policy
+  Notify, do not page: with enforce off both are observed, so the gateway is still sealing
+  to that provider (with it on, the next alert is the one to act on), and on today's fleet they fire (cn-19, cn-20, cn-41 run builds the policy
   refuses). The provider and the reason are in the warn log line of the same name; the
   provider-identity record has the verdicts.
 - `sum(rate(zg_gateway_provider_enforce_refusals_total[5m])) > 0` — with
@@ -412,7 +413,7 @@ highest-signal ones:
   `ZG_GATEWAY_PROVIDER_ENFORCE` on it is out of routing. The warn log names it.
 - `sum(rate(zg_gateway_cleartext_provider_checks_total{verdict=~"no_record|refuted|unverified"}[15m])) > 0`
   — a request that was not sealed was answered by a TEE provider that does not pass. With
-  `ZG_GATEWAY_PROVIDER_ENFORCE` off (as deployed) this is part of the survey for turning
+  `ZG_GATEWAY_PROVIDER_ENFORCE` off (mainnet) this is part of the survey for turning
   it on, and fires until every such provider has a registry record. On, notify: the router
   used a provider it was told not to, or one that stopped passing while it was answering.
 - `rate(zg_gateway_onchain_revalidations_total{result="ok"}[5m]) > 0` — informational
