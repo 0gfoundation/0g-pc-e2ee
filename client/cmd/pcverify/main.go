@@ -70,11 +70,23 @@
 //	pcverify -provider 0x... [-chain-rpc-url ...] [-serving-contract 0x...]
 //	         [-endpoint https://...] [-expect-signer 0x...] [-no-quote]
 //	         [-pccs-url https://...] [-blocks] [-registry mainnet|staging|<domain>|none]
-//	         [-registry-rpc-url https://...]
+//	         [-registry-rpc-url https://...] [-expect-kms-root phala|<hex>] [-pre-ack]
 //
 // The provider's serving endpoint is read from the chain (Service.url), so
 // -endpoint is only needed to override it. -no-quote restricts the run to the
 // on-chain hop (no provider contact), matching the earlier on-chain-only tool.
+//
+// The CVM's keys come from a KMS the compose does not name, so any other KMS passes every
+// check above. The run prints the root key the guest logged in RTMR3; -expect-kms-root
+// makes it a check, against a KMS known by name (client/evidence/kmsroot.go) or a root
+// public key. Any other KMS fails, and so does a log that does not say which.
+//
+// -pre-ack is for the run that decides whether to acknowledge: a new broker registers its
+// signer itself, which clears the acknowledgement, and the gateway seals nothing to it
+// until it has one again. Without the flag that run always fails, whatever the enclave is.
+// With it a missing acknowledgement is printed and not counted, every other check stands,
+// and a run where all of them pass ends in PASS (PRE-ACK), exit 0. Run it again without
+// the flag once acknowledged.
 //
 // # -gateway: the cloud-TEE gateway's own attestation
 //
@@ -200,10 +212,10 @@
 //
 // # Exit codes
 //
-//	0  every check ran and passed
-//	1  a check failed — including a lookup the caller DEMANDED (-strict, or an
-//	   explicit -releases N) that could not be completed: the flags were usable, the
-//	   claim just could not be made
+//	0  every check ran and passed (under -pre-ack: every one but the acknowledgement)
+//	1  a check failed — including one the caller DEMANDED (-strict, an explicit
+//	   -releases N, or -expect-kms-root) that could not be completed: the flags were
+//	   usable, the claim just could not be made
 //	2  caller mistake (bad flags, an unusable domain, an unreadable file)
 //	3  nothing failed, but a check did not RUN
 //
@@ -334,6 +346,8 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	servingContract := fs.String("serving-contract", chain.DefaultInferenceServingAddress, "InferenceServing contract address")
 	endpoint := fs.String("endpoint", "", "provider serving endpoint for the quote fetch (default: read from chain, Service.url)")
 	expectSigner := fs.String("expect-signer", "", "if set, require the on-chain teeSignerAddress to equal this")
+	expectKMSRoot := fs.String("expect-kms-root", "", "provider mode: require the CVM's keys to come from this KMS — a name ("+strings.Join(evidence.KnownKMSRoots(), ", ")+"), or its root public key (hex DER, as printed on the kms root key line). Fails when the keys come from any other, or the provider's event log does not say")
+	preAck := fs.Bool("pre-ack", false, "provider mode: do not count a missing on-chain acknowledgement, for checking a new enclave before acknowledging it. Every other check stands; run again without it afterwards")
 	noQuote := fs.Bool("no-quote", false, "skip the TDX quote hops; check only the on-chain signer (no provider contact)")
 	registryFlag := fs.String("registry", registry.EnvMainnet, "provider mode: the 0G Private Computer registry to look the provider's compose up in, and, where it is deployed, to decide its OS image (hop 3) by — an environment ("+strings.Join(registryEnvironments(), ", ")+"), or a gateway domain pinned to one ("+strings.Join(certcheck.PinnedDomains(), ", ")+"), for the registry that gateway reads. \"none\" skips the lookup")
 	registryRPC := fs.String("registry-rpc-url", "", "provider mode: JSON-RPC endpoint of the registry's chain (default: that chain's public endpoint)")
@@ -349,6 +363,7 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	noCloudAPI := fs.Bool("no-cloud-api", false, "gateway mode: do not ask Phala Cloud for the app-compose, leaving the guest agent as the only fetch path (a self-hosted dstack cluster, or a run that must not touch Phala's API)")
 	osImages := fs.String("os-image-allowlist", "", "gateway mode: read the expected OS-image boot-chain measurements from this file instead of the ones built into the binary (see client/evidence/osimages.json). For testing and for pinning an image before it is committed")
 	noDNSDiscovery := fs.Bool("no-dns-discovery", false, "gateway mode: do not derive the platform base domain from DNS; check only what was passed in")
+	noRevocation := fs.Bool("no-revocation", false, "gateway mode: do not check the served certificate against its CA's CRL (protocol/GATEWAY-EVIDENCE.md §6.4); the run is then incomplete (exit 3)")
 	expectComposeFile := fs.String("expect-compose-file", "", "gateway mode: path to the docker-compose manifest this deployment should be running (a digest-pinned docker-compose.release.yml), compared against the authenticated app-compose's docker_compose_file. Overrides the default -releases lookup")
 	expectNetwork := fs.String("expect-network", chain.NetworkMainnet, "gateway mode: the 0G network ("+strings.Join(chain.NetworkNames(), ", ")+") the gateway must report grounding providers against, read from its /v1/gateway/identity over the connection pinned to the quote-bound certificate. Empty skips the check")
 	releases := fs.Int("releases", defaultReleases, "gateway mode: accept the deployment if its compose text matches any of the newest N published releases, and report which one. 0 disables the lookup")
@@ -375,6 +390,13 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 		return 2
 	}
 
+	// Both would otherwise be ignored in gateway mode, and -expect-kms-root is a check
+	// someone asked for.
+	if wantGateway && (flagSet(fs, "expect-kms-root") || *preAck) {
+		fmt.Fprintln(out, "pcverify: -expect-kms-root and -pre-ack are for -provider; -gateway does not take them")
+		return 2
+	}
+
 	if wantGateway {
 		gcfg := gatewayConfig{
 			pccsURL:            *pccsURL,
@@ -387,6 +409,7 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 			noCloudAPI:         *noCloudAPI,
 			noEndpointCompose:  *noEndpointCompose,
 			noDNSDiscovery:     *noDNSDiscovery,
+			noRevocation:       *noRevocation,
 			osImagesPath:       *osImages,
 			expectComposePath:  *expectComposeFile,
 			releases:           *releases,
@@ -431,6 +454,22 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	if *strict && *noQuote {
 		fmt.Fprintln(out, "pcverify: -strict requires the quote hops; drop -no-quote")
 		return 2
+	}
+	// The KMS is read from the quote's event log, and without the quote -pre-ack would
+	// waive the one check left.
+	if *noQuote && (flagSet(fs, "expect-kms-root") || *preAck) {
+		fmt.Fprintln(out, "pcverify: -expect-kms-root and -pre-ack require the quote hops; drop -no-quote")
+		return 2
+	}
+	// Set but empty is an unset shell variable, not a wish to skip the check.
+	var kmsRoot *evidence.KMSRoot
+	if flagSet(fs, "expect-kms-root") {
+		root, err := evidence.ParseKMSRoot(*expectKMSRoot)
+		if err != nil {
+			fmt.Fprintf(out, "pcverify: -expect-kms-root: %v\n", err)
+			return 2
+		}
+		kmsRoot = &root
 	}
 
 	// Resolved here rather than inside report so a registry nobody has is a caller error
@@ -480,13 +519,12 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	defer cancel()
 	return report(ctx, out, reg, qc, *provider, *servingContract, *endpoint, *expectSigner,
 		providerOpts{strict: *strict, blocks: *blocks, records: records, registry: regEnv, osDecides: osDecides,
-			releases: brokerReleases})
+			releases: brokerReleases, kmsRoot: kmsRoot, preAck: *preAck})
 }
 
-// providerOpts are provider-mode knobs that change what the run REPORTS, not what it
-// checks. Grouped rather than added as more trailing booleans: report already takes
-// eight parameters, and a caller passing `..., false, true)` says nothing about which
-// knob is which.
+// providerOpts are provider mode's knobs. Grouped rather than added as more trailing
+// booleans: report already takes eight parameters, and a caller passing `..., false,
+// true)` says nothing about which knob is which.
 type providerOpts struct {
 	// strict turns every "did not run" into a failure (see verdict).
 	strict bool
@@ -506,6 +544,12 @@ type providerOpts struct {
 	// releases judges broker builds, for the runtime check and the controller exception.
 	// Nil judges nothing: those builds are reported as unchecked.
 	releases evidence.ReleaseVerifier
+	// kmsRoot is the KMS the CVM's keys must come from. Nil judges none: the root key is
+	// printed for a reader to compare.
+	kmsRoot *evidence.KMSRoot
+	// preAck leaves a missing on-chain acknowledgement out of the verdict, and nothing
+	// else.
+	preAck bool
 }
 
 // report runs the checks and prints a per-hop result, returning the process exit code
@@ -513,13 +557,14 @@ type providerOpts struct {
 // failed, 3 nothing failed but a check did not run (see verdict). It takes interfaces
 // so tests drive it without a live chain or provider.
 //
-// Provider mode reaches "did not run" through four doors, and the verdict line names
+// Provider mode reaches "did not run" through five doors, and the verdict line names
 // every one that applies rather than the first: an allowlist with no entry means the
 // boot-chain comparison cannot happen, a provider that publishes no app-compose means
 // what runs inside it was not read, a compose the registry has no record for means
-// nobody admitted what it booted, and -no-quote skips hops 2–4 outright. Any of them
-// leaves the run incomplete however well every other hop went, which is the distinction
-// a CI gate needs — it would otherwise read an unconsulted check as a pass.
+// nobody admitted what it booted, -no-quote skips hops 2–4 outright, and an SPML or
+// standard provider has a GPU no quote covers. Any of them leaves the run incomplete
+// however well every other hop went, which is the distinction a CI gate needs — it would
+// otherwise read an unconsulted check as a pass.
 //
 // The third is deliberately a skip and not a failure: a compose nobody admitted is
 // unverified, not refuted. A record that exists and is not in force — revoked, marked
@@ -546,8 +591,19 @@ func report(ctx context.Context, out io.Writer, sr serviceReader, qc quoteChecke
 		return fail(out)
 	}
 	fmt.Fprintf(out, "  teeSignerAddress %s\n", info.Signer)
-	fmt.Fprintf(out, "%s acknowledged     %v\n", mark(info.Acknowledged), info.Acknowledged)
-	ok := info.Acknowledged
+	waived := opts.preAck && !info.Acknowledged
+	if waived {
+		fmt.Fprintf(out, "- acknowledged     false (-pre-ack: not counted)\n")
+	} else {
+		fmt.Fprintf(out, "%s acknowledged     %v\n", mark(info.Acknowledged), info.Acknowledged)
+	}
+	ok := info.Acknowledged || waived
+	if chain.GPUOutsideTEE(info.Verifiability) {
+		// Every hop below can hold: they are about the broker, which is an enclave.
+		fmt.Fprintf(out, "- GPU in a TEE     no (on-chain verifiability %s)\n", info.Verifiability)
+		skipped = append(skipped, "the GPU is outside the TEE (on-chain verifiability "+info.Verifiability+
+			"), so this covers the broker and not where a prompt is computed on; the gateway seals nothing to it")
+	}
 
 	if strings.TrimSpace(expectSigner) != "" {
 		match := strings.EqualFold(strings.TrimSpace(info.Signer), strings.TrimSpace(expectSigner))
@@ -646,6 +702,18 @@ func report(ctx context.Context, out io.Writer, sr serviceReader, qc quoteChecke
 		skipped = append(skipped, skip...)
 	}
 
+	if waived {
+		if ok && len(skipped) == 0 {
+			// Never a bare PASS: the gateway refuses this provider until it is acknowledged.
+			fmt.Fprintln(out, "\nPASS (PRE-ACK) — every other check ran and passed, but the signer is not acknowledged on chain.\n"+
+				"  Once it is, run again without -pre-ack.")
+			return 0
+		}
+		// Named beside the other gaps, but not under -strict, which it does not fail.
+		if !opts.strict {
+			skipped = append(skipped, "the missing acknowledgement was not counted (-pre-ack)")
+		}
+	}
 	return verdict(out, !ok, strings.Join(skipped, "; "), opts.strict)
 }
 
@@ -840,7 +908,14 @@ func reportRuntime(out io.Writer, pq providerQuote, opts providerOpts, man manif
 	switch {
 	case errors.Is(pq.RuntimeErr, evidence.ErrNoEventLog):
 		fmt.Fprintf(out, "- event log        not served, so what the CVM runs since boot was not checked\n")
-		return false, []string{"the RTMR3 event log was not read (the /v1/quote reply carries none)"}
+		if opts.kmsRoot != nil {
+			// Asked for and not answerable, so a failure rather than a skip, as an explicit
+			// -releases that cannot be satisfied is.
+			fmt.Fprintf(out, "%s kms root         not shown to be the expected %s: there is no event log to read it from\n",
+				mark(false), opts.kmsRoot)
+			failed = true
+		}
+		return failed, []string{"the RTMR3 event log was not read (the /v1/quote reply carries none)"}
 	case pq.RuntimeErr != nil:
 		fmt.Fprintf(out, "%s event log        %v\n", mark(false), pq.RuntimeErr)
 		return true, nil
@@ -848,7 +923,7 @@ func reportRuntime(out io.Writer, pq providerQuote, opts providerOpts, man manif
 	st := pq.Runtime
 	fmt.Fprintf(out, "%s event log        replays to the quote's RTMR3 (%d runtime entr%s after system-ready)\n",
 		mark(true), st.Runtime, plural(st.Runtime, "y", "ies"))
-	reportKeyProvider(out, pq.Boot)
+	kmsOK := reportKeyProvider(out, pq.Boot, opts.kmsRoot)
 	if len(st.Ignored) > 0 {
 		fmt.Fprintf(out, "  ignored          %s before system-ready (not written by a container, not read)\n",
 			strings.Join(st.Ignored, ", "))
@@ -915,7 +990,7 @@ func reportRuntime(out io.Writer, pq providerQuote, opts providerOpts, man manif
 		fmt.Fprintf(out, "  caveat           the records are as trustworthy as the confinement of dstack.sock, "+
 			"which only a compose the registry admits establishes\n")
 	}
-	return len(c.Failures) > 0, c.Unverified
+	return len(c.Failures) > 0 || !kmsOK, c.Unverified
 }
 
 func plural(n int, one, many string) string {

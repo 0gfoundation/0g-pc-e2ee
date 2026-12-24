@@ -288,6 +288,11 @@ type Router struct {
 	// waiting for a release verdict (see enforceWait).
 	providerEnforce       bool
 	providerEnforceWaitTO time.Duration
+	// cleartext applies the same checks to requests that are not sealed (cleartext.go).
+	// nil: off.
+	cleartext *cleartextGate
+	// spml is the providers known to run their GPU outside the TEE (sealable.go).
+	spml spmlProviders
 	// respBind, when non-nil, is which providers the warmer saw advertise the
 	// response binding (respbind.go); requests to them carry it. Nil leaves every
 	// request unbound.
@@ -1133,26 +1138,10 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 	if err != nil {
 		return nil, err
 	}
-	providers, transit, err := r.previewTransit(ctx, ep, req)
+	providers, transit, err := r.previewSealable(ctx, ep, req)
 	if err != nil {
 		return nil, err
 	}
-	lines := r.lines
-	// Async image submission uses the same attested key as synchronous
-	// generation, but requires a line with a durable job store.
-	if ep.Path == endpoint.AsyncImage.Path {
-		ready := providers[:0]
-		for _, p := range providers {
-			if !isTeeLineAddress(p.Address) || p.TEEAsyncImages {
-				ready = append(ready, p)
-			}
-		}
-		providers = ready
-	}
-	if r.providerEnforce || !teeLineEndpoint(ep) {
-		lines = nil
-	}
-	providers = lines.candidates(providers)
 	// The router's encrypted_transit rides on the candidates so core can honour
 	// its required (no downgrade). It never permits plaintext on its own: the
 	// router is untrusted, and only the caller's own header can (see
@@ -1380,6 +1369,11 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 		// stories about one request. See onchainVerdictOf.
 		onchain = onchainVerdictOf(g.outcome)
 		grounded = err
+		// The exception to recording what was verified: every check a panel shows would be
+		// a pass, about a broker whose GPU is outside the TEE.
+		if g.outcome == groundingGPUOutsideTEE {
+			return core.Provider{}, err
+		}
 	}
 	// Keep what those checks established, so a verification panel can show this hop
 	// instead of a blank (see provideridentity.go). Only on the verified path: with
@@ -1847,6 +1841,7 @@ const (
 	groundingMismatch        groundingOutcome = "mismatch"
 	groundingNotAcknowledged groundingOutcome = "not_acknowledged"
 	groundingLookupFailed    groundingOutcome = "lookup_failed"
+	groundingGPUOutsideTEE   groundingOutcome = "gpu_outside_tee"
 )
 
 // groundSignerOnChain enforces SPEC §4.4 step 3 / trust-chain hop 5: the signer
@@ -1861,6 +1856,12 @@ const (
 //
 // Warn mode is observe-only throughout (log and proceed), mirroring attest warn
 // mode for staged rollout.
+//
+// One outcome is refused in warn mode too: a provider the chain says computes outside a
+// TEE (chain.GPUOutsideTEE). It passes every other check honestly — its broker is a real
+// enclave with an acknowledged signer — so there is no failure to observe before
+// enforcing, and sealing to it would tell the caller the prompt stayed in a TEE when it
+// did not.
 //
 // A negative is never returned on stale evidence: see revalidate.
 func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer string) (grounding, error) {
@@ -1886,9 +1887,10 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 	// the read and the write below: keying them differently is not a weaker limit but
 	// a broken one, since the backoff would land where nothing reads it.
 	key := chain.ProviderKey(providerAddr)
-	if got.Cached && !signerAgrees(got, signer) &&
+	if got.Cached && (!signerAgrees(got, signer) || chain.GPUOutsideTEE(got.Verifiability)) &&
 		r.signerRevalidate.allow(key, signerRevalidateWindow) {
 		revalidated = true
+		cached := got
 		got, err = r.revalidate(ctx, providerAddr, signer)
 		if err != nil {
 			// Symmetric with the quote side: the re-read concluded nothing about the
@@ -1900,10 +1902,17 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 			r.signerRevalidate.reschedule(key, reverifyFailureBackoff)
 			res, ferr := r.onchainLookupFailed(providerAddr, err)
 			res.revalidated = true
+			if ferr == nil && chain.GPUOutsideTEE(cached.Verifiability) {
+				// Warn mode would proceed on the failed read. Not here: the last thing the
+				// chain said is that the prompt would leave the TEE.
+				return refuseGPUOutsideTEE(providerAddr, cached, true)
+			}
 			return res, ferr
 		}
 	}
 	switch {
+	case chain.GPUOutsideTEE(got.Verifiability):
+		return refuseGPUOutsideTEE(providerAddr, got, revalidated)
 	case !got.Acknowledged:
 		return r.onchainVerdict(groundingNotAcknowledged, revalidated,
 			fmt.Sprintf("provider %s has no acknowledged on-chain TEE signer", providerAddr))
@@ -1921,6 +1930,16 @@ func (r *Router) groundSignerOnChain(ctx context.Context, providerAddr, signer s
 		outcome = groundingOKStale
 	}
 	return grounding{outcome: outcome, revalidated: revalidated}, nil
+}
+
+// refuseGPUOutsideTEE refuses a provider the chain says computes outside a TEE, in either
+// mode. Not a refusal() as the verdicts below are: that is what the provider publishes about
+// itself, so like a supply line it is a provider that cannot be sealed to, not one that
+// failed a check, and a caller who permits plaintext may still be served by it.
+func refuseGPUOutsideTEE(providerAddr string, got chain.Signer, revalidated bool) (grounding, error) {
+	return grounding{outcome: groundingGPUOutsideTEE, revalidated: revalidated}, upstream(0, fmt.Errorf(
+		"provider %s runs its model outside a TEE (on-chain verifiability %q); nothing is sealed to it",
+		providerAddr, got.Verifiability))
 }
 
 // revalidate re-reads the signer live, bypassing the cache and its grace window,
@@ -2151,6 +2170,39 @@ func isTeeLineAddress(address string) bool {
 	return strings.HasPrefix(strings.ToLower(address), teeLineAddressPrefix)
 }
 
+// isSupplyLine reports whether address has the form of a supply line's. An on-chain
+// provider can have it too (dropSupplyLines), so it is no reason to let one past a check.
+func isSupplyLine(address string) bool {
+	return strings.HasPrefix(strings.ToLower(address), supplyLineAddressPrefix)
+}
+
+// dropSupplyLines removes the supply-line candidates, keeping the order of the
+// rest.
+//
+// Without it a sealed request walked the list in the router's price order, and
+// for glm-5.3 / glm-5.3-flash the cheaper candidates are supply lines: every
+// sealed request first fetched a quote from the router's internal address, which
+// could only fail, and when the 0G broker was down too, that failure, internal
+// URL and all, was what the caller got.
+//
+// A prefix, not a list: the router itself does not test it to decide what IS a
+// supply line, because an on-chain provider can grind an address with eight
+// leading zeros and must not get a supply line's treatment. Here it only ever
+// SKIPS a candidate — such a provider would lose its sealed traffic, nothing more
+// — so the test is safe in the one direction it is used. Every candidate sealed
+// to is still verified on its own quote, and a list left with nothing to seal to
+// goes out in the clear only on the caller's own X-0G-Encrypted-Transit.
+func dropSupplyLines(providers []previewProvider) []previewProvider {
+	out := providers[:0:0]
+	for _, p := range providers {
+		if isSupplyLine(p.Address) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // previewResponse is the route-preview reply. ServiceType echoes the requested
 // service_type; there is no top-level model because the candidate list is
 // heterogeneous when the caller omits "model" (each candidate carries its own).
@@ -2328,7 +2380,7 @@ func (r *Router) previewSend(ctx context.Context, req wire.Request, payload map[
 		// the caller need only go away after the body was read.
 		//
 		// A caller that has given up is attributed to itself, not to the router — the
-		// same distinction chain.noteFailure draws before stamping a cooldown.
+		// same distinction the chain cache draws before starting a cooldown (its refresh).
 		if res == previewRetryable && ctx.Err() != nil {
 			res = previewCanceled
 		}

@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
@@ -102,13 +101,7 @@ func retryAllowed(r *http.Request, req wire.Request) bool {
 func (a *autoRouter) retryMayUse(r *http.Request, model string, routerTransits ...string) bool {
 	required := transitRequired(r, "")
 	for _, t := range routerTransits {
-		switch strings.ToLower(strings.TrimSpace(t)) {
-		case "", core.TransitOff, core.TransitPreferred:
-		default:
-			// required, or a value this build predates, read as required like
-			// everywhere the router's value enters (route.normalizeTransit).
-			required = true
-		}
+		required = required || vetoesClear(t)
 	}
 	if required {
 		return a.seals(model)
@@ -383,7 +376,7 @@ func (a *autoRouter) retryModel(r *http.Request, choice *autoChoice, reason stri
 	if tokens > 0 {
 		auto["min_context_tokens"] = tokens
 	}
-	sel, status, rbody, _, err := a.preview(r, openaiproxy.Credential(r), choice.ep, choice.requested, auto, req)
+	sel, status, rbody, _, err := a.choose(r, openaiproxy.Credential(r), choice.ep, choice.requested, auto, req)
 	switch {
 	case err != nil:
 		return "", "", "preview failed"

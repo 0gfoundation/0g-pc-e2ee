@@ -134,25 +134,17 @@ func (l *teeLine) vendor(id *string) string {
 	return *id
 }
 
-// Keep ordinary brokers in order. Standard lines and untrusted TEE claims
-// must never trigger a quote fetch or a signature lookup.
-func (lines TeeLines) candidates(ps []previewProvider) []previewProvider {
-	out := ps[:0:0]
-	for _, p := range ps {
-		addr := strings.ToLower(p.Address)
-		if strings.HasPrefix(addr, supplyLineAddressPrefix) {
-			continue
-		}
-		if !isTeeLineAddress(addr) {
-			out = append(out, p)
-			continue
-		}
-		l := lines[addr]
-		if l != nil && p.Endpoint == l.Endpoint && len(l.Vendors[l.vendor(p.ProviderIdentity)]) != 0 {
-			out = append(out, p)
-		}
+// A synthetic address alone never authorizes an endpoint or vendor.
+func (r *Router) acceptsTeeLine(ep endpoint.Endpoint, p previewProvider) bool {
+	if r.providerEnforce || !teeLineEndpoint(ep) {
+		return false
 	}
-	return out
+	// Async images need a durable job store in addition to the pinned line.
+	if ep.Path == endpoint.AsyncImage.Path && !p.TEEAsyncImages {
+		return false
+	}
+	l := r.lines[strings.ToLower(p.Address)]
+	return l != nil && p.Endpoint == l.Endpoint && len(l.Vendors[l.vendor(p.ProviderIdentity)]) != 0
 }
 
 func (l *teeLine) materialize(ctx context.Context, p previewProvider, up string, stale crypto.PublicKey) (core.Provider, error) {

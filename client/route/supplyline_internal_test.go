@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Without a local policy the gateway skips exactly the candidates whose address carries the supply
+// dropSupplyLines skips exactly the candidates whose address carries the supply
 // line prefix (in either case), keeping the order of the rest.
 func TestDropSupplyLines(t *testing.T) {
 	var got []previewProvider
@@ -17,7 +17,7 @@ func TestDropSupplyLines(t *testing.T) {
 	]`), &got); err != nil {
 		t.Fatal(err)
 	}
-	kept := TeeLines(nil).candidates(got)
+	kept := dropSupplyLines(got)
 	if len(kept) != 2 {
 		t.Fatalf("kept %d candidates, want 2: %+v", len(kept), kept)
 	}
@@ -27,7 +27,7 @@ func TestDropSupplyLines(t *testing.T) {
 	if len(got) != 4 {
 		t.Errorf("the input was modified: %d candidates", len(got))
 	}
-	if out := TeeLines(nil).candidates(got[:1]); len(out) != 0 {
+	if out := dropSupplyLines(got[:1]); len(out) != 0 {
 		t.Errorf("a list of only supply lines must come back empty, got %+v", out)
 	}
 }

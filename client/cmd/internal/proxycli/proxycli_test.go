@@ -185,6 +185,9 @@ func TestBuildDirectMode(t *testing.T) {
 	if built.ProviderIdentities() != nil {
 		t.Error("direct mode should expose no provider-identity source")
 	}
+	if built.NoneSealable() != nil {
+		t.Error("direct mode has no router to tell which providers can be sealed to")
+	}
 }
 
 // The provider-identity source exists exactly when a verdict could ever be
@@ -550,5 +553,36 @@ func TestStagingTeePolicy(t *testing.T) {
 				t.Fatalf("startup result %v: %s", err, out)
 			}
 		})
+	}
+}
+
+// The cleartext check judges from the warmer's records against a registry. Under
+// -provider-enforce it is a gate, so there it may not be left out in silence.
+func TestCleartextProviders(t *testing.T) {
+	const base = "-attest -onchain -onchain-enforce -provider-registry staging"
+	for _, tc := range []struct {
+		args string
+		on   bool
+		says string
+	}{
+		{base + " -warm", true, ""},
+		{base + " -warm -provider-enforce", true, ""},
+		{base, false, ""},
+		{"-attest -onchain -warm", false, ""},
+		{base + " -provider-enforce", false, "requires -warm"},
+	} {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
+		if err := fs.Parse(strings.Fields(tc.args)); err != nil {
+			t.Fatal(err)
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		got, err := f.Build("test", logger).CleartextProviders(logger)
+		if (got != nil) != tc.on {
+			t.Errorf("%s: on = %v, want %v", tc.args, got != nil, tc.on)
+		}
+		if (err != nil) != (tc.says != "") || err != nil && !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: err = %v, want %q", tc.args, err, tc.says)
+		}
 	}
 }

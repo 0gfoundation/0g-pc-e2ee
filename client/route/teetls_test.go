@@ -13,11 +13,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
@@ -72,11 +74,12 @@ func TestTeeLinePolicy(t *testing.T) {
 	} {
 		q := p
 		tc.mutate(&q)
-		if len(lines.candidates([]previewProvider{q})) != tc.n {
+		got, _, _ := (&Router{lines: lines}).dropUnsealable(t.Context(), []previewProvider{q}, &endpoint.Chat)
+		if len(got) != tc.n {
 			t.Error(tc.label)
 		}
 	}
-	if len(TeeLines(nil).candidates([]previewProvider{p})) != 0 {
+	if got, _, _ := (&Router{}).dropUnsealable(t.Context(), []previewProvider{p}, &endpoint.Chat); len(got) != 0 {
 		t.Fatal("trusted preview without policy")
 	}
 	if _, e := loadTestLines(t, l, l); e == nil {
@@ -598,4 +601,106 @@ func testTeeLineRekey(t *testing.T, lines TeeLines, line *teeLine, priv crypto.P
 	if err != nil || attempts.Load() != 2 || !strings.Contains(string(out["choices"]), "recovered") {
 		t.Fatalf("rekey: attempts=%d response=%s err=%v", attempts.Load(), out["choices"], err)
 	}
+}
+
+// A rejected line must not displace a later broker, and a pinned line must
+// survive a second preview that looks past SPML. Neither needs a signer RPC.
+func TestTeeLineMixedPreviews(t *testing.T) {
+	l := testLine(t)
+	l.DefaultVendor = "alpha"
+	lines, err := loadTestLines(t, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker, spml, standard := slAddr("7", 1), slAddr("5", 1), slAddr("00000000", 1)
+	for _, tc := range []struct {
+		name     string
+		ranked   []string
+		origin   string
+		want     []string
+		previews int
+	}{
+		{"rank preserved", []string{standard, l.Address, spml, broker}, l.Endpoint, []string{l.Address, broker}, 2},
+		{"wrong origin", []string{l.Address, standard, slAddr("00000000", 2), slAddr("00000000", 3), broker}, l.Endpoint + "/bad", []string{broker}, 2},
+		{"second preview", append(slAddrs("5", 4), l.Address), l.Endpoint, []string{l.Address}, 2},
+		{"unknown line", append(slAddrs("00000001", 4), broker), l.Endpoint, []string{broker}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &slRouter{ranked: tc.ranked, quotes: tc.origin}
+			r := slNew(t, s)
+			r.lines = lines
+			r.registry = teeTestChain{t: t}
+			c, err := r.Resolve(t.Context(), endpoint.Chat, wire.Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range c.(*routeCandidates).providers {
+				got = append(got, p.Address)
+			}
+			if !slices.Equal(got, tc.want) || len(s.blocks) != tc.previews {
+				t.Fatalf("got %v, blocks %v", got, s.blocks)
+			}
+			if r.NoneSealable(t.Context(), []string{l.Address}) {
+				t.Fatal("address alone should not rule out pinned line")
+			}
+		})
+	}
+}
+
+type teeTestChain struct {
+	slChain
+	t *testing.T
+}
+
+func (c teeTestChain) AcknowledgedSigner(ctx context.Context, a string) (chain.Signer, error) {
+	if isTeeLineAddress(a) || isSupplyLine(a) {
+		c.t.Errorf("unexpected chain lookup for %s", a)
+	}
+	return c.slChain.AcknowledgedSigner(ctx, a)
+}
+
+func TestTeeLineSlowWarmerDoesNotBlockChainOrCleartext(t *testing.T) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", false, admitted(prTestnetProvider), nil)
+	f.r.providersURL = perServiceTypeCatalog(t, map[string][]string{DefaultServiceType: {prTestnetProvider}, "": {prTestnetProvider}}, nil).URL + "/v1/providers"
+	l := testLine(t)
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	l.Endpoint = srv.URL
+	lines, err := loadTestLines(t, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[l.Address].verifier.http.Transport = srv.Client().Transport
+	f.r.lines = lines
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); f.r.RunWarmer(ctx, 50*time.Millisecond, f.res) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if hits.Load() > 0 && f.r.WarmState().Ready == 1 && f.gate.verdict(prTestnetProvider) == cleartextPass {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("warmer did not stop")
+	}
+	if s := f.r.WarmState(); s.Ready != 1 || s.Total != 1 || hits.Load() == 0 {
+		t.Fatalf("warm state %+v; local hits %d", s, hits.Load())
+	}
+	f.want(t, "mixed", prTestnetProvider, cleartextPass)
 }

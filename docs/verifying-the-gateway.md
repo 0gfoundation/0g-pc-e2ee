@@ -92,11 +92,12 @@ gateway            router-api.0g.ai
   issuer           CN=E5,O=Let's Encrypt,C=US
   not after        2026-11-05T14:35:22Z
 ✓ chain trust        validates for router-api.0g.ai
+✓ revocation         not on the CA's CRL (issued 2026-11-02T05:52:19Z, next update by 2026-11-11T05:52:18Z)
 ✓ os image           dstack-nvidia-0.5.4.1
 ✓ compose_hash       55d872aa…
   app_id           08f84bbaee1e78db04d3623eb564ad486b41f7fe (_dstack-app-address TXT)
   key provider     kms, which holds this app's keys (not judged)
-  kms root key     3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a4…f844ee
+  kms root key     3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a4…f844ee (phala)
 ✓ app-compose        sha256 == compose_hash (authenticated)
   source           https://cloud-api.phala.com/api/v1/apps/08f84bba…/attestations (instance 1 of 2)
   app name         0g-pc-gateway-a-1
@@ -250,6 +251,13 @@ could republish a genuine bundle downloaded from elsewhere.
 CA roots, exactly as your browser would check it. This ties the connection to the *name*
 you asked for; without it, someone who can intercept your traffic and runs their own
 enclave satisfies every other check with their own quote, bundle and matching certificate.
+
+*Revocation.* The served certificate is also checked against the CRL it names, signed
+by the CA that issued it ([GATEWAY-EVIDENCE §6.4](../protocol/GATEWAY-EVIDENCE.md)).
+When a gateway release is retired, its certificates are revoked at the CA, so a revoked
+certificate fails the run even if every attestation check passes. A CRL that cannot be
+read or verified leaves the run incomplete (exit 3), not failed. `-no-revocation` skips
+the check, which leaves the run incomplete too.
 
 **6. OS image.** `mr_config_id` is supplied by the (untrusted) host when the enclave is
 built, so code identity (step 7) needs one more thing to stand up: the guest OS reads its own quote at
@@ -592,8 +600,9 @@ of the KMS node that served the keys as `kms node`). Today both gateways name Ph
 Cloud's `phala` KMS, whose root key is the `ca_pubkey` listed at
 `https://cloud-api.phala.com/api/v1/kms`. The root key stays the same when the KMS is
 upgraded (new nodes are onboarded with the existing root keys); the node measurement
-does not. Nothing compares the root key to an approved list yet, so it is reported, not
-judged. The gateway derives no key from the KMS (it never calls `GetKey`); its TLS key
+does not. `pcverify` prints the KMS's name beside a root key it knows. Nothing compares the
+root key to an approved list yet, so for a gateway it is reported, not judged (for a
+provider, `-expect-kms-root` checks it). The gateway derives no key from the KMS (it never calls `GetKey`); its TLS key
 is generated inside the CVM by certbot. That key is kept on the `cert-data` volume,
 though, on the CVM's encrypted disk, and the disk key comes from the KMS. So whoever
 holds the KMS root keys and a copy of that disk could read it.

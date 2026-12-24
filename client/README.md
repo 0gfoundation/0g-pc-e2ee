@@ -53,6 +53,7 @@ cmd/
   sidecar/       # local sidecar binary (OpenAI-compatible proxy on localhost) — user-operated, no new trust party
   gateway/       # cloud-TEE gateway — SAME core, but SERVER-RUN + 0G-operated, runs in an attested CVM (adds one attested trust party)
   cvmid/         # init container shipped in the gateway image: publishes the CVM's identity to its sibling containers, then exits
+  certrevoke/    # operator tool: revoke a retired gateway release's certificates at the CA (../deploy/phala/blue-green.md) — run by a workflow, never deployed
   mockupstream/  # load-test FIXTURE (never deployed): a protocol-exact stand-in for the router, broker and provider enclave — see ../loadtest/
 sdk/
   go/            # in-process Go SDK (thin wrapper over core; shares the Go core)
@@ -174,7 +175,7 @@ auditors who would rather not run our binary.
 ```sh
 pcverify -provider 0x…            # a provider: DCAP quote + on-chain signer (trust-chain hops 2–5), then its hash-gated app-compose
 pcverify -gateway <domain>        # the cloud-TEE gateway: its /evidences bundle + served certificate
-pcverify cert -domain <domain> -archive <records> <cert_sha256>   # a certificate, long after: the archived gateway evidence (protocol/GATEWAY-EVIDENCE.md §6)
+pcverify cert -domain <domain> -archive <records> <cert_sha256>   # a certificate, long after: the archived gateway evidence and the CA's CRL (protocol/GATEWAY-EVIDENCE.md §6)
 pcverify record -environment <env> <app-compose.json>              # before a deploy: would a certificate issued now pass for this app-compose (its GATEWAY record in force)
 ```
 
@@ -250,6 +251,26 @@ identical across providers. They replaced a per-service baseline
 (`brokercompose.json`) that compared every provider's services against a deployment
 recorded in this repository; the registry records a whole compose per provider instead,
 reviewed once, so nothing here has to be released when a provider is admitted.
+
+**Which KMS holds the keys** is not in the compose, so the registry record says nothing
+about it: the same compose on another KMS has the same hash. The guest logs the KMS's root
+public key in RTMR3, and the run prints it (`kms root key`). `-expect-kms-root` makes it a
+check: a KMS known by name (`phala`, Phala Cloud's KMS of that slug;
+`evidence/kmsroot.go`) or the root public key itself, in hex. Any other KMS fails the run,
+and so does a provider whose log does not say.
+
+**Before acknowledging a new broker.** A new broker registers its signer on chain itself,
+which clears the acknowledgement, and the gateway seals nothing to it until it is
+acknowledged again. That is the moment to check it, and `-pre-ack` is for that run: a
+missing acknowledgement is printed and not counted, and every other check stands.
+
+```sh
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict -pre-ack   # PASS (PRE-ACK), exit 0: acknowledge it
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict            # then, once acknowledged: PASS, exit 0
+```
+
+`-strict` matters in both: without it a compose with no record is only an incomplete run
+(exit 3).
 
 0G's broker builds are **judged by their signed provenance at run time**
 (`provenance`): the build a provider runs now (below), and the build the controller

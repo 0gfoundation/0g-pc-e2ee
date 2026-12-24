@@ -76,7 +76,9 @@ var ErrNoEncryptedProvider = errors.New("no provider could be sealed to: forward
 // the answer to it must be an error someone sees, not the prompt in the clear.
 // Failures that say nothing about the provider (a quote that could not be
 // fetched, a chain read that failed, a malformed candidate) are not marked:
-// they may be how a model without an encrypted provider shows up.
+// they may be how a model without an encrypted provider shows up. Neither is a
+// provider that says on chain that its GPU is outside the TEE: it cannot be
+// sealed to, and claims nothing else.
 var ErrProviderRefused = errors.New("provider refused by verification")
 
 // ErrNoSealableProvider is the failure of a walk that had no candidate to try —

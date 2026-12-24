@@ -46,6 +46,9 @@ const (
 	AttestationIncomplete Status = "attestation_incomplete"
 	AttestationFailed     Status = "attestation_failed"
 	NoRecord              Status = "no_record"
+	// Revoked: a record passes, and the CA has revoked the certificate since (§6.4). One
+	// whose records do not pass keeps their status: see VerifyArchivedCert.
+	Revoked Status = "revoked"
 )
 
 // Step names, in order (§6.2).
@@ -108,6 +111,11 @@ type ArchiveConfig struct {
 	// OSImages are the approved OS images (§8 stand-in). Empty leaves V4 incomplete
 	// when the stand-in decides.
 	OSImages []OSImage
+	// Revocation, when set, checks the certificate against its CA's CRL (§6.4): leaf,
+	// and the rest of each record's certificate file. Nil: the status is the records'
+	// alone and CertResult.Revocation is nil (the §9 vectors). A run asked to skip the
+	// check sets SkipRevocation instead, so that the result says so.
+	Revocation func(leaf *x509.Certificate, chains [][]*x509.Certificate) RevocationCheck
 	// Registry, when set, checks a record against the registry (§8) for a certificate
 	// issued at issued (zero: the leaf embeds no SCT). It decides V4 and V6 for every
 	// certificate it covers; the stand-in decides the rest. Nil: the stand-in decides
@@ -149,6 +157,10 @@ type RecordResult struct {
 	// the registry's verdict, or nil for the stand-in.
 	ComposeApproval *registry.Verdict
 	OSImageApproval *registry.Verdict
+
+	// chain is the record's certificate file, leaf first, once V1 has found that it
+	// holds the certificate under test: what §6.4 builds the path to the CA from.
+	chain []*x509.Certificate
 }
 
 // CertResult is the verification of one certificate (§6.3).
@@ -156,6 +168,9 @@ type CertResult struct {
 	Domain, CertSHA256 string
 	Status             Status
 	Records            []RecordResult
+	// Revocation is the §6.4 check, when it ran: it needs a record holding the
+	// certificate, and ArchiveConfig.Revocation.
+	Revocation *RevocationCheck
 }
 
 // VerifyArchivedCert verifies the certificate with SHA-256 certSHA256 for domain from
@@ -185,7 +200,47 @@ func VerifyArchivedCert(fsys fs.FS, domain, certSHA256 string, cfg ArchiveConfig
 		res.Records = append(res.Records, verifyRecord(fsys, domain, certSHA256, q.Name(), cfg))
 	}
 	res.Status = certStatus(res.Records)
+	if cfg.Revocation != nil {
+		if leaf, chains := revocationInput(res.Records); leaf != nil {
+			rc := cfg.Revocation(leaf, chains)
+			res.Revocation = &rc
+			// The check only ever takes `attested` away. Revoked reads as "ours, and
+			// dealt with", which only a record can show: whoever hijacks the domain can
+			// get a certificate and revoke it, and most browsers go on accepting it, so
+			// revoking must not turn a failed certificate into a quieter status. The
+			// revocation itself is in res.Revocation whatever the status.
+			if res.Status == Attested {
+				switch {
+				case rc.State == RevocationRevoked:
+					res.Status = Revoked
+				case rc.State.Undecided():
+					// The status is what readers of a result act on, so it must not say
+					// attested for a certificate that may be revoked.
+					res.Status = AttestationIncomplete
+				}
+			}
+		}
+	}
 	return res, nil
+}
+
+// revocationInput is the certificate under test and the chain each record carries
+// beside it, from the records whose V1 found the certificate. Anyone can file a record,
+// so the chains are kept apart: §6.4 needs one of them to lead to a trusted CA, and
+// what another holds must not get in its way.
+func revocationInput(recs []RecordResult) (*x509.Certificate, [][]*x509.Certificate) {
+	var leaf *x509.Certificate
+	var chains [][]*x509.Certificate
+	for _, r := range recs {
+		if len(r.chain) == 0 {
+			continue
+		}
+		if leaf == nil {
+			leaf = r.chain[0]
+		}
+		chains = append(chains, r.chain[1:])
+	}
+	return leaf, chains
 }
 
 // certStatus aggregates record outcomes (§6.3).
@@ -272,6 +327,7 @@ func verifyRecord(fsys fs.FS, domain, certDir, quoteDir string, cfg ArchiveConfi
 		if c := hex.EncodeToString(certSum[:]); c != certDir {
 			return failf("filed under certificate %s but holds %s", certDir, c)
 		}
+		r.chain = chain
 		if q := hex.EncodeToString(quoteSum[:]); q != quoteDir {
 			return failf("filed under quote %s but holds %s", quoteDir, q)
 		}

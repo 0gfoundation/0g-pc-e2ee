@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,9 @@ type stubRegistry struct {
 	// the case a naive "only re-read when Stale" rule misses, since a within-TTL
 	// entry can still predate a rotation.
 	cached bool
-	err    error
+	// verifiability is the on-chain Service.verifiability of the cached-shaped reading.
+	verifiability string
+	err           error
 
 	// refresh, when set, is what a live RefreshSigner returns instead of the
 	// cached-shaped fields above — the shape of a benign rotation, where the stale
@@ -29,23 +32,24 @@ type stubRegistry struct {
 	refresh    *chain.Signer
 	refreshErr error
 
-	lookups  int
-	refreshs int
+	lookups  int32 // atomic: candidates are looked up side by side
+	refreshs int32
 }
 
 func (s *stubRegistry) AcknowledgedSigner(context.Context, string) (chain.Signer, error) {
-	s.lookups++
+	atomic.AddInt32(&s.lookups, 1)
 	if s.err != nil {
 		return chain.Signer{}, s.err
 	}
 	return chain.Signer{
 		Address: s.signer, Acknowledged: s.ack,
 		Stale: s.stale, Cached: s.cached || s.stale, // Stale implies Cached
+		Verifiability: s.verifiability,
 	}, nil
 }
 
 func (s *stubRegistry) RefreshSigner(ctx context.Context, providerAddr string) (chain.Signer, error) {
-	s.refreshs++
+	atomic.AddInt32(&s.refreshs, 1)
 	if s.refreshErr != nil {
 		return chain.Signer{}, s.refreshErr
 	}

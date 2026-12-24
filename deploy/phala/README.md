@@ -377,7 +377,9 @@ keep the key listed in `allowed_envs` and change the **value**, not the key:
 out until a deploy needs it is fine (its default is `false`). Every *successful* issuance for the same
 hostname counts against the 5-duplicate-certificates-per-week limit, and each
 fresh CVM issues again from an empty `cert-data` volume, so iterating on
-production directly can leave the hostname uncertifiable for days. Staging's
+production directly can leave the hostname uncertifiable for days
+(`deploy-side.sh` warns before creating a side when it looks spent;
+[blue-green.md](./blue-green.md#certificates-the-issuance-switch-and-rate-limits)). Staging's
 limits are far higher, and its certs are untrusted, so use them for smoke tests
 only. A staging run and the production run share `app_id`, and the served cert's
 issuer (LE staging vs real) is what tells them apart.
@@ -1129,7 +1131,7 @@ it can say:
 | `ZG_GATEWAY_ONCHAIN_ENFORCE` | on (as deployed), a provider the registry does not vouch for is skipped — but **unlike the boot-chain check above it still gets a record**, carrying the `no_match` that rejected it, because a stale earlier `pass` standing for the rest of its TTL while the gateway refuses that provider is the worse failure. So `verdicts.onchain_signer: "no_match"` stays readable under enforce, and a survey of hop 5 does not have to be taken from a warn-mode gateway the way a measurement survey does. |
 | `ZG_GATEWAY_RUNTIME_RELEASES` | on by default with `ZG_GATEWAY_ATTEST`: `verdicts.runtime_release` judges the broker build the provider's CVM runs now (below). Needs egress to `ghcr.io` and `tuf-repo-cdn.sigstore.dev`; set `false` for a CVM without it, which then reports `not_checked`. On its own it changes nothing about which provider is sealed to. A commented-out line in the compose. |
 | `ZG_GATEWAY_PROVIDER_REGISTRY` | `${DOMAIN}` (as deployed): which 0G Private Computer registry `verdicts.provider_record` reads (below) — an environment (`mainnet`, `staging`), or a domain pinned to one in `client/certcheck` (`router-api.0g.ai` → mainnet, `router-api-staging.0g.ai` → staging). Taken from the domain so the registry follows the certificate: a host cannot point a mainnet CVM at the staging registry without it serving the staging domain. A domain pinned to no environment leaves the check off, with a warning at startup; `provider_record` then reads `not_checked`. Reads the registry chain's public JSON-RPC (`evmrpc.0g.ai`, `evmrpc-testnet.0g.ai`) unless `ZG_GATEWAY_PROVIDER_REGISTRY_RPC_URL` names another. |
-| `ZG_GATEWAY_PROVIDER_ENFORCE` | **off** (as deployed). On, `runtime_release` and `provider_record` become a gate together (below): a candidate is sealed to only when both pass, and is skipped otherwise — including `no_baseline` and `unavailable`, fail-closed like `ZG_GATEWAY_ONCHAIN_ENFORCE`. Requires `ZG_GATEWAY_ATTEST`, `ZG_GATEWAY_ONCHAIN_ENFORCE` (the record is keyed by the router-supplied address, which only on-chain enforce binds to the enclave), `ZG_GATEWAY_RUNTIME_RELEASES` and a registry (`ZG_GATEWAY_PROVIDER_REGISTRY` resolving to an environment); the gateway refuses to start otherwise. A refused provider still has a record, with the verdicts that refused it. |
+| `ZG_GATEWAY_PROVIDER_ENFORCE` | **off** (as deployed). On, `runtime_release` and `provider_record` become a gate together (below): a candidate is sealed to only when both pass, and is skipped otherwise — including `no_baseline` and `unavailable`, fail-closed like `ZG_GATEWAY_ONCHAIN_ENFORCE`. Requires `ZG_GATEWAY_ATTEST`, `ZG_GATEWAY_ONCHAIN_ENFORCE` (the record is keyed by the router-supplied address, which only on-chain enforce binds to the enclave), `ZG_GATEWAY_RUNTIME_RELEASES`, `ZG_GATEWAY_WARM` and a registry (`ZG_GATEWAY_PROVIDER_REGISTRY` resolving to an environment); the gateway refuses to start otherwise. A refused provider still has a record, with the verdicts that refused it. It covers requests that are not sealed too (below). |
 
 **This endpoint does report verdicts, unlike the self-description above — and that is
 the intended difference.** There the gateway describes *itself*, so a verdict would be
@@ -1270,7 +1272,55 @@ deployment**: no provider's compose is admitted in either registry yet, and the 
 registry is not deployed, so enforcing would refuse the whole fleet. Turn it on once
 `zg_gateway_runtime_release_checks_total` and `zg_gateway_provider_record_checks_total`
 show `pass` for every provider being routed to, read off a gateway with it off, the way
-on-chain enforce was decided.
+on-chain enforce was decided, and the cleartext series below are clean.
+
+**It covers the requests that are not sealed as well.**
+A model outside `ZG_GATEWAY_SEAL_MODELS` goes to the router as it is and the router picks
+the provider, so the gateway cannot skip a candidate there. Instead, with
+`ZG_GATEWAY_WARM`, a sweep of its own verifies every provider the chain acknowledges, of
+every service type, whether or not the router's catalog lists it:
+
+- **Off, it only observes.** Each response is counted by the verdict on the provider in
+  its `X-Provider`, in `zg_gateway_cleartext_provider_checks_total{verdict}`, and the list
+  of providers that would be refused is logged at warn when it changes.
+- **On, the refused providers are named to the router** in `X-0G-Provider-Block`, added to
+  whatever the caller excluded; `0g/auto`'s model choice gets the same list. The router
+  still picks among the rest and still falls back. A model with no provider left answers
+  the router's 403 `provider_not_allowed`. The router takes 100 entries, so a caller
+  whose own list leaves no room for these gets its 400 `invalid_provider_header`.
+
+| Verdict | Meaning | Refused |
+|---|---|---|
+| `pass` | quote, on-chain signer, `provider_record` and `runtime_release` all pass | no |
+| `no_record` | the registry has no record for the compose it booted | yes |
+| `refuted` | a check went against it: signer, a record not in force, a build that is not a release | yes |
+| `unverified` | its service was read from the chain, and it could not be verified; one that passed keeps its `pass` for 15 minutes first | yes |
+| `supply_line` | the router's own API line, not a TEE deployment | no |
+| `gpu_outside_tee` | an SPML provider, or a `standard` one, which only forwards: by its on-chain `verifiability` its model does not run in a TEE | no |
+| `unknown` | the chain does not acknowledge it, or no sweep has read it from the chain yet | no |
+
+**Nothing is refused before the first sweep that can read the chain completes**: until then
+the gateway does not know who the providers are or which of them claim no TEE, and refusing
+every unsealed request would take the supply lines down too. That takes some seconds after a
+start, up to a minute or so while a provider does not answer for its quote. `/readyz` does
+not wait for it: it is about the sealed sweep, which this one runs beside and never holds
+up. Sealed requests are checked one by one and have no such gap.
+
+**A refused provider is verified again every 30 seconds**, not only at the next sweep
+(`ZG_GATEWAY_WARM`, 4 minutes), as long as the chain acknowledges it. So after a broker
+upgrade its unsealed requests come back within about that of its new signer being
+acknowledged, as its sealed ones do.
+
+**What an outage does.** The router's catalog: nothing, this does not read it. The chain,
+Intel's collateral or the registry: a provider that passed goes on passing for 15 minutes
+after its last verification, then is `unverified`; one that was refused stays refused, and
+a provider that claims no TEE stays one.
+
+**It is a rule for the router, not a proof.** The router could ignore the header, and
+`X-Provider` is its word. That is the trust a request that is not sealed already places in
+it; a prompt that must reach only a verified provider has to be sealed. **Before turning
+the switch on**, the `no_record`, `refuted` and `unverified` series must stay at zero, which
+takes a record for every TEE provider, those of unsealed models included.
 
 Smoke-test after deploying — `scripts/smoke-gateway.sh` runs this check, along with
 health, auth, sealed and streamed chat, passthrough and session stickiness, in one go
@@ -1784,7 +1834,13 @@ and warmer liveness).
   outcome other than `ok`/`ok_stale` is now a skipped candidate. The negatives are
   counted apart because they need different responses — `mismatch`/`not_acknowledged`
   are verdicts about the provider and are what enforce is for, while `lookup_failed` is
-  our own chain RPC. A 30s cooldown after a failed lookup keeps an ongoing outage from
+  our own chain RPC. `gpu_outside_tee` is an SPML or `standard` provider, skipped by
+  design: nothing is wrong with it, but the router offers it for a model this gateway
+  seals. It is excluded from the previews that follow, so that it does not take a TEE
+  provider's place; a model with such providers only counts as one without encryption, so
+  a caller that sent `X-0G-Encrypted-Transit: preferred` is served in the clear, but only
+  once the router has said that it has no other provider. Any other answer fails the
+  request. `0g/auto` passes over such a model for a request that must be sealed. A 30s cooldown after a failed lookup keeps an ongoing outage from
   costing every request the retry budget, so watch `lookup_failed` together with
   `warmer_signer_refreshes_total{result="failed"}` — the warmer's read is forced past
   the cache and the grace window, which makes it the leading indicator of the two.

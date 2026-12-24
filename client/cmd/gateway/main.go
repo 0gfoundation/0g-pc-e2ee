@@ -504,6 +504,12 @@ func main() {
 	// record by) or -attest off (nothing verified).
 	providerIdentities := built.ProviderIdentities()
 
+	cleartextProviders, err := built.CleartextProviders(logger)
+	if err != nil {
+		logger.Error(err.Error())
+		exit(1)
+	}
+
 	// Start the background quote-cache warmer (a no-op unless -warm is set) so
 	// requests hit a warm cache instead of paying the DCAP verify inline; stop it
 	// on shutdown before the process exits.
@@ -541,6 +547,8 @@ func main() {
 				sealModels:     sealModelsList,
 				autoClassifier: *autoClassifier,
 				autoRetry:      *autoRetry,
+				providers:      cleartextProviders,
+				noneSealable:   built.NoneSealable(),
 			}),
 			withQuoter(quoter)))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
@@ -767,6 +775,12 @@ type entryPolicy struct {
 	autoClassifier string
 	// autoRetry turns on the "0g/auto" retry (-auto-retry; autoretry.go).
 	autoRetry bool
+	// providers checks the providers of requests forwarded unsealed
+	// (cleartextproviders.go). nil: no check.
+	providers route.CleartextProviders
+	// noneSealable tells the providers nothing can be sealed to, for the model
+	// "0g/auto" chooses (autoroute.go). nil: not told apart.
+	noneSealable func(ctx context.Context, addresses []string) bool
 	// catalogCacheTTL is how long a public catalog read is reused (catalogcache.go).
 	//
 	// ZERO MEANS defaultCatalogCacheTTL, not "off". That reads backwards for a
@@ -1006,7 +1020,7 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// a cached response that carried its own marker would be a second place the
 	// cleartext claim is made, and the one that could go stale.
 	sealingOn := policy.sealingOn()
-	routerProxy := newRouterProxy(routerTarget, logger)
+	routerProxy := checkCleartextProviders(newRouterProxy(routerTarget, logger), policy.providers)
 	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, dropInformational(routerProxy))
 	// The catalog's `e2ee` field is written UNDER the cache (catalogstamp.go), so
 	// a cached body is stamped once per fill.
@@ -1084,6 +1098,8 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	auto := newAutoRouter(routerTarget, policy.sealModels, policy.autoClassifier, logger)
 	if auto != nil {
 		auto.retry = policy.autoRetry
+		auto.providers = policy.providers
+		auto.noneSealable = policy.noneSealable
 	}
 	gated.Handle("/", policy.sealModels.dispatchAuto(sealed, passthrough, auto))
 	// The body-read bound sits INSIDE the cap, so its clock starts when a slot is

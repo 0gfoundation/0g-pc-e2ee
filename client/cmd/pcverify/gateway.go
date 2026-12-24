@@ -34,6 +34,7 @@ type gatewayConfig struct {
 	noCloudAPI         bool
 	noEndpointCompose  bool
 	noDNSDiscovery     bool
+	noRevocation       bool
 	osImagesPath       string
 	expectComposePath  string
 	releases           int
@@ -124,6 +125,10 @@ func newEvidenceChecker(ctx context.Context, out io.Writer, g gatewayConfig) (*e
 		NoEndpointCompose: g.noEndpointCompose,
 		NoDNSDiscovery:    g.noDNSDiscovery,
 	}
+	cfg.Revocation = evidence.SkipRevocation
+	if !g.noRevocation {
+		cfg.Revocation = evidence.NewRevocationChecker(evidence.RevocationOptions{})
+	}
 	if p := strings.TrimSpace(g.osImagesPath); p != "" {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -206,13 +211,21 @@ func newEvidenceChecker(ctx context.Context, out io.Writer, g gatewayConfig) (*e
 //
 // This is the distinction exit code 3 exists to carry: "nothing I checked was wrong"
 // is a weaker claim than "I checked everything", and a gate that reads only
-// zero/non-zero cannot tell them apart. Deliberate skips count — -releases 0 and
-// -no-dns-discovery are choices to check less, not reasons to call a run complete.
+// zero/non-zero cannot tell them apart. Deliberate skips count — -releases 0,
+// -no-dns-discovery and -no-revocation are choices to check less, not reasons to call a run complete.
 func incompleteReason(rep evidence.Report, expect expectSource) string {
 	// The OS image grounds step 7: without it, compose_hash is a register the
 	// untrusted host wrote. An empty allowlist reports "not pinned" and passes.
 	if !rep.OSImage.Configured {
 		return "the OS image was not pinned"
+	}
+	// A revoked certificate fails Pass; one whose status could not be decided, or was
+	// not looked up, is a check that did not run.
+	switch rc := rep.Revocation; {
+	case rc == nil || rc.State == evidence.RevocationSkipped:
+		return "the served certificate was not checked for revocation by its CA"
+	case rc.State == evidence.RevocationUnknown:
+		return "whether the CA revoked the served certificate could not be decided"
 	}
 	// Mirrors reportCodeIdentity's branches, in its order.
 	code := rep.Code
@@ -333,6 +346,17 @@ func reportGateway(ctx context.Context, out io.Writer, ec evidenceChecker, domai
 		fmt.Fprintf(out, "%s chain trust        %v (waived: -allow-untrusted-cert)\n", mark(true), rep.ChainTrustErr)
 	default:
 		fmt.Fprintf(out, "%s chain trust        %v\n", mark(false), rep.ChainTrustErr)
+	}
+	// The served certificate against its CA's CRL (GATEWAY-EVIDENCE §6.4): a release
+	// that has been retired has its certificates revoked, so a revoked one is a fail.
+	switch rc := rep.Revocation; {
+	case rc == nil:
+	case rc.State == evidence.RevocationRevoked:
+		fmt.Fprintf(out, "%s revocation         %s\n", mark(false), rc.Detail)
+	case rc.State == evidence.RevocationClear:
+		fmt.Fprintf(out, "%s revocation         %s\n", mark(true), rc.Detail)
+	default:
+		fmt.Fprintf(out, "- revocation         %s\n", rc.Detail)
 	}
 
 	// Step 6 — the OS image that enforces step 7's binding. The boot-chain registers
@@ -492,7 +516,7 @@ func reportCodeIdentity(out io.Writer, code evidence.CodeIdentity, expect expect
 	case code.BootErr != nil:
 		fmt.Fprintf(out, "  key provider     not read: %v\n", code.BootErr)
 	default:
-		reportKeyProvider(out, code.Boot)
+		reportKeyProvider(out, code.Boot, nil)
 	}
 
 	if code.NoSource {

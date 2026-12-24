@@ -435,6 +435,23 @@ var (
 		Namespace: namespace, Subsystem: subsystem, Name: "provider_enforce_refusals_total",
 		Help: "Candidates refused under provider enforce, by the check that did not pass (runtime_release, provider_record).",
 	}, []string{"check"})
+	// Requests this gateway did not seal, by the verdict on the provider the router says
+	// answered (route/cleartext.go). Under its enforce, anything refused here
+	// (no_record, refuted, unverified) is a router that did not honour the block list.
+	cleartextProviders = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "cleartext_provider_checks_total",
+		Help: "Cleartext responses by the verdict on the provider that served them " +
+			"(pass|no_record|refuted|unverified|supply_line|gpu_outside_tee|unknown).",
+	}, []string{"verdict"})
+	// The on-chain providers those requests can reach, by the same verdict, as of the check's
+	// last sweep.
+	// The counter above cannot show a provider being refused: under enforce it stops
+	// serving, which is what nothing being wrong looks like there.
+	cleartextFleet = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "cleartext_providers",
+		Help: "Providers the chain acknowledges, by the last sweep's verdict on them for cleartext requests " +
+			"(pass|no_record|refuted|unverified|gpu_outside_tee).",
+	}, []string{"verdict"})
 	// The compose a provider's CVM booted against its record in the registry
 	// (route/providerrecord.go), whether or not provider enforce acts on it. Counted once per
 	// quote verification and provider, however many requests share that verification, when
@@ -458,10 +475,15 @@ var (
 	// warn mode this counter is the baseline that says whether enforce can be
 	// turned on at all; after that, a nonzero mismatch rate is the alert-worthy
 	// signal, since it means a quote-bound signer disagreed with the chain.
+	// gpu_outside_tee is neither: the chain says the provider's model does not run in a
+	// TEE (SPML or standard), and it is skipped in both modes, counted once per candidate
+	// dropped. A steady rate means requests for a model only such providers serve, "0g/auto"
+	// ones it is ranked first for included, or a router that does not honour their exclusion
+	// (route/sealable.go).
 	onchainGrounding = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "onchain_grounding_total",
 		Help: "On-chain signer grounding attempts by outcome " +
-			"(ok|ok_stale|mismatch|not_acknowledged|lookup_failed).",
+			"(ok|ok_stale|mismatch|not_acknowledged|lookup_failed|gpu_outside_tee).",
 	}, []string{"outcome"})
 	onchainRevalidations = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "onchain_revalidations_total",
@@ -500,7 +522,7 @@ var (
 	}, []string{"result"})
 	warmerProviderRefresh = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_provider_refreshes_total",
-		Help: "Per-provider warmer refreshes by result (ok|endpoint_failed|verify_failed).",
+		Help: "Per-provider warmer refreshes by result (ok|endpoint_failed|verify_failed|gpu_outside_tee).",
 	}, []string{"result"})
 	warmerSignerRefresh = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_signer_refreshes_total",
@@ -547,7 +569,7 @@ func init() {
 		previewAttempts, previewCalls, previewDuration, previewRetrySuppressed,
 		upstreamAttempts, upstreamDuration, streamTTFF, candidateFallbacks, keyRefreshes, walkBudgetExhausted,
 		signatureFetchCalls, signatureFetchDuration,
-		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals,
+		quoteVerify, quoteVerifyDuration, quoteCache, measurementUntrusted, runtimeRelease, providerRecord, providerOSRecord, providerEnforceRefusals, cleartextProviders, cleartextFleet,
 		onchainGrounding, onchainRevalidations,
 		proxyHeaders,
 		logPushBatches, logPushDropped,
@@ -755,9 +777,18 @@ func ProviderRecord(verdict string) { providerRecord.WithLabelValues(verdict).In
 // the decision.
 func ProviderOSRecord(verdict, list string) { providerOSRecord.WithLabelValues(verdict, list).Inc() }
 
+// CleartextProvider counts one cleartext response by the verdict on the provider that
+// served it (route/cleartext.go).
+func CleartextProvider(verdict string) { cleartextProviders.WithLabelValues(verdict).Inc() }
+
+// CleartextFleet records how many providers the last sweep left under a verdict.
+func CleartextFleet(verdict string, n int) {
+	cleartextFleet.WithLabelValues(verdict).Set(float64(n))
+}
+
 // OnChainGrounding records the outcome of one on-chain signer-grounding attempt.
 // outcome is a fixed low-cardinality label: ok, ok_stale, mismatch,
-// not_acknowledged, or lookup_failed.
+// not_acknowledged, lookup_failed, or gpu_outside_tee.
 func OnChainGrounding(outcome string) { onchainGrounding.WithLabelValues(outcome).Inc() }
 
 // ProxyHeader counts one connection to the listen port by its PROXY protocol

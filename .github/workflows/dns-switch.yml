@@ -14,9 +14,11 @@ name: DNS switch
 # waits for an approval before it is handed the token.
 #
 # And before any of that: only a repository ADMIN may run this at all. Anyone with
-# write access can dispatch a workflow, so the plan job asks the API for the
-# triggering account's permission on this repository and refuses anything but
-# admin (organization owners are admins). That check lives in this file, so it
+# write access can dispatch a workflow, and re-run one an admin dispatched, which
+# keeps github.actor as the admin. So the plan job asks the API for the permission of
+# github.triggering_actor, whoever started this attempt, and refuses anything but
+# admin (organization owners are admins); the run job asks again, because a re-run of
+# that job alone does not run plan. That check lives in this file, so it
 # holds only while this file on main cannot be edited past review — branch
 # protection on main is what makes it binding, and the environments' required
 # reviewers remain the gate that does not depend on this file at all.
@@ -29,7 +31,7 @@ name: DNS switch
 #
 # Called from phala-deploy.yml (for `acme <side>` before a side is created, and
 # `acme live` to hand issuance back when that deploy fails), the
-# same checks hold: github.actor is still whoever dispatched that run, and the run
+# same checks hold: the github context is that run's, and the run
 # job still waits for dns-<target>'s approval. The caller must pass `secrets:
 # inherit`, or CF_API_TOKEN reads empty here even after that approval. A call's inputs are plain strings,
 # not choices, so the plan job validates every one of them itself.
@@ -124,7 +126,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           PROBE_URL: ${{ inputs.probe_url }}
           NO_VERIFY: ${{ inputs.no_verify }}
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ github.triggering_actor }} # who started this attempt; actor is who started the first
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -174,6 +176,20 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ needs.plan.outputs.environment }}
     steps:
+      # Again, before anything else in the job that is handed the secrets: a re-run of
+      # this job alone does not run plan again.
+      - name: Admins only
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          permission="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq .permission)" \
+            || { echo "::error::could not read ${ACTOR}'s permission on ${REPO}; refusing"; exit 1; }
+          [ "$permission" = admin ] \
+            || { echo "::error::${ACTOR} has '${permission}' on ${REPO}; only an admin may run the DNS switch"; exit 1; }
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

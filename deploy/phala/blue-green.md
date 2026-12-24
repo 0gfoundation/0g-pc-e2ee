@@ -483,13 +483,38 @@ Rule of thumb: **the issuance switch should rest on whichever side is live**,
 borrowed only for the minutes it takes the standby to issue.
 
 **Let's Encrypt limits (README repeats these).** The binding limit is **5
-duplicate certificates per exact hostname per rolling week**. Each fresh CVM
-issues once from an empty `cert-data` volume, so you can stand up ~5 fresh CVMs
-for `router-api.0g.ai` per week. A real cutover costs ~1 issuance and is well
-within budget; what burns it is **re-building a side repeatedly against the
-production hostname while iterating**. When iterating, test on the staging CA
-(`ACME_STAGING=true` in that side's compose — untrusted certs, high limits) and
-switch to the production compose only once it works.
+duplicate certificates per exact hostname per rolling week**, for any account.
+It is a bucket of 5 that refills one every 34 hours, so after a burst of 5 the
+next comes a day and a half later, not a week. Every side serves the same
+hostname, so new sides, retried deploys and renewals (made only by the side the
+issuance switch points at) draw on the same bucket. Each fresh CVM issues once from an empty `cert-data` volume, so you
+can stand up ~5 fresh CVMs for `router-api.0g.ai` per week. A real cutover costs
+~1 issuance and is well within budget; what burns it is **re-building a side
+repeatedly against the production hostname while iterating**. When iterating,
+test on the staging CA (`ACME_STAGING=true` in that side's compose — untrusted
+certs, high limits) and switch to the production compose only once it works.
+
+Let's Encrypt has no way to ask what is left; it tells you by refusing an order.
+So before it creates anything, `deploy-side.sh` replays the hostname's
+certificates in Certificate Transparency through that bucket, and **warns,
+without refusing**, when this deploy would take the last one or none is left,
+with the time the next comes back. The deploy workflow raises that warning as an
+annotation on the run. A dry run reports it too, even one refused because the
+side still has its previous CVM. The certificates come from the CT history
+[0g-pc-records](https://github.com/0gfoundation/0g-pc-records) keeps (every one
+since 2026-12-16, expired ones too), plus Cert Spotter for the minutes since its
+last update. Cert Spotter alone would not do: it lists unexpired certificates
+only, and with 6-day certificates that is less than the week the bucket takes to
+refill. The replay starts from an empty bucket, so it can read too low but not
+too high, and once a quiet spell has filled the bucket it is exact. That holds
+while the history keeps up: if its monitor stops, what expires meanwhile is in
+neither list, so when Cert Spotter lists a certificate issued over 6 hours ago
+that the history lacks, the run says the figure may read high. When the history
+cannot be read at all it falls back to Cert Spotter and says the figure may read
+low. It is still an estimate: a certificate issued in the last few minutes may
+not be in the logs yet, and an ARI renewal, which Let's Encrypt exempts, is
+counted anyway. Mainnet came closest on 2026-11-22: four certificates in about
+three hours left about 0.2 in the bucket.
 
 ## Cutover
 
@@ -573,6 +598,8 @@ repository admin:
 2. **Two environments** (Settings → Environments), `dns-staging` and `dns-mainnet`,
    each with:
    - secret `CF_API_TOKEN` — the token above;
+   - secret `ACME_REVOKE_KEY`, for **Certificate revoke** only
+     ([Revoking a retired release's certificates](#revoking-a-retired-releases-certificates));
    - *Deployment branches and tags*: `main` only;
    - *Required reviewers*, and *Allow administrators to bypass* cleared. Every run —
      `status` and dry runs included — then waits for an approval before it is
@@ -587,9 +614,9 @@ repository admin:
    left in those keys. Locally, the same file, with the token in `secrets.env`
    ([below](#running-it-locally)): `./switch.sh --env-file env/mainnet.env status`.
 4. **Admins only.** The workflow refuses to run — any command, `status`
-   included — unless the account that triggered it has *admin* on this repository
-   (organization owners do), and refuses if it cannot look that up. Anyone with write
-   access can dispatch a workflow, so this is checked in the workflow itself, which
+   included — unless the account that started it, or that re-runs it, has *admin* on
+   this repository (organization owners do), and refuses if it cannot look that up.
+   Anyone with write access can dispatch a workflow, or re-run an admin's, so this is checked in the workflow itself, which
    makes it binding only while `main` cannot be changed past review: keep branch
    protection on `main`. The environments' required reviewers are the
    gate that holds regardless.
@@ -852,6 +879,92 @@ the platform built something other than what was asked for.
 The previous release's record stays until no CVM runs it: retire it (delete its
 line, label `registry-retire`) in a later pull request, after the old side is
 deleted and the rollback window has passed.
+Then revoke its certificates, below.
+
+### Revoking a retired release's certificates
+
+A certificate stays valid for up to 90 days, long after its CVM is deleted and its
+record retired. Its key was made in that CVM and is gone with it, but nothing public
+says so until the CA revokes the certificate: then its CRL does, `pcverify cert`
+reports it as `revoked`
+([GATEWAY-EVIDENCE.md §6.4](../../protocol/GATEWAY-EVIDENCE.md)), and browsers that
+check stop accepting it.
+
+[`.github/workflows/cert-revoke.yml`](../../.github/workflows/cert-revoke.yml) does
+it: Actions → **Certificate revoke** → *Run workflow*. In this order:
+
+1. the old side's CVM is deleted, and the rollback window has passed;
+2. its GATEWAY record is retired, and the retirement is final on chain;
+3. **Certificate revoke** with the release's compose hash in `composes`, as a dry run
+   (the default): the summary lists each certificate and what would happen to it;
+4. the same with `dry_run` cleared.
+
+With neither `composes` nor `certs` a dry run reports on every unexpired certificate
+the records have for the domain, which is how to see what is left to revoke.
+
+**What it refuses.** One certificate it must not revoke stops the whole run before
+anything is changed:
+
+- one being served now, at the public name or by any side, the standby included. A
+  precertificate counts as its certificate. The live side must answer; another side
+  that does not is reported and passed over, since that is what a deleted one looks
+  like (but see `accept_undecided`). With several instances on a side
+  ([below](#scaling-one-side-replicas)) only the one that answered is seen, so do not
+  rely on this check for them;
+- one whose release has a record in force, or on its way, or cannot be looked up;
+- one whose release is unproven (no evidence on file, from before the records began, or
+  evidence that fails a step, such as an OS image no longer approved), or that nothing
+  says is retired: the registry is not deployed, which is mainnet today, has no record of
+  the release at all, or holds one still in force in an earlier deployment of it only.
+  When its records name several releases, all of them have to be retired.
+  `accept_undecided` revokes those all the same: check yourself that no CVM holds them.
+  It lifts neither of the refusals above. Nothing but the side itself could then say it
+  still serves the certificate, so every side with an address in DNS has to answer, or be
+  named in `gone` once you have checked that its CVM is deleted;
+- one that covers other names (a wildcard over the domain) or comes from another CA;
+- any, while the issuance switch is not on the live side: a deployment is using it.
+
+A release in `composes` that no unexpired certificate on file belongs to fails the run
+too, so a mistyped hash does not look like a success.
+
+**How it is allowed to.** Each side's certificate belongs to an ACME account that only
+existed in its CVM. A CA also takes a revocation from any other account that proves it
+controls the domain, so [`certrevoke`](../../client/cmd/certrevoke) orders a certificate,
+answers the order's dns-01 challenge, and stops there: the order is never finalized, so
+nothing is issued and no issuance limit is touched. For the challenge it lends the
+issuance switch to a record of its own, `_acme-challenge.<DOMAIN>.ops.<DZ>`, for about
+two minutes, and puts it back before it revokes anything. A side that tries to renew in
+those minutes fails and retries later. Before it exits it deactivates the
+authorization, which could otherwise be used to issue.
+
+Cancelling a run stops it between two certificates and gives the switch back; the
+certificates already revoked stay revoked. If a run is killed the workflow's restore step puts the switch back. If `switch.sh status`
+ever shows the issuance switch on an `.ops.` name with no run in progress,
+`./switch.sh acme live` does.
+
+**One-time setup**, by whoever manages the `dns-staging` and `dns-mainnet`
+environments: an ACME account is a key pair, so make one, and store the private key in
+both as the secret `ACME_REVOKE_KEY`. No email or registration is needed; the first run
+registers it.
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out acme-revoke.pem
+gh secret set ACME_REVOKE_KEY --repo 0gfoundation/0g-pc-e2ee --env dns-staging < acme-revoke.pem
+gh secret set ACME_REVOKE_KEY --repo 0gfoundation/0g-pc-e2ee --env dns-mainnet < acme-revoke.pem
+rm acme-revoke.pem
+```
+
+Losing it costs nothing: make another. By itself the key can do nothing to the domain;
+it also takes the Cloudflare token. If the domain ever gets a CAA record that names
+accounts (`accounturi`), this account has to be on it, or its challenge is refused.
+
+Locally, with a checkout of 0g-pc-records' `evidence` branch:
+
+```sh
+cd client
+CF_API_TOKEN=… go run ./cmd/certrevoke -env-file ../deploy/phala/env/staging.env \
+  -archive ../../0g-pc-records -compose <hash>        # add -apply, with ACME_REVOKE_KEY="$(cat key.pem)"
+```
 
 ### Running it locally
 

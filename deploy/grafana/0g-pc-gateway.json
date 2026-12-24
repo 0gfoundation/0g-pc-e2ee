@@ -4108,13 +4108,232 @@
       "description": "The provider's guest OS image looked up as a PROVIDER_OS_IMAGE record in the 0G Private Computer registry, labelled with what the built-in allowlist (hop 3) said about the same quote. Observe only: the allowlist decides. Registry pass with allowlist pass is agreement; any series where one is pass and the other is not is a disagreement, logged at warn."
     },
     {
+      "id": 116,
+      "type": "stat",
+      "title": "TEE providers that do not pass",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 122,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max(sum by (instance_id) (zg_gateway_cleartext_providers{verdict=~\"no_record|refuted|unverified\", service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}))",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.001
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Providers the chain acknowledges that claim a TEE deployment and do not pass the provider checks (no_record, refuted, unverified), as of the check's last sweep; the highest replica. Should be 0. Under ZG_GATEWAY_PROVIDER_ENFORCE these are the ones kept out of routing. The warn log names them."
+    },
+    {
+      "id": 117,
+      "type": "timeseries",
+      "title": "Providers by verdict",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 122,
+        "w": 8,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (verdict) (zg_gateway_cleartext_providers{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"})",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "{{verdict}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Every provider the chain acknowledges, by the verdict of the check's last sweep; the highest replica. gpu_outside_tee is SPML or standard: it claims no TEE, and is not judged."
+    },
+    {
+      "id": 118,
+      "type": "timeseries",
+      "title": "Requests not sealed, by verdict on the serving provider",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 122,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (verdict) (rate(zg_gateway_cleartext_provider_checks_total{service=~\"$service\", env=~\"$env\", instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "range": true,
+          "refId": "A",
+          "legendFormat": "{{verdict}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Responses to requests this gateway did not seal, by the verdict on the provider in X-Provider. Under ZG_GATEWAY_PROVIDER_ENFORCE no_record, refuted and unverified should be 0: the router was told not to use those."
+    },
+    {
       "id": 23,
       "type": "row",
       "title": "Warmer & DCAP collateral",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 122,
+        "y": 128,
         "w": 24,
         "h": 1
       },
@@ -4130,7 +4349,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 123,
+        "y": 129,
         "w": 6,
         "h": 6
       },
@@ -4197,7 +4416,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 123,
+        "y": 129,
         "w": 9,
         "h": 6
       },
@@ -4285,7 +4504,7 @@
       },
       "gridPos": {
         "x": 15,
-        "y": 123,
+        "y": 129,
         "w": 9,
         "h": 6
       },
@@ -4373,7 +4592,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 129,
+        "y": 135,
         "w": 12,
         "h": 8
       },
@@ -4458,7 +4677,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 137,
+        "y": 143,
         "w": 24,
         "h": 1
       },
@@ -4474,7 +4693,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 138,
+        "y": 144,
         "w": 8,
         "h": 6
       },
@@ -4551,7 +4770,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 138,
+        "y": 144,
         "w": 8,
         "h": 6
       },
@@ -4628,7 +4847,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 138,
+        "y": 144,
         "w": 8,
         "h": 6
       },
@@ -4803,6 +5022,6 @@
   "timezone": "browser",
   "title": "0G-PC Gateway",
   "uid": "0g-pc-gateway",
-  "version": 12,
+  "version": 13,
   "weekStart": ""
 }

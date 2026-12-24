@@ -181,6 +181,20 @@ provider or the *readings*. Two rules follow, both enforced in `client/route`:
   [What is *not* in the trust chain](#what-is-not-in-the-trust-chain), not
   fastidiousness.
 
+One reading refuses a provider that passes the comparison, in warn mode as well: a
+`Service.verifiability` of `SPML`, or of `standard`. An SPML provider's answers are checked by sampled
+audit, not by where they were computed. Its broker is an enclave with a good quote and an
+acknowledged signer, so hops 3–5 all hold, but the GPU behind it is outside the TEE, and a
+prompt sealed to the broker is opened there. The quote covers the broker alone and cannot
+say so; the chain does. A `standard` provider only forwards to somebody else's API, and
+claims no TEE at all. Nothing is sealed to either (`gpu_outside_tee`), and
+`GET /v1/providers/{address}/identity` reports nothing about them.
+
+None of these hops cover a request the gateway does not seal: the router picks its
+provider and reads its prompt. The gateway can still keep such a request off a TEE
+provider that does not pass (`client/route/cleartext.go`), by naming it to the router;
+that binds an honest router and proves nothing about a dishonest one.
+
 The consequence for the layers above: under enforce, grounding cannot silently
 lapse, so a panel labelling the provider address *proven* can say so from the mode
 alone rather than carrying a per-request grounding flag.
@@ -427,7 +441,10 @@ walks hops 2–5 for one provider in a single command — DCAP-verify its quote
 against its acknowledged on-chain `teeSignerAddress`. Use it as the pre-enable gate
 before flipping the sidecar/gateway into `-attest` / `-onchain`. The provider's
 endpoint is read from the chain (`Service.url`), so only `-provider` is required.
-`-no-quote` restricts the run to the on-chain hop.
+`-no-quote` restricts the run to the on-chain hop. `-pre-ack` leaves a missing
+acknowledgement out of the verdict, for checking a new broker before acknowledging it, and
+`-expect-kms-root` requires the CVM's keys to come from a given KMS
+([`client/README.md`](../../client/README.md#checking-the-trust-chain-yourself)).
 
 It then reads one thing beyond the hops: the provider's `app-compose`, gated on the
 `compose_hash` its verified quote binds. Hop 3 pins the OS and stops there, so this is
