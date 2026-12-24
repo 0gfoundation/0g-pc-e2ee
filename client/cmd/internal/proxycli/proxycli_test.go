@@ -2,11 +2,8 @@ package proxycli
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -484,73 +481,27 @@ func TestEnvIntEmptyIsUnset(t *testing.T) {
 	}
 }
 
-func TestTeeLinesDisabledByDefault(t *testing.T) {
-	t.Setenv("ZG_TEST_TEETLS_LINES_FILE", "")
+func TestTeeDiscoveryRequiresTrust(t *testing.T) {
+	t.Setenv("ZG_TEST_TEETLS", "false")
 	f := RegisterFlags(flag.NewFlagSet("t", flag.ContinueOnError), "ZG_TEST", ":0", route.DefaultRouterURL)
-	if *f.teeLines != "" {
-		t.Fatal("unexpected default TeeTLS policy")
+	if *f.teeDiscovery {
+		t.Fatal("unexpected default TeeTLS discovery")
 	}
-}
-
-func TestTeeOnlyWarmerWithoutChain(t *testing.T) {
-	path := t.TempDir() + "/lines.json"
-
-	policy := strings.NewReplacer("BOOT", strings.Repeat("1", 96), "HASH", strings.Repeat("2", 64)).Replace(`[{
-        "address":"0x0000000111111111111111111111111111111111",
-        "endpoint":"https://127.0.0.1:1",
-        "mrtd":"BOOT","rtmr1":"BOOT","rtmr2":"BOOT","compose_sha256":"HASH",
-        "vendors":{"vendor":["HASH"]}
-    }]`)
-	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
-		t.Fatal(err)
-	}
-	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	f := RegisterFlags(fs, "ZG_TEST", ":0", "http://127.0.0.1:1")
-	if err := fs.Parse([]string{"-attest", "-verify-responses", "-warm", "-runtime-releases=false", "-teetls-lines-file", path}); err != nil {
-		t.Fatal(err)
-	}
-	b := f.Build("test", testLogger())
-	if b.resolver != nil || b.warmInterval != defaultWarmInterval || b.Readiness() == nil {
-		t.Fatal("TeeTLS warmer should work without a chain resolver")
-	}
-	stop := b.StartWarmer(testLogger())
-	defer stop()
-	deadline := time.Now().Add(3 * time.Second)
-	for b.router.WarmState().At.IsZero() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if state := b.router.WarmState(); state.Total != 1 || state.Ready != 0 || b.Readiness()() == nil {
-		t.Fatalf("expected one unreachable local endpoint: %+v", state)
-	}
-}
-
-func TestStagingTeePolicy(t *testing.T) {
-
-	raw := strings.NewReplacer("BOOT", strings.Repeat("1", 96), "HASH", strings.Repeat("2", 64)).Replace(`[{
-  "address":"0x0000000111111111111111111111111111111111",
-  "endpoint":"https://line.example.org",
-  "mrtd":"BOOT","rtmr1":"BOOT","rtmr2":"BOOT","compose_sha256":"HASH",
-  "vendors":{"vendor":["HASH"]}
- }]`)
-	pin := func(policy string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(policy))) }
-
-	const args = "-attest -verify-responses -warm -onchain -onchain-enforce -provider-registry "
-	for _, c := range []struct{ name, policy, hash, args, want string }{
-		{"staging", raw, pin(raw), args + "router-api-staging.0g.ai", ""},
-		{"mainnet", raw, pin(raw), args + "router-api.0g.ai", "requires the staging"},
-		{"missing pin", raw, "", args + "staging", "invalid TeeTLS policy"},
-		{"changed policy", raw + " ", pin(raw), args + "staging", "invalid TeeTLS policy"},
-
-		{"two sources", raw, pin(raw), args + "staging -teetls-lines-file /unused", "one TeeTLS policy source"},
+	const args = "-teetls -attest -warm -onchain -onchain-enforce -provider-registry staging -runtime-releases"
+	for _, tc := range []struct {
+		name, args string
+		ok         bool
+	}{
+		{"enforced", args + " -verify-responses -provider-enforce", true},
+		{"no registry gate", args + " -verify-responses", false},
+		{"no signatures", args + " -provider-enforce -verify-responses=false", false},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildProviderEnforceRefusesUnsafeCombinations$")
-			cmd.Env = append(os.Environ(), "PROXYCLI_BUILD_ARGS="+c.args,
-				"ZG_TEST_TEETLS_POLICY_B64="+base64.StdEncoding.EncodeToString([]byte(c.policy)),
-				"ZG_TEST_TEETLS_POLICY_SHA256="+c.hash)
+			cmd.Env = append(os.Environ(), "PROXYCLI_BUILD_ARGS="+tc.args)
 			out, err := cmd.CombinedOutput()
-			if (c.want == "" && err != nil) || (c.want != "" && (err == nil || !strings.Contains(string(out), c.want))) {
-				t.Fatalf("startup result %v: %s", err, out)
+			if (err == nil) != tc.ok || err != nil && !strings.Contains(string(out), "-teetls requires") {
+				t.Fatalf("%v %s", err, out)
 			}
 		})
 	}

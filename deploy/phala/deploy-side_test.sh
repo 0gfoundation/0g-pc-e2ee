@@ -584,28 +584,20 @@ fresh; EXTRA_ENV=(CVM_REQUIRED_KEYS=ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_GATEWAY_
 run b --compose "$COMPOSE" --dry-run
 expect_err "…and refused once required" "ZG_GATEWAY_CLIENT_IP_KEY is required"
 
-# Synthetic policy bytes exercise deployment wiring. Gateway tests validate the JSON.
-tee_compose="$WORK/teetls.yml"
-cp "$COMPOSE" "$tee_compose"
-printf '      - "ZG_GATEWAY_TEETLS_POLICY_SHA256=%s"\n' "$(printf '[]' | sha256sum | cut -d' ' -f1)" >>"$tee_compose"
+# Discovery depends on the staging switch, never a secret or a local policy.
 tee_env=(TEETLS_STAGING=1 "TEETLS_SEAL_MODELS=test-a,test-b" CVM_ENV_ZG_GATEWAY_SEAL_MODELS=existing)
-tee_secret='ZG_GATEWAY_TEETLS_POLICY_B64=W10='
 fresh; EXTRA_ENV=("${tee_env[@]}")
-run b --compose "$tee_compose" --dry-run
-expect_err "TeeTLS refuses mainnet" "restricted to staging"
-fresh; EXTRA_ENV=(CVM_SECRET_ENV="$tee_secret")
-run b --compose "$tee_compose" --dry-run
-expect_err "secrets alone do not enable TeeTLS" "explicit staging opt-in"
-fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging CVM_SECRET_ENV="$tee_secret")
 run b --compose "$COMPOSE" --dry-run
-expect_err "release must pin the supplied policy" "policy differs from release pin"
-run b --compose "$tee_compose" --yes
+expect_err "TeeTLS refuses mainnet" "restricted to staging"
+fresh; EXTRA_ENV=(CVM_SECRET_ENV="ZG_GATEWAY_TEETLS=true")
+run b --compose "$COMPOSE" --dry-run
+expect_err "secrets alone do not enable TeeTLS" "already set"
+fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging)
+run b --compose "$COMPOSE" --yes
 expect_rc "TeeTLS staging opt-in" 0
 check "TeeTLS preserves existing models" grep -qx "ZG_GATEWAY_SEAL_MODELS='existing,test-a,test-b'" "$S/deploy.env"
-check_not "no proof token needed" grep -q TEETLS_PROOF_TOKEN "$S/deploy.env"
-fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging CVM_SECRET_ENV="$tee_secret" CVM_ENV_ZG_GATEWAY_TEETLS_POLICY_SHA256=override)
-run b --compose "$tee_compose" --dry-run
-expect_err "injected policy cannot supply its own trust pin" "digest must be literal"
+check "TeeTLS discovery enabled" grep -qx "ZG_GATEWAY_TEETLS='true'" "$S/deploy.env"
+check_not "no policy required" grep -q TEETLS_POLICY "$S/deploy.env"
 
 fresh; EXTRA_ENV=(PHALA_INSTANCE_TYPE=CHANGEME CVM_ENV_ZG_GATEWAY_ROUTER_URL=CHANGEME)
 run b --compose "$COMPOSE" --dry-run
@@ -709,10 +701,11 @@ expect_rc "creates side b and waits for it" 0
 check "prints app_id and url on stdout" \
   [ "$OUT" = $'app_id='"$NEW_APP"$'\nurl=https://'"$NEW_APP"'-443s.'"$BASE" ]
 check "the env file has exactly the fixed keys, the CVM_ENV_ ones by name, then CVM_SECRET_ENV's" \
-  [ "$(cut -d= -f1 "$S/deploy.env" | tr '\n' ' ')" = "DOMAIN DELEGATION_ZONE DNS_SETUP_MODE CLOUDFLARE_API_TOKEN ZG_PROM_ENV ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD GOMEMLIMIT ZG_GATEWAY_NETWORK ZG_GATEWAY_ROUTER_URL " ]
+  [ "$(cut -d= -f1 "$S/deploy.env" | tr '\n' ' ')" = "DOMAIN DELEGATION_ZONE DNS_SETUP_MODE ZG_GATEWAY_TEETLS CLOUDFLARE_API_TOKEN ZG_PROM_ENV ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD GOMEMLIMIT ZG_GATEWAY_NETWORK ZG_GATEWAY_ROUTER_URL " ]
 check "DELEGATION_ZONE is the side's sub-zone" grep -qx "DELEGATION_ZONE='b.${DZ}'" "$S/deploy.env"
 check "a CVM_SECRET_ENV value reaches the env file" grep -qx "ZG_GATEWAY_ROUTER_URL='https://hidden.test'" "$S/deploy.env"
 check_not "…and is never printed" grep -q hidden.test <<<"$ERR$OUT"
+check "TeeTLS discovery defaults off" grep -qx "ZG_GATEWAY_TEETLS='false'" "$S/deploy.env"
 check "DNS_SETUP_MODE is print" grep -qx "DNS_SETUP_MODE='print'" "$S/deploy.env"
 check "a value with # and a space survives, quoted" grep -qx "ZG_PROM_REMOTE_WRITE_PASSWORD='p#ss word'" "$S/deploy.env"
 check_not "ACME_STAGING is not passed" grep -q ACME_STAGING "$S/deploy.env"
@@ -981,7 +974,7 @@ check_not "…so production's spent budget is no warning" err_has "warn: Let's E
 # Public files: a secret's key in one is a secret about to be committed. And every
 # key must be one the scripts read, so a typo does not silently fall back to a
 # default.
-SECRET_KEYS=" CVM_ENV_ZG_GATEWAY_TEETLS_POLICY_B64 CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_LOG_PUSH_URL CVM_ENV_ZG_LOG_PUSH_TOKEN "
+SECRET_KEYS=" CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_LOG_PUSH_URL CVM_ENV_ZG_LOG_PUSH_TOKEN "
 KNOWN_KEYS=" TEETLS_STAGING TEETLS_SEAL_MODELS CVM_REQUIRED_KEYS REGISTRY_ENV DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
 for f in "$HERE"/env/*.env; do
   name="env/$(basename "$f")"

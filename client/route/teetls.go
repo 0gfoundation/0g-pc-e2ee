@@ -1,21 +1,19 @@
 package route
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"slices"
+	"net/netip"
+	"regexp"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
@@ -29,138 +27,195 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
-// TeeLines is an operator-owned trust root. A preview can select a configured
-// line, but cannot supply its verification policy.
-type TeeLines map[string]*teeLine
+// TeeLines keeps the latest discovery per synthetic address. Each endpoint
+// gets an isolated quote cache. In-flight requests retain their own snapshot.
+type TeeLines struct {
+	mu       sync.Mutex
+	current  map[string]teeEntry
+	client   *http.Client
+	verifier *attest.Verifier
+	logger   *slog.Logger
+}
+
+type teeEntry struct {
+	line              *teeLine
+	previewed, listed time.Time
+}
+
 type teeLine struct {
-	Address       string              `json:"address"`
-	Endpoint      string              `json:"endpoint"`
-	MRTD          string              `json:"mrtd"`
-	RTMR1         string              `json:"rtmr1"`
-	RTMR2         string              `json:"rtmr2"`
-	Compose       string              `json:"compose_sha256"`
-	Vendors       map[string][]string `json:"vendors"`
-	DefaultVendor string              `json:"default_vendor"`
-	verifier      *Router
+	Address, Endpoint string
+	verifier          *Router
 }
 
-func WithTeeLines(lines TeeLines) Option { return func(r *Router) { r.lines = lines } }
-
-func validDigest(s string, n int) bool {
-	b, err := hex.DecodeString(s)
-	return err == nil && len(b) == n && s == strings.ToLower(s)
+func WithTeeLines(lines *TeeLines) Option {
+	return func(r *Router) {
+		r.lines = lines
+		if lines != nil && r.logger == nil {
+			r.logger = lines.logger
+		}
+	}
 }
 
-// LoadTeeLines validates the entire policy at startup.
-// Each endpoint is an origin, never a path or a redirect target.
-func LoadTeeLines(path string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
-	raw, err := os.ReadFile(path)
+// Accept only the HTTPS origins issued for Phala dstack applications.
+// Neither a redirect nor a proxy may change the destination.
+var teeOrigin = regexp.MustCompile("^https://[0-9a-f]{40}-[0-9]{1,5}[.]dstack-[a-z0-9-]{1,63}[.]phala[.]network$")
+
+var carrierNetwork = netip.MustParsePrefix("100.64.0.0/10")
+
+func checkTeePeer(_, address string, _ syscall.RawConn) error {
+	peer, err := netip.ParseAddrPort(address)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return parseTeeLines(raw, cfg, logger)
+	ip := peer.Addr().Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || carrierNetwork.Contains(ip) {
+		return errors.New("non-public TeeTLS destination")
+	}
+	return nil
 }
 
-// LoadPinnedTeeLines verifies the exact policy bytes against a literal digest in
-// the measured compose.
-func LoadPinnedTeeLines(encoded, digest string, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
-	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil || !validDigest(digest, 32) || fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
-		return nil, errors.New("invalid TeeTLS policy encoding or digest")
+func NewTeeLines(cfg dcap.Config, logger *slog.Logger) *TeeLines {
+	tr := core.NewPooledTransport()
+	tr.Proxy = nil
+	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: checkTeePeer}).DialContext
+	if logger == nil {
+		logger = slog.Default()
 	}
-	return parseTeeLines(raw, cfg, logger)
-}
-
-func parseTeeLines(raw []byte, cfg dcap.Config, logger *slog.Logger) (TeeLines, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var list []teeLine
-	if dec.Decode(&list) != nil || len(list) == 0 || dec.Decode(new(any)) != io.EOF {
-		return nil, errors.New("expected a nonempty TeeTLS policy array")
-	}
-	lines := make(TeeLines)
-	parser := dcap.NewQuoteParser(cfg)
-	for i := range list {
-		l := &list[i]
-		u, e := url.Parse(l.Endpoint)
-		addr := strings.ToLower(l.Address)
-		if !isAddress(addr) || !isTeeLineAddress(addr) || lines[addr] != nil {
-			return nil, fmt.Errorf("invalid or duplicate TeeTLS identity at index %d", i)
-		}
-		if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || l.Endpoint != "https://"+u.Host {
-			return nil, fmt.Errorf("invalid TeeTLS origin at index %d", i)
-		}
-		if len(l.Vendors) == 0 || (l.DefaultVendor != "" && (len(l.Vendors) != 1 || len(l.Vendors[l.DefaultVendor]) == 0)) || !validDigest(l.Compose, 32) {
-			return nil, fmt.Errorf("missing or invalid TeeTLS vendor or compose pin at index %d", i)
-		}
-		for vendor, pins := range l.Vendors {
-			if vendor == "" || strings.ContainsAny(vendor, ": \t\r\n") || len(pins) == 0 {
-				return nil, errors.New("invalid TeeTLS vendor")
-			}
-			for _, pin := range pins {
-				if !validDigest(pin, 32) {
-					return nil, errors.New("invalid TeeTLS leaf SHA256")
-				}
-			}
-		}
-		for _, reg := range []string{l.MRTD, l.RTMR1, l.RTMR2} {
-			if reg != strings.ToLower(reg) {
-				return nil, fmt.Errorf("invalid TeeTLS boot pin at index %d: expected lowercase hex", i)
-			}
-		}
-		boot, err := evidence.ParseBootChain(l.MRTD, l.RTMR1, l.RTMR2)
-		if err != nil {
-			return nil, fmt.Errorf("invalid TeeTLS boot pin at index %d: %w", i, err)
-		}
-		v := attest.New(attest.BootChainPolicy{Allowed: []attest.BootChain{boot}}, attest.WithMeasurementMode(attest.ModeEnforce), attest.WithQuoteParser(parser))
-		// Dedicated cache per policy: a chain provider's cached quote must never
-		// satisfy the independent line policy, even if the URLs coincide.
-		hc := &http.Client{
-			Transport:     core.NewPooledTransport(),
+	return &TeeLines{
+		logger:  logger,
+		current: make(map[string]teeEntry),
+		client: &http.Client{
+			Transport:     tr,
 			Timeout:       20 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		// The outer router enforces OS and compose records after DCAP verification.
+		verifier: attest.New(attest.BootChainPolicy{}, attest.WithMeasurementMode(attest.ModeWarn), attest.WithQuoteParser(dcap.NewQuoteParser(cfg))),
+	}
+}
+
+func (d *TeeLines) snapshot() map[string]*teeLine {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.expire(time.Now())
+	out := make(map[string]*teeLine, len(d.current))
+	for addr, entry := range d.current {
+		out[addr] = entry.line
+	}
+	return out
+}
+
+const (
+	maxTeeLines     = 256
+	teeDiscoveryTTL = 30 * time.Minute
+)
+
+// Bound background work after a line is retired. The catalog can keep
+// an address blocked, but only a fresh preview keeps its origin warm.
+// Caller holds d.mu.
+func (d *TeeLines) expire(now time.Time) {
+	for addr, entry := range d.current {
+		if now.Sub(entry.previewed) <= teeDiscoveryTTL {
+			continue
 		}
-		l.verifier = New("", WithQuoteVerification(v, logger), WithHTTPClient(hc))
-		l.verifier.linePolicy = l
-		lines[addr] = l
+		if now.Sub(entry.listed) > teeDiscoveryTTL {
+			delete(d.current, addr)
+		} else if entry.line != nil {
+			entry.line = nil
+			d.current[addr] = entry
+		}
 	}
-	return lines, nil
 }
 
-func (l *teeLine) vendor(id *string) string {
-	if id == nil || *id == "" {
-		return l.DefaultVendor
+// An empty origin records a catalog observation only. Discovery never
+// authenticates a line. Its quote must still pass approval before use.
+func (d *TeeLines) discover(addr, origin string) *teeLine {
+	addr = strings.ToLower(addr)
+	if !isAddress(addr) || !isTeeLineAddress(addr) || (origin != "" && !teeOrigin.MatchString(origin)) {
+		return nil
 	}
-	return *id
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := time.Now()
+	if _, known := d.current[addr]; !known && len(d.current) >= maxTeeLines {
+		d.expire(now)
+		if len(d.current) >= maxTeeLines {
+			return nil
+		}
+	}
+	entry := d.current[addr]
+	if origin == "" {
+		entry.listed = now
+	} else {
+		entry.previewed = now
+		if entry.line == nil || entry.line.Endpoint != origin {
+			v := New("", WithQuoteVerification(d.verifier, d.logger), WithHTTPClient(d.client))
+			entry.line = &teeLine{Address: addr, Endpoint: origin, verifier: v}
+			v.linePolicy = entry.line
+		}
+	}
+	d.current[addr] = entry
+	return entry.line
 }
 
-// A synthetic address alone never authorizes an endpoint or vendor.
-func (r *Router) acceptsTeeLine(ep endpoint.Endpoint, p previewProvider) bool {
-	if r.providerEnforce || !teeLineEndpoint(ep) {
-		return false
-	}
-	// Async images need a durable job store in addition to the pinned line.
-	if ep.Path == endpoint.AsyncImage.Path && !p.TEEAsyncImages {
-		return false
-	}
-	l := r.lines[strings.ToLower(p.Address)]
-	return l != nil && p.Endpoint == l.Endpoint && len(l.Vendors[l.vendor(p.ProviderIdentity)]) != 0
+func validVendor(id *string) bool {
+	return id != nil && *id != "" && !strings.ContainsAny(*id, ": \t\r\n")
 }
 
-func (l *teeLine) materialize(ctx context.Context, p previewProvider, up string, stale crypto.PublicKey) (core.Provider, error) {
+func (r *Router) teeEnforced() bool {
+	return r.lines != nil && r.providerEnforce && r.osRecords != nil && r.records != nil && r.releases != nil
+}
+
+func (r *Router) previewTeeLine(ep endpoint.Endpoint, p previewProvider) *teeLine {
+	if !r.teeEnforced() || !teeLineEndpoint(ep) || !validVendor(p.ProviderIdentity) || p.Endpoint == "" {
+		return nil
+	}
+	return r.lines.discover(p.Address, p.Endpoint)
+}
+
+func (r *Router) materializeLine(ctx context.Context, l *teeLine, p previewProvider, up string, stale crypto.PublicKey) (core.Provider, error) {
 	q, _, err := l.verifier.freshProvider(ctx, l.Endpoint, stale)
 	if err != nil {
 		return core.Provider{}, err
 	}
+	if err := r.approveLine(ctx, l, q.facts); err != nil {
+		return core.Provider{}, err
+	}
 	// Keep the signer and encryption key from the same verified snapshot.
 	// Refreshing the cache must not change the signer for an in-flight request.
-	vendor := l.vendor(p.ProviderIdentity)
+	vendor := *p.ProviderIdentity
 	return core.Provider{
-		TeeRoute: &core.TeeRoutePolicy{Vendor: vendor, Pins: l.Vendors[vendor]},
+		TeeRoute: &core.TeeRoutePolicy{Vendor: vendor},
 		URL:      up, Endpoint: l.Endpoint, Address: p.Address,
 		RouterProviderIdentity: p.ProviderIdentity, Model: p.CanonicalID,
 		EncPubKey: q.encPub, SignerAddr: q.signer, BindResponse: true,
 	}, nil
+}
+
+// Always recheck PC Trust, including on a quote-cache hit. A preview
+// chooses a candidate but cannot approve its OS or scoped compose.
+func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) error {
+	if !r.teeEnforced() {
+		return upstream(0, refusal(errors.New("TeeTLS registry enforcement required")))
+	}
+	os := r.awaitOSRecord(ctx, facts.record.os)
+	if os.verdict != VerdictPass {
+		return upstream(0, refusal(fmt.Errorf("TeeTLS OS image not approved: %s", os.verdict)))
+	}
+	return r.refuseProvider(ctx, l.Address, facts)
+}
+
+// Never wait on the network in the unsealed proxy. A cold/expired quote or
+// pending verdict keeps the line blocked until the warmer verifies it.
+func (r *Router) lineReady(l *teeLine) bool {
+	u, err := deriveQuoteURL(l.Endpoint)
+	if err != nil {
+		return false
+	}
+	q, ok := l.verifier.quoteCache.get(u)
+	return ok && r.judgeOSRecord(q.facts.record.os, true).verdict == VerdictPass &&
+		r.judgeRecord(l.Address, q.facts.record, true).verdict == VerdictPass &&
+		r.runtimePasses(r.judgeRuntime(q.facts.runtime, lookup{start: true}).verdict)
 }
 
 func signedBy(text, signature, signer string) bool {
@@ -175,11 +230,17 @@ func signedBy(text, signature, signer string) bool {
 	return e == nil && strings.EqualFold(a, signer)
 }
 
-func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.ComposeHashLen]byte, haveHash bool) error {
-	if !haveHash || hex.EncodeToString(composeHash[:]) != l.Compose || len(q.appCompose) == 0 || evidence.GateAppCompose(q.appCompose, composeHash) != nil {
+func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.ComposeHashLen]byte, haveHash bool, rtmr3 [evidence.RTMRLen]byte) error {
+	if !haveHash || len(q.appCompose) == 0 || evidence.GateAppCompose(q.appCompose, composeHash) != nil {
 		return errors.New("TeeTLS launch manifest mismatch")
 	}
 
+	// An approved compose may run in several CVMs. Do not accept a
+	// signed quote relayed from a different Phala application.
+	appID, err := evidence.LoggedAppID(q.body, rtmr3)
+	if err != nil || !strings.HasPrefix(l.Endpoint, "https://"+appID+"-") {
+		return errors.New("TeeTLS endpoint does not match attested app-id")
+	}
 	h := sha3.NewLegacyKeccak256()
 	h.Write(q.body)
 	if !signedBy(string(h.Sum(nil)), q.signature, signer) {
@@ -193,14 +254,13 @@ func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.Co
 
 // Core verifies the primary signature against the actual request and response
 // ciphertext. Bind the signed route to those same two hashes and quote signer.
-func (l *teeLine) decodeProof(body []byte, p core.Provider) (proof.ChatSignature, error) {
+func decodeTeeProof(body []byte, p core.Provider) (proof.ChatSignature, error) {
 	var s struct {
 		proof.ChatSignature
 		Route struct {
 			proof.ChatSignature
 			Vendor string `json:"provider_identity"`
 			Type   string `json:"provider_type"`
-			Leaf   string `json:"tls_cert_fingerprint"`
 		} `json:"routing_proof"`
 	}
 	if json.Unmarshal(body, &s) != nil {
@@ -208,10 +268,10 @@ func (l *teeLine) decodeProof(body []byte, p core.Provider) (proof.ChatSignature
 	}
 	r := s.Route
 	_, hashes, ok := strings.Cut(s.Text, ":")
-	if !ok || r.Type != "centralized" || r.Vendor != l.vendor(p.RouterProviderIdentity) || !slices.Contains(l.Vendors[r.Vendor], r.Leaf) {
-		return proof.ChatSignature{}, errors.New("TeeTLS vendor or leaf fingerprint mismatch")
+	if !ok || r.Type != "centralized" || !validVendor(p.RouterProviderIdentity) || r.Vendor != *p.RouterProviderIdentity || p.TeeRoute == nil || p.TeeRoute.Vendor != r.Vendor {
+		return proof.ChatSignature{}, errors.New("TeeTLS vendor mismatch")
 	}
-	if r.Text != hashes+":centralized:"+r.Vendor+":"+r.Leaf || !signedBy(r.Text, r.Signature, p.SignerAddr) {
+	if r.Text != hashes+":centralized:"+r.Vendor || !signedBy(r.Text, r.Signature, p.SignerAddr) {
 		return proof.ChatSignature{}, errors.New("TeeTLS routing proof mismatch")
 	}
 	return s.ChatSignature, nil
@@ -219,7 +279,7 @@ func (l *teeLine) decodeProof(body []byte, p core.Provider) (proof.ChatSignature
 
 func teeLineEndpoint(ep endpoint.Endpoint) bool {
 	switch ep.Path {
-	case endpoint.Chat.Path, endpoint.Anthropic.Path, endpoint.Image.Path, endpoint.AsyncImage.Path, endpoint.Speech.Path, endpoint.Embedding.Path, endpoint.Decisions.Path:
+	case endpoint.Chat.Path, endpoint.Anthropic.Path, endpoint.Image.Path, endpoint.Speech.Path, endpoint.Embedding.Path, endpoint.Decisions.Path:
 		return true
 	}
 	return false

@@ -130,8 +130,12 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) (
 			continue
 		}
 		key := strings.ToLower(p.Address)
-		// Configured TeeTLS lines have synthetic addresses, never resolve them on chain.
-		if r.lines[key] != nil || seen[key] {
+		// TeeTLS lines have synthetic addresses, never resolve them on chain.
+		if r.lines != nil && isTeeLineAddress(key) && isAddress(key) {
+			r.lines.discover(key, "")
+			continue
+		}
+		if seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -273,11 +277,11 @@ func (r *Router) finishSweep(ready, total int) {
 }
 
 // WarmOnce prepares each configured source once, using the same verification
-// and cache as request handling. Local lines never require an EndpointResolver.
+// and cache as request handling. Discovered lines never require an EndpointResolver.
 func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	var wg sync.WaitGroup
 	chainEnabled := r.verifier != nil && endpoints != nil
-	if len(r.lines) > 0 && !r.providerEnforce {
+	if r.lines != nil {
 		wg.Go(func() { r.warmTeeLines(ctx, !chainEnabled) })
 	}
 	if chainEnabled {
@@ -299,18 +303,25 @@ func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, publi
 	}
 }
 
-// Only a line-only sweep publishes readiness. A verified local quote cannot
+// Only a line-only sweep publishes readiness. A verified TeeTLS quote cannot
 // substitute for the signer and registry checks on a mixed deployment.
 func (r *Router) warmTeeLines(ctx context.Context, publish bool) {
 	if publish {
 		r.beginSweep(time.Now())
 	}
 	ready := 0
-	for addr, line := range r.lines {
+	lines := r.lines.snapshot()
+	for addr, line := range lines {
+		if line == nil {
+			continue
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		_, _, err := line.verifier.refreshQuote(ctx, line.Endpoint)
+		q, _, err := line.verifier.refreshQuote(ctx, line.Endpoint)
+		if err == nil {
+			err = r.approveLine(ctx, line, q.facts)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -326,7 +337,7 @@ func (r *Router) warmTeeLines(ctx context.Context, publish bool) {
 		metrics.WarmerSweep("ok")
 		metrics.WarmerSweepSucceeded()
 		metrics.WarmerReadyProviders(ready)
-		r.finishSweep(ready, len(r.lines))
+		r.finishSweep(ready, len(lines))
 	}
 }
 
@@ -571,7 +582,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 // RunWarmer warms once immediately, then re-warms every interval until ctx is
 // cancelled. interval should sit a bit under the quote TTL (refresh-ahead) so
 // cached entries never expire between requests. It blocks; callers run it in a
-// goroutine tied to the server lifecycle. Local TeeTLS lines run on their own
+// goroutine tied to the server lifecycle. Discovered TeeTLS lines run on their own
 // schedule, even without a chain resolver. Only chain sweeps signal cleartext checks.
 //
 // The cleartext check's sweep runs beside it, when that check is on, so a provider this
@@ -581,7 +592,7 @@ func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoint
 		return
 	}
 	chainEnabled := r.verifier != nil && endpoints != nil
-	if len(r.lines) > 0 && !r.providerEnforce {
+	if r.lines != nil {
 		var local sync.WaitGroup
 		local.Go(func() { r.runTeeWarmer(ctx, interval, !chainEnabled) })
 		defer local.Wait()

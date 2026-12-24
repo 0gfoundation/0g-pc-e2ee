@@ -199,9 +199,12 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 	if ep != nil {
 		kept := out[:0]
 		for _, p := range out {
-			if isTeeLineAddress(p.Address) && !r.acceptsTeeLine(*ep, p) {
-				lines = append(lines, p)
-				continue
+			if isTeeLineAddress(p.Address) {
+				p.line = r.previewTeeLine(*ep, p)
+				if p.line == nil {
+					lines = append(lines, p)
+					continue
+				}
 			}
 			kept = append(kept, p)
 		}

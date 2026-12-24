@@ -542,17 +542,10 @@ SET_KEYS=()  # the subset with a non-empty value
 # the CLI's dotenv parser takes an unquoted `#` as a comment; so a value may not
 # contain one, nor a newline.
 write_env() { # path
-  local f="$1" v k line policy_hash
+  local f="$1" v k line
   emit() {
     case "$2" in *"'"*|*$'\n'*) die "the value of $1 contains a single quote or a newline; the env file cannot carry it" ;; esac
     printf "%s='%s'\n" "$1" "$2" >>"$f"
-    case "$1" in
-      ZG_GATEWAY_TEETLS_POLICY_SHA256) die "TeeTLS digest must be literal in the release compose" ;;
-      ZG_GATEWAY_TEETLS_POLICY_B64)
-        [ "${TEETLS_STAGING:-0}" = 1 ] || die "TeeTLS policy requires explicit staging opt-in"
-        policy_hash="$(printf '%s' "$2" | base64 -d | sha256sum | cut -d' ' -f1)" || die "invalid TeeTLS policy encoding"
-        grep -Fqx "      - \"ZG_GATEWAY_TEETLS_POLICY_SHA256=$policy_hash\"" "$COMPOSE" || die "TeeTLS policy differs from release pin" ;;
-    esac
     ENV_KEYS+=("$1")
     if [ -n "$2" ]; then SET_KEYS+=("$1"); fi
   }
@@ -560,6 +553,11 @@ write_env() { # path
   emit DOMAIN "$DOMAIN"
   emit DELEGATION_ZONE "${SIDE}.${DELEGATION_ZONE}"
   emit DNS_SETUP_MODE print
+  if [ "${TEETLS_STAGING:-0}" = 1 ]; then
+    emit ZG_GATEWAY_TEETLS true
+  else
+    emit ZG_GATEWAY_TEETLS false
+  fi
   emit CLOUDFLARE_API_TOKEN "$CLOUDFLARE_API_TOKEN"
   emit ZG_PROM_ENV "$ZG_PROM_ENV"
   emit ZG_PROM_REMOTE_WRITE_URL "$ZG_PROM_REMOTE_WRITE_URL"
@@ -792,7 +790,7 @@ if grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway[@:]' "$COMPOSE"
 fi
 grep -qE '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway@sha256:' "$COMPOSE" \
   || die "${COMPOSE} has no digest-pinned gateway image; is it the gateway compose?"
-# The release is shared. The opt-in, additional model names and secrets are staging-only.
+# The release is shared. The opt-in, additional model names are staging-only.
 case "${TEETLS_STAGING:-0}" in
   0) ;;
   1)
@@ -801,7 +799,6 @@ case "${TEETLS_STAGING:-0}" in
       die "missing staging seal lists"
     fi
     CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
-    CVM_REQUIRED_KEYS="${CVM_REQUIRED_KEYS:-} ZG_GATEWAY_TEETLS_POLICY_B64"
     ;;
   *) die "TEETLS_STAGING must be 0 or 1" ;;
 esac

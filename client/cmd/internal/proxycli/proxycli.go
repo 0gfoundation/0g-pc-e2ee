@@ -207,9 +207,7 @@ type Flags struct {
 	pccsURL         *string
 	runtimeReleases *bool
 	providerEnforce *bool
-	teeLines        *string
-	teePolicy       string
-	teePin          string
+	teeDiscovery    *bool
 	providerReg     *string
 	providerRegRPC  *string
 	respBind        *bool
@@ -271,16 +269,14 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 		servingContract: fs.String("serving-contract", envOr(env("SERVING_CONTRACT"), ""),
 			fmt.Sprintf("InferenceServing contract address for on-chain signer lookups and the recorded deployments' key. Empty means 0G mainnet's (%s) (env %s)", chain.DefaultInferenceServingAddress, env("SERVING_CONTRACT"))),
 		warmOn: fs.Bool("warm", envBool(env("WARM"), false),
-			fmt.Sprintf("run a background warmer that pre-verifies every provider's quote and refreshes it ahead of expiry, so requests hit a warm cache instead of paying the DCAP verify inline; requires -attest and either -onchain or -teetls-lines-file (env %s)", env("WARM"))),
+			fmt.Sprintf("run a background warmer that pre-verifies every provider's quote and refreshes it ahead of expiry, so requests hit a warm cache instead of paying the DCAP verify inline; requires -attest and -onchain (env %s)", env("WARM"))),
 		pccsURL: fs.String("pccs-url", envOr(env("PCCS_URL"), ""),
 			fmt.Sprintf("with -attest, fetch Intel PCS collateral (TCB Info, QE Identity, PCK CRL) from this PCCS base (e.g. https://pccs.phala.network) instead of api.trustedservices.intel.com; the root-CA CRL still comes from Intel (env %s)", env("PCCS_URL"))),
 		runtimeReleases: fs.Bool("runtime-releases", envBool(env("RUNTIME_RELEASES"), true),
 			fmt.Sprintf("with -attest, judge the broker build each provider's CVM runs now (its RTMR3 runtime records) against the broker's signed release provenance (client/provenance/policy.json), fetching it from ghcr.io and Sigstore's trust root from tuf-repo-cdn.sigstore.dev in the background; observed and logged, and a gate only under -provider-enforce. false for a host with no egress to those (env %s)", env("RUNTIME_RELEASES"))),
 		providerEnforce: fs.Bool("provider-enforce", envBool(env("PROVIDER_ENFORCE"), false),
 			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. In the gateway it covers requests that are not sealed too: the router is told not to send them to a TEE provider that does not pass, which also requires -warm. Turn it on only once every TEE provider has a record and is on a release, those of unsealed models included (env %s)", env("PROVIDER_ENFORCE"))),
-		teePolicy: os.Getenv(env("TEETLS_POLICY_B64")),
-		teePin:    os.Getenv(env("TEETLS_POLICY_SHA256")),
-		teeLines:  fs.String("teetls-lines-file", envOr(env("TEETLS_LINES_FILE"), ""), "JSON trust policy for TeeTLS supply lines (router mode only)"),
+		teeDiscovery: fs.Bool("teetls", envBool(env("TEETLS"), false), "discover TeeTLS through authenticated route previews (requires provider enforcement and response verification)"),
 		providerReg: fs.String("provider-registry", envOr(env("PROVIDER_REGISTRY"), ""),
 			fmt.Sprintf("with -attest, judge each provider's compose against the PROVIDER_COMPOSE records of this environment's 0G Private Computer registry: an environment (%s), or a gateway domain pinned to one (%s), so the registry follows the domain the gateway's certificate is for. A domain pinned to none leaves the check off. Observed and logged, and a gate only under -provider-enforce. Empty: off (env %s)", strings.Join(registryEnvironments(), ", "), strings.Join(certcheck.PinnedDomains(), ", "), env("PROVIDER_REGISTRY"))),
 		providerRegRPC: fs.String("provider-registry-rpc-url", envOr(env("PROVIDER_REGISTRY_RPC_URL"), ""),
@@ -297,7 +293,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 // (nil/zero otherwise): router is the resolver whose cache is warmed, and
 // resolver is the CONCRETE on-chain registry (not the caching SignerRegistry
 // wrapper), because the warmer needs its ServiceInfo method to resolve each
-// chain provider's endpoint. It is nil for TeeTLS-only warming. Callers pass the whole struct to StartWarmer;
+// chain provider's endpoint. Callers pass the whole struct to StartWarmer;
 // only Clients is needed to serve requests.
 type Built struct {
 	// Clients is one *core.Client per served surface, keyed by the row's Path. A
@@ -523,15 +519,8 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		logger.Error("-verify-responses requires -attest (the signer must come from a verified quote)")
 		os.Exit(1)
 	}
-	// An injected policy uses a digest fixed by the measured Gateway compose.
-	injected := f.teePolicy != ""
-	if injected && *f.teeLines != "" {
-		logger.Error("choose one TeeTLS policy source")
-		os.Exit(1)
-	}
-	hasLines := injected || *f.teeLines != ""
-	if *f.warmOn && (!*f.attestOn || (!*f.onchainOn && !hasLines)) {
-		logger.Error("-warm requires -attest and either -onchain or -teetls-lines-file")
+	if *f.warmOn && (!*f.attestOn || !*f.onchainOn) {
+		logger.Error("-warm requires -attest and -onchain")
 		os.Exit(1)
 	}
 	// The provider registry follows the gateway's domain when given one (providerRegistryEnv).
@@ -586,33 +575,14 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// withheld set tied to the row by construction, which is the only form that
 	// stays correct as rows are added.
 	var routeOpts []route.Option
-	var lines route.TeeLines
-	if hasLines {
-		if *f.providerEnforce {
-			logger.Error("off-chain TeeTLS lines are incompatible with provider-enforce")
+	var lines *route.TeeLines
+	if *f.teeDiscovery {
+		if !*f.providerEnforce || !*f.verifyResponses {
+			logger.Error("-teetls requires -provider-enforce and -verify-responses")
 			os.Exit(1)
 		}
-		if directMode || !*f.attestOn || !*f.verifyResponses {
-			logger.Error("TeeTLS requires router mode, attestation and response verification")
-			os.Exit(1)
-		}
-		var loadErr error
-		cfg := dcap.Config{PCCSBaseURL: *f.pccsURL, CollateralTTL: defaultCollateralTTL}
-		if injected {
-			if regEnv != "staging" {
-				logger.Error("injected TeeTLS policy requires the staging Gateway registry")
-				os.Exit(1)
-			}
-			lines, loadErr = route.LoadPinnedTeeLines(f.teePolicy, f.teePin, cfg, logger)
-		} else {
-			lines, loadErr = route.LoadTeeLines(*f.teeLines, cfg, logger)
-		}
-		if loadErr != nil {
-			logger.Error("invalid TeeTLS policy", "err", loadErr)
-			os.Exit(1)
-		}
+		lines = route.NewTeeLines(dcap.Config{PCCSBaseURL: *f.pccsURL, CollateralTTL: defaultCollateralTTL}, logger)
 		routeOpts = append(routeOpts, route.WithTeeLines(lines))
-		logger.Info("TeeTLS line verification enabled", "count", len(lines))
 	}
 	checksProviders := false
 	if *f.attestOn {
@@ -627,6 +597,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			records = providerRecords(label, regEnv, *f.providerRegRPC, *f.providerEnforce, logger)
 		}
 		osDecides := records != nil && records.Deployed()
+		if lines != nil && !osDecides {
+			logger.Error("TeeTLS enforcement requires a deployed provider registry")
+			os.Exit(1)
+		}
 		routeOpts = append(routeOpts, route.WithQuoteVerification(
 			newVerifier(label, *f.attestEnforce && !osDecides, *f.pccsURL, defaultCollateralTTL, logger), logger))
 		if *f.runtimeReleases {
@@ -754,8 +728,7 @@ const warmStateMaxAge = 3
 // nothing to assert — no warmer configured, so no sweep data exists — and callers
 // treat a nil func as "always ready".
 //
-// With only local lines, readiness requires a verified TeeTLS quote. In
-// mixed deployments, retain the chain readiness gate for blue/green cutover.
+// TeeTLS discovery does not replace the chain readiness gate for blue/green cutover.
 // The signal for that gate is the last chain sweep: at least one provider prepared end to end
 // (endpoint resolved, quote verified, on-chain signer read — and in agreement, under
 // -onchain-enforce) and the sweep recent enough to believe. That covers, in one

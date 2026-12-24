@@ -22,9 +22,10 @@ import (
 // slRouter answers route previews as the 0G Router does: the best 4 of ranked that
 // X-0G-Provider-Block does not name, and a 403 when that leaves nobody.
 type slRouter struct {
-	ranked  []string
-	quotes  string // where every provider's quote is, when one is wanted
-	transit string
+	vendorAddress string
+	ranked        []string
+	quotes        string // where every provider's quote is, when one is wanted
+	transit       string
 	// again answers every preview after the first, when set.
 	again http.HandlerFunc
 	// blocks is the block list of each preview.
@@ -41,7 +42,12 @@ func (s *slRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := previewResponse{Object: "routing.preview", ServiceType: "chatbot", EncryptedTransit: s.transit}
 	for _, a := range s.ranked {
 		if len(resp.Providers) < 4 && !slices.Contains(strings.Split(block, ","), a) {
-			resp.Providers = append(resp.Providers, previewProvider{Address: a, CanonicalID: "m", Endpoint: s.quotes, ModelID: "m"})
+			p := previewProvider{Address: a, CanonicalID: "m", Endpoint: s.quotes, ModelID: "m"}
+			if s.vendorAddress != "" && a == s.vendorAddress {
+				id := "alpha"
+				p.ProviderIdentity = &id
+			}
+			resp.Providers = append(resp.Providers, p)
 		}
 	}
 	if len(resp.Providers) == 0 {

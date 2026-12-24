@@ -1,53 +1,23 @@
 # Gateway 与 TeeTLS 线路
 
-## 配置
+## 启用条件
 
-Router server 和 worker 共用同一份 Supply Line 配置。将线路命名为 `teetls` 或 `teetls-<非空后缀>`，并用 TeeTLS Shell 的根地址作为 `base_url`。当前 TeeTLS 只开放同步业务（包括流式输出）。Gateway 可密封 Chat、Messages、同步图片生成、语音转写、Embedding 和 Decisions，实际可用范围以线路发布的模型和接口为准。当前八渠道预览配置仅提供 Chat Completions。图片编辑、视频和 TTS 不参与密封候选。Embedding 和 Decisions 还需要 Router 开启对应接口并配置可用渠道。等待 worker 同步完成，在路由预览中确认候选包含以 `0x00000001` 开头的线路地址、端点和预期的厂商标识。前缀只用于分类，Gateway 还需匹配完整策略。
+Router 的 server 和 worker 对同一条 Supply Line 都要设置 `tee_enabled: true`。地址由线路名生成，前缀为 `0x00000001`。保持线路名不变即可沿用 PC Trust 的地址作用域。TeeTLS 无需在 InferenceServing 中注册。
 
-Gateway 使用 Router 模式，开启 `ZG_GATEWAY_ATTEST=true` 和 `ZG_GATEWAY_VERIFY_RESPONSES=true`。将 `ZG_GATEWAY_TEETLS_LINES_FILE` 指向只读 JSON 文件。未配置时 Gateway 的密封候选仍排除 Supply Line。示例中的占位符必须替换为独立核准的值。
+Gateway 在 Router 模式下启用 `ZG_GATEWAY_TEETLS=true`，默认关闭。需要开启 Quote 验证、响应验签和 `ZG_GATEWAY_PROVIDER_ENFORCE`，满足该开关现有的链上验证、预热、运行版本及注册表要求。Gateway 不再读取 TeeTLS 线路 JSON。Shell 的模型映射、价格和上游配置仍由 TeeTLS 部署管理。
 
-```json
-[
-  {
-    "address": "0x00000001<32 hex>",
-    "endpoint": "https://line.example.com",
-    "mrtd": "<96 hex>",
-    "rtmr1": "<96 hex>",
-    "rtmr2": "<96 hex>",
-    "compose_sha256": "<64 hex>",
-    "vendors": {
-      "vendor-a": ["<64 hex>", "<64 hex>"],
-      "vendor-b": ["<64 hex>"]
-    }
-  }
-]
-```
+## 发现与验证
 
-- `address` 取 Router 对线路名称生成的合成地址。端点必须完全一致，不含路径或末尾斜线。Router 和 Gateway 访问 Shell 都必须使用 HTTPS。禁止跟随重定向。
-- Gateway 匿名查询 /v1/signature/{ZG-Res-Key}，仍校验签名和厂商证明。避免记录或公开查询地址。推理和账单令牌由 Router 单独持有。
-- 升级前删除旧配置中的 `signer` 和 `proof_env` 字段，按新地址更新策略并重新计算策略摘要。Gateway 会拒绝含有未知字段的配置。符合线路和度量策略的新实例可以使用自己的签名密钥，无需更新地址白名单。
-- 度量、启动清单及叶证书的 SHA-256 指纹使用小写十六进制，无前缀。按实际厂商标识配置指纹，换证时先加入新指纹，再移除旧值。配置变动需要重启 Gateway。
-- `default_vendor` 默认留空。只在单厂商线路使用裸模型名时填写。多厂商线路必须省略该字段，并为密封模型配置 `模型@厂商` 别名。缺少厂商身份的候选会在请求发出前被过滤。
-- TeeTLS 采用本地信任配置，无需链上服务注册。保留其他 Broker 原有链上验证设置。强制注册表审批的 `PROVIDER_ENFORCE=true` 与链下线路不兼容，同时配置会导致启动失败。要求密封的调用传入 `X-0G-Encrypted-Transit: required`，不要为此类请求允许明文回退。
+1. Gateway 复用请求已有的 `POST /v1/routing/preview`，从候选中读取完整地址、Endpoint 和非空的 `provider_identity`。仅接受 Phala 的 `https://<40位小写十六进制应用ID>-<端口>.dstack-<区域>.phala.network` 源地址。直连时检查目标 IP，禁止内网访问、环境代理和 HTTP 重定向。
+2. 首次使用和更换地址时，Gateway 校验 DCAP Quote、RTMR3 事件日志中的应用 ID、启动清单摘要、Quote 响应签名及响应绑定能力。加密公钥与 Signer 来自同一份 Quote。
+3. Gateway 要求 PC Trust 的全局 `PROVIDER_OS_IMAGE` 和以线路地址为作用域的 `PROVIDER_COMPOSE` 均生效，同时沿用现有运行版本检查。前者的摘要为依次拼接 MRTD、RTMR1、RTMR2 原始字节后的 SHA-256，后者为 app-compose SHA-256。使用热缓存密钥时也检查审批结果，撤销按注册表缓存刷新和故障宽限机制生效。
+4. Gateway 在密封字段 `_teetls_route.vendor` 中绑定所选厂商。Shell 在转发前核对实际厂商，不符时返回 403。同一公开厂商下的不同渠道和模型不由该字段区分。
+5. 响应结束后，Gateway 直接访问本次验证过的 Endpoint 的 `GET /v1/signature/{ZG-Res-Key}`，无需令牌。主签名绑定请求和响应密文。路由签名绑定 `requestHash:responseHash:centralized:vendor`，两份签名必须来自同一受验证的 Signer。上游证书由 CVM 内的 Egress 校验，Gateway 不再独立核对叶证书指纹。
 
-## Quote 预热
+需要密封时请使用 `X-0G-Encrypted-Transit: required`。当前线路仅接入同步业务和流式输出。实际模型和接口以 Router 预览为准。异步任务不参与选择。验签前上游可能已计费，流式调用可能已交付部分内容，调用方必须检查最终完成状态。
 
-沿用 `ZG_GATEWAY_WARM`，默认关闭。仅使用 TeeTLS 线路时，在以上配置基础上启用预热即可，`ZG_GATEWAY_ONCHAIN` 和 `ZG_GATEWAY_ONCHAIN_ENFORCE` 均可保持默认关闭。无需链上登记、链上 RPC 或从 Router 拉取线路列表。
+## 缓存与切换
 
-Gateway 启动后立即在后台按线路验证 Quote，每 4 分钟刷新一次。请求复用同一线路的 5 分钟缓存。首次请求若遇到正在进行的验证，会等待该次验证。刷新失败会移除该线路的旧缓存，下次请求重新验证。验证失败不会放宽信任策略。
+Preview 需要用户鉴权。后台不会保存或重用用户凭证。冷启动时公开目录只能提供地址，首个匹配请求负责发现 Endpoint 并等待验证。已发现的线路默认每 4 分钟刷新 Quote，缓存有效期 5 分钟。连续 30 分钟未在预览中出现的端点停止刷新。目录仍可见但没有已批准热 Quote 的线路会进入 Gateway 发给 Router 的明文屏蔽列表。该列表按地址生效，无法约束绕过 Gateway 的流量，也无法辨别 Router 在同一地址背后临时切换的实例。
 
-仅使用本地线路预热时，至少一条线路预热成功后 `/readyz` 才报告就绪。混合部署时保留原有链上 Broker 的就绪条件。两组预热独立调度，链上预热跳过本地配置的线路地址。
-
-## 验证和计费
-
-Gateway 按线路隔离 Quote 缓存。首次获取和刷新时，Gateway 先验证 DCAP、撤销信息、MRTD、RTMR1、RTMR2 和启动清单哈希，再用 Quote 的 `report_data` 中的签名地址核对 `ZG-Quote-Signature`，确认响应绑定能力后才缓存密钥。签名地址与加密公钥来自同一份 Quote。已发出的请求沿用发送时的签名地址。
-
-同步和流式请求在密封字段 `_teetls_route.vendor` 中携带 Gateway 选定的公开厂商身份。Router 可以改写模型别名。Shell 在转发前按别名解析实际厂商并核对密封身份，缺少密封策略返回 400，身份不符返回 403。相同公开身份下的渠道和模型不由此字段区分。普通链上 Broker 不携带该策略。启用线路前应配套升级 Gateway 和 Shell，旧版本与新版本混用会拒绝密封请求。
-
-同步和流式调用中，Gateway 将密封请求经 Router 转发，直接向已配置的 Shell 请求 `GET /v1/signature/{key}`。每次对照请求与响应的密文摘要验证主签名，并验证绑定相同摘要、厂商及叶证书指纹的路由签名。
-
-当前 Shell 禁止异步任务，不发布异步图片能力。以下是保留的协议逻辑，仅在将来重新开放后适用。异步图片生成要求预览返回 `tee_async_images=true`。Gateway 将本次选择的厂商和允许的指纹放进密封字段 `_teetls_route`，Shell 解密后移除该字段，在转发前检查厂商，在生成结果封装前检查 Egress 证据。轮询沿用协议 §7.5 的无状态解密，校验请求绑定、任务 ID、完成状态和图片数。Gateway 不会在轮询时再次取回双签名。用户侧的完整任务 ID 包含解密凭据，不要记录或公开。
-
-证书指纹标识 TLS 对端。单次调用与该对端的关联依赖受信任的 Shell 和 Egress 实现。Dev CVM 手动启动容器时，启动清单不能证明后加的二进制版本。正式环境应核准包含实际工作负载的部署及其度量。
-
-Router 在 Gateway 取回响应证明之前已记录上游消耗。预览中的能力标记和账单中的 `trust_mode=verified` 均不能替代逐请求验签结论。返回证明错误时，普通请求失败，流式可能已经交付部分内容。流式调用方需要处理错误事件并确认成功结束，不能只看 HTTP 状态。
+切换前先批准新版 Compose 并保留旧审批。变更 Router 的 Endpoint 后，新请求使用新实例的独立缓存。已发请求仍向原实例查询签名，需等旧实例排空再下线。如果 Router 在预览和实际转发之间改投另一实例，密钥可能不匹配。Gateway 总体就绪由原有链上 Broker 预热决定，请单独验证 TeeTLS。

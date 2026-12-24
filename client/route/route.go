@@ -226,7 +226,7 @@ const (
 // Router resolves the provider for each request via the route-preview + pubkey
 // APIs. It is safe for concurrent use.
 type Router struct {
-	lines        TeeLines
+	lines        *TeeLines
 	linePolicy   *teeLine
 	previewURL   string
 	base         string
@@ -1250,11 +1250,11 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 		return core.Provider{}, upstream(0, fmt.Errorf("route preview candidate has no canonical_id"))
 	}
 	if isTeeLineAddress(prov.Address) {
-		line := c.router.lines[strings.ToLower(prov.Address)]
-		if line == nil || prov.Endpoint != line.Endpoint {
-			return core.Provider{}, upstream(0, fmt.Errorf("untrusted TeeTLS endpoint"))
+		line := prov.line
+		if !c.router.teeEnforced() || line == nil || !strings.EqualFold(prov.Address, line.Address) || line.Endpoint != prov.Endpoint || !validVendor(prov.ProviderIdentity) {
+			return core.Provider{}, upstream(0, fmt.Errorf("unverified TeeTLS candidate"))
 		}
-		return line.materialize(ctx, prov, c.upstreamURL, stale)
+		return c.router.materializeLine(ctx, line, prov, c.upstreamURL, stale)
 	}
 	// Obtain the enc key + signer this candidate will be sealed to. With quote
 	// verification configured, they come from a DCAP-verified attestation quote
@@ -1638,7 +1638,7 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 	}
 	// Where the registry decides hop 3 the verifier compares the allowlist in warn mode, so
 	// the line below would report the list's opinion as the decision; decideOS logs instead.
-	if !verified.MeasurementTrusted && !r.osDecides {
+	if !verified.MeasurementTrusted && !r.osDecides && r.linePolicy == nil {
 		metrics.MeasurementUntrusted()
 		// All three registers the allowlist compares, not MRTD alone: an operator
 		// reading this line is looking at the only place the observed boot chain
@@ -1656,7 +1656,7 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 	composeHash, haveHash := composeHashOf(raw, reply, verified, r.logger)
 	// Authenticate the whole reply against report_data before caching either key.
 	if r.linePolicy != nil {
-		if err := r.linePolicy.checkQuote(q, verified.SignerAddr, composeHash, haveHash); err != nil {
+		if err := r.linePolicy.checkQuote(q, verified.SignerAddr, composeHash, haveHash, verified.Measurement.RTMR3); err != nil {
 			return quoteResult{}, upstream(0, refusal(err))
 		}
 	}
@@ -2144,6 +2144,9 @@ func (r previewResult) callOutcome() string {
 
 // previewProvider is one candidate in the route-preview reply.
 type previewProvider struct {
+	// Snapshot at preview time. Refreshing an old candidate must never
+	// overwrite a newer discovery or fetch its proof from the new CVM.
+	line           *teeLine
 	TEEAsyncImages bool   `json:"tee_async_images"`
 	Address        string `json:"address"`
 	// ProviderIdentity names the upstream this provider forwards to — the other
@@ -2162,7 +2165,7 @@ type previewProvider struct {
 }
 
 // Reserved prefixes classify candidates. A TeeTLS address still requires an
-// exact local policy match, as real on-chain addresses can share the prefix.
+// approved OS and address-scoped compose, as real on-chain addresses can share the prefix.
 const supplyLineAddressPrefix = "0x00000000"
 const teeLineAddressPrefix = "0x00000001"
 
