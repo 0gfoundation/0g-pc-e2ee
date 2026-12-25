@@ -87,6 +87,8 @@ go test -run '^$' -bench . -benchmem ./crypto/... ./wire/...
 - **`wire`** measures the end-to-end envelope — `SealRequest`/`OpenRequest` and
   `Seal`/`OpenResponse` — **including** JCS canonicalization and JSON, plus
   `ResponseSealFrame` for the per-frame streaming cost.
+  `CanonicalJSON` measures JCS alone on wide and on deeply nested objects, where
+  MB/s must not fall as the member count or the depth grows.
 
 Two things the numbers make concrete: the per-request cost is dominated by the
 single X25519 handshake (the AEAD is comparatively free), and at large payloads

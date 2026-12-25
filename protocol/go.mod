@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/cloudflare/circl v1.6.4
-	github.com/gowebpki/jcs v1.0.1
+	github.com/gowebpki/jcs v1.0.2
 )
 
 require (
