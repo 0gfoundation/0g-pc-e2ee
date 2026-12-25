@@ -161,7 +161,8 @@ that lists `0g:web_search` and carries no file part is served by the gateway (on
 a file part is served as it would be without the loop: `tool:file_parse` is not in this
 build): each model round and each search
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
-without them, or in direct-broker mode, such a request is `501 tools_not_enabled`).
+without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
+sent `preferred`: see the end of this section).
 The answer, and an error after a call was answered, list in `x_0g_tools` each call
 that was sent and answered, its last attempt only; one whose answer came and was then
 cut off by a time limit is listed too. A search result whose link is not an `http` or
@@ -197,6 +198,10 @@ round's tokens; what each round and search cost is in `x_0g_tools`, whose
 `X-Provider`, `ZG-Res-Key` or header the router passed on with a round's answer: after
 several calls they would describe one of them. A request
 that lists a tool not on is `501`; one that lists no 0G tool is served as before.
+Neither `501` is given to a caller that sent `X-0G-Encrypted-Transit: preferred`: its
+request is served as with no tool on, sealed with its `tools` as written when a
+provider can be sealed to, and else in the clear, where the router serves the
+tool if it has it on.
 
 **`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
 forwarded through the catch-all as before. Every other method, path and spelling in
@@ -243,7 +248,8 @@ larger answer as unusable.
 **Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
 show at 0 with no tool on; the limit shows `-tool-loop-max-inflight` once one is and
 the loop can run, and 0 when the loop cannot run (it refuses with 501 every request the
-loop would serve; one with a file part, or that lists no 0G tool, passes as before); the
+loop would serve; one with a file part, from a `preferred` caller, or that lists no 0G
+tool, passes as before, and is not counted here); the
 loop's counters (`tool_loop_calls_total`, `tool_loop_results_total`,
 `tool_loop_failed_charged_total`, `tool_loop_failed_calls_total`,
 `tool_loop_failed_cost_total`, `tool_loop_failed_cost_unknown_calls_total`,

@@ -413,7 +413,7 @@ func main() {
 	if toolLoop != nil {
 		logger.Info("tool loop: tools on", "tools", toolLoopNames(toolLoop))
 		if toolsUnavailable != "" {
-			logger.Warn("tool loop: cannot run; a sealed chat or messages request listing a tool that is on, with no file part, is refused with 501 tools_not_enabled",
+			logger.Warn("tool loop: cannot run; a sealed chat or messages request listing a tool that is on, with no file part, is refused with 501 tools_not_enabled unless its caller sent X-0G-Encrypted-Transit: preferred",
 				"missing", toolsUnavailable)
 		}
 	}
