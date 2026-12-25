@@ -69,7 +69,7 @@ func loopGatewayHandler(t *testing.T) http.Handler {
 
 // 4.1 and P2a through the gateway's own handler chain (newHandler: the
 // credential gate, the access log, the surfaces' writers): a streamed loop
-// request is answered as SSE to its [DONE], x_0g_tools in its last chunk;
+// request is answered as SSE to its [DONE], x_0g_trace in its last chunk;
 // and a caller that stops reading has each write bounded, so the loop ends
 // as for a caller gone (E17) and its slot is given back.
 func TestHandlerStreamsTheToolLoop(t *testing.T) {
@@ -94,7 +94,7 @@ func TestHandlerStreamsTheToolLoop(t *testing.T) {
 		}
 	}
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" || len(data) < 2 || data[len(data)-1] != "[DONE]" ||
-		!strings.Contains(data[len(data)-2], `"x_0g_tools":[{"tool":"model"`) || !strings.Contains(string(raw), ": 0g web_search") {
+		!strings.Contains(data[len(data)-2], `"web_search_cost":"20000"`) || !strings.Contains(string(raw), ": 0g web_search") {
 		t.Fatalf("%d %v %s", resp.StatusCode, resp.Header, raw)
 	}
 

@@ -471,7 +471,7 @@ func classifyRound(callerCtx, runCtx context.Context, err error, sent bool, meta
 	switch {
 	case c.Answered && ce.Unfinished:
 		// A 200 cut before it was read or verified whole is no answer to
-		// judge (T2): the deadline that cut it decides, the round listed.
+		// judge (T2): the deadline that cut it decides, the round answered.
 		switch {
 		case callerCtx.Err() != nil:
 			c.State = toolloop.SM9
@@ -562,7 +562,7 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 	switch {
 	case c.Answered && ce.Unfinished:
 		// A 200 whose body or §8 signature the call's time, or the request's,
-		// cut (T2): no complete answer, so ST8, listed (S3: a 200 came, and
+		// cut (T2): no complete answer, so ST8, answered (S3: a 200 came, and
 		// the router charges a tool before it), and the model is told. The
 		// caller gone and a sibling's end are as for any call in flight.
 		switch {
@@ -1004,7 +1004,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 		w = head
 	}
 	// E18: a panic of the loop's own is a 500, or an error frame once
-	// committed, the calls listed; the slot and the pings are given back by
+	// committed, with x_0g_trace; the slot and the pings are given back by
 	// the defers above. Once a buffered answer's head went out nothing more
 	// is written: an error body after it would be appended to the answer.
 	// The panic is logged, with its stack, either way.
@@ -1396,7 +1396,7 @@ func classifyLoopFailure(callerCtx context.Context, err, roundErr error, calls [
 // classifyFailure is the row of a failure for a caller still there.
 func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 	timeout := loopFailure{code: "E13", status: http.StatusGatewayTimeout,
-		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; the calls answered so far are listed, one whose answer the time limit cut off included, not one that never got an answer")}
+		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; x_0g_trace has what its calls cost, when that is known")}
 	var (
 		rf *toolloop.RoundFailure
 		tf *toolloop.ToolFailure
@@ -1482,8 +1482,9 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 
 // writeLoopFailure is the one writer of a loop's error (design v3 E20):
 // before the stream is committed a status and a body, after it an error frame
-// in the router's shape, without [DONE] (E2). Either lists the calls (S3) and
-// says X-Should-Retry: false whenever one may have been charged (S2, E5).
+// in the router's shape, without [DONE] (E2). Either carries the request's
+// x_0g_trace (toolloop.Summary), and says X-Should-Retry: false whenever a call
+// may have been charged (S2, E5).
 func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f toolloop.Format, out *loopWriter, committed bool,
 	lf loopFailure, calls []toolloop.Call) {
 	env := lf.env
@@ -1491,11 +1492,11 @@ func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f tooll
 		// A router or core error passed on as the sealed path passes it on.
 		env = o.errorEnvelope(r, lf.coreErr)
 	}
-	listing := toolloop.Listing(calls)
+	trace := toolloop.Summary(calls)
 	if committed {
 		frame := map[string]any{"error": errorObject(env)}
-		if len(listing) > 0 {
-			frame[toolloop.FieldTools] = listing
+		if trace != nil {
+			frame[toolloop.FieldTrace] = trace
 		}
 		name := ""
 		if f == toolloop.FormatAnthropic {
@@ -1514,8 +1515,8 @@ func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f tooll
 	if lf.noRetry || toolloop.ChargeOf(calls) != toolloop.ChargeNone {
 		w.Header().Set(headerShouldRetry, "false")
 	}
-	if len(listing) > 0 {
-		env[toolloop.FieldTools] = listing
+	if trace != nil {
+		env[toolloop.FieldTrace] = trace
 	}
 	extendWriteDeadline(w) // P2a
 	writeErrorObject(w, lf.status, env)

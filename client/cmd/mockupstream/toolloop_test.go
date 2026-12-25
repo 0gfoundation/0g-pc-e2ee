@@ -311,20 +311,68 @@ func anthropicText(m map[string]any) string {
 	return sb.String()
 }
 
-// toolsOf is the tools x_0g_tools lists in a body, space-separated, with
-// their rounds.
-func toolsOf(body map[string]any) string {
-	list, _ := body["x_0g_tools"].([]any)
-	var names []string
-	for _, e := range list {
-		m, _ := e.(map[string]any)
-		name, _ := m["tool"].(string)
-		if r, ok := m["round"].(float64); ok {
-			name += fmt.Sprintf("/%d", int(r))
-		}
-		names = append(names, name)
+// chargesOf is what a body's x_0g_trace says the request's calls cost, as how
+// many model rounds and web searches were charged ("model*2 web-search*1"),
+// which the fixture's fixed prices tell (mockTrace); "no billing" when the
+// trace has none, "no trace" when there is no trace. Amounts that do not add
+// up, or in another currency, are given as they are.
+func chargesOf(body map[string]any) string {
+	tr, ok := body["x_0g_trace"].(map[string]any)
+	if !ok {
+		return "no trace"
 	}
-	return strings.Join(names, " ")
+	b, ok := tr["billing"].(map[string]any)
+	if !ok {
+		return "no billing"
+	}
+	amount := func(name string) int {
+		s, _ := b[name].(string)
+		n, _ := strconv.Atoi(s)
+		return n
+	}
+	rounds, searches := amount("output_cost")/mockRoundOutput, amount("web_search_cost")/mockSearchFee
+	if b["currency"] != "usd" || amount("output_cost") != rounds*mockRoundOutput || amount("web_search_cost") != searches*mockSearchFee ||
+		amount("input_cost") != rounds*mockRoundInput+searches*mockSearchFee || amount("total_cost") != amount("input_cost")+amount("output_cost") {
+		return fmt.Sprint(b)
+	}
+	out := fmt.Sprintf("model*%d", rounds)
+	if searches > 0 {
+		out += fmt.Sprintf(" web-search*%d", searches)
+	}
+	return out
+}
+
+// callIDs are the router request ids of the calls the router answered with a
+// trace, in the order they reached it: a buffered round's or a search's, from
+// what crossed the tap.
+func callIDs(tp *tap) []string {
+	var out []string
+	for _, r := range tp.all() {
+		var m struct {
+			Trace struct {
+				ID string `json:"request_id"`
+			} `json:"x_0g_trace"`
+		}
+		if json.Unmarshal([]byte(r.resp), &m) == nil && m.Trace.ID != "" {
+			out = append(out, m.Trace.ID)
+		}
+	}
+	return out
+}
+
+// callOrder is the calls the router was sent, in order: "model" and
+// "web-search".
+func callOrder(tp *tap) string {
+	var out []string
+	for _, r := range tp.all() {
+		switch r.path {
+		case endpoint.Chat.Path, endpoint.Anthropic.Path:
+			out = append(out, "model")
+		case "/v1/tools/run":
+			out = append(out, "web-search")
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 const queryMarker = "okapi-5521-query"
@@ -389,8 +437,8 @@ func readSSE(t *testing.T, raw []byte) (comments []string, events []string, data
 }
 
 // A search, then the answer, in both formats: each step sealed, verified and
-// listed in x_0g_tools in the order sent (S9), with its currency (F16) and
-// the search's sent_query and redactions (F17); the answer cites the result
+// its cost added up in x_0g_trace, which names the last round's request id and
+// the rounds' provider; no per-call list; the answer cites the result
 // (F13, F14); the router sees neither the query nor what came back; the
 // answer carries no round's headers (E6).
 func TestToolLoopSearchThenAnswer(t *testing.T) {
@@ -409,20 +457,23 @@ func TestToolLoopSearchThenAnswer(t *testing.T) {
 		}
 		noRoundHeaders(t, resp)
 		body := decode(t, raw)
-		if got := toolsOf(body); got != "model/1 web-search/1 model/2" {
-			t.Errorf("%s: x_0g_tools %q", tc.path, got)
+		if got := chargesOf(body); got != "model*2 web-search*1" {
+			t.Errorf("%s: x_0g_trace %q", tc.path, got)
 		}
 		if text := tc.text(body); !strings.Contains(text, "mock answer") || !strings.Contains(text, queryMarker) {
 			t.Errorf("%s: answer %q does not show the search result", tc.path, text)
 		}
-		list := body["x_0g_tools"].([]any)
-		search := list[1].(map[string]any)
-		if search["sent_query"] != queryMarker || fmt.Sprint(search["redactions"]) != "[]" || search["units"] != 1.0 ||
-			search["currency"] != "0g" || search["total_cost"] != "20000" || !strings.HasPrefix(search["request_id"].(string), "mock-") {
-			t.Errorf("%s: search entry %v", tc.path, search)
+		if got := callOrder(tp); got != "model web-search model" {
+			t.Errorf("%s: calls %q", tc.path, got)
 		}
-		if m := list[0].(map[string]any); m["currency"] != "usd" || m["total_cost"] != "1000" {
-			t.Errorf("%s: model entry %v", tc.path, m)
+		ids := callIDs(tp)
+		trace, _ := json.Marshal(body["x_0g_trace"])
+		if want := `{"billing":{"currency":"usd","input_cost":"21400","output_cost":"600","total_cost":"22000","web_search_cost":"20000"},` +
+			`"provider":"` + mockTraceProvider + `","provider_identity":"` + mockTraceIdentity + `","request_id":"` + ids[len(ids)-1] + `"}`; len(ids) != 3 || string(trace) != want {
+			t.Errorf("%s: trace\n%s\nwant\n%s", tc.path, trace, want)
+		}
+		if _, ok := body["x_0g_tools"]; ok {
+			t.Errorf("%s: a list of the calls: %s", tc.path, raw)
 		}
 		cites := body["annotations"]
 		if tc.path == endpoint.Chat.Path {
@@ -430,9 +481,6 @@ func TestToolLoopSearchThenAnswer(t *testing.T) {
 		}
 		if b, _ := json.Marshal(cites); !strings.Contains(string(b), `"url":"https://example.com/mock"`) {
 			t.Errorf("%s: annotations %s", tc.path, b)
-		}
-		if _, ok := body["x_0g_trace"]; ok {
-			t.Errorf("%s: the round's trace was passed on", tc.path)
 		}
 		if tp.saw(queryMarker) {
 			t.Errorf("%s: the router saw the query", tc.path)
@@ -453,7 +501,7 @@ func TestToolLoopSearchThenAnswer(t *testing.T) {
 // 4.1: a streaming chat caller's rounds stream; the stream is committed at
 // round 1's first frame with X-Should-Retry: false; tool-call fragments are
 // held, the stream keeps round 1's id; then the citations, the usage (asked
-// for), x_0g_tools and [DONE]. Pings and the progress comment carry no query.
+// for) with x_0g_trace in the same chunk, and [DONE]. Pings and the progress comment carry no query.
 func TestToolLoopStreamsChat(t *testing.T) {
 	gw, tp := loopGateway(t, loopOpts{})
 	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, queryMarker), searchTool+`,"stream":true,"stream_options":{"include_usage":true}`))
@@ -475,16 +523,13 @@ func TestToolLoopStreamsChat(t *testing.T) {
 	}
 	var ids []string
 	var text strings.Builder
-	sawAnnotations, sawUsage, sawTools := -1, -1, -1
+	sawAnnotations, sawUsage, sawTrace := -1, -1, -1
 	for i, d := range data[:len(data)-1] {
 		if strings.Contains(d, `"tool_calls"`) {
 			t.Errorf("a loop tool call reached the caller: %s", d)
 		}
 		m := decode(t, []byte(d))
 		ids = append(ids, fmt.Sprint(m["id"]))
-		if _, ok := m["x_0g_trace"]; ok {
-			t.Errorf("trace passed on: %s", d)
-		}
 		for _, c := range m["choices"].([]any) {
 			delta := c.(map[string]any)["delta"].(map[string]any)
 			if s, ok := delta["content"].(string); ok {
@@ -497,10 +542,13 @@ func TestToolLoopStreamsChat(t *testing.T) {
 		if _, ok := m["usage"]; ok {
 			sawUsage = i
 		}
-		if _, ok := m["x_0g_tools"]; ok {
-			sawTools = i
-			if got := toolsOf(m); got != "model/1 web-search/1 model/2" {
-				t.Errorf("x_0g_tools %q", got)
+		if _, ok := m["x_0g_trace"]; ok {
+			if sawTrace >= 0 {
+				t.Errorf("a second trace: %s", d)
+			}
+			sawTrace = i
+			if got := chargesOf(m); got != "model*2 web-search*1" {
+				t.Errorf("x_0g_trace %q", got)
 			}
 		}
 	}
@@ -513,24 +561,26 @@ func TestToolLoopStreamsChat(t *testing.T) {
 	if !strings.Contains(text.String(), "mock answer") {
 		t.Errorf("text %q", text.String())
 	}
-	if !(sawAnnotations >= 0 && sawAnnotations < sawUsage && sawUsage < sawTools && sawTools == len(data)-2) {
-		t.Errorf("order: annotations %d usage %d tools %d of %d", sawAnnotations, sawUsage, sawTools, len(data))
+	if !(sawAnnotations >= 0 && sawAnnotations < sawUsage && sawUsage == sawTrace && sawTrace == len(data)-2) {
+		t.Errorf("order: annotations %d usage %d trace %d of %d", sawAnnotations, sawUsage, sawTrace, len(data))
 	}
 	for _, r := range tp.to(endpoint.Chat.Path) {
 		if !strings.Contains(r.body, `"stream":true`) {
 			t.Error("a streaming caller's round was not streamed")
 		}
 	}
-	// Without include_usage there is no usage chunk.
+	// Without include_usage the last chunk has the trace alone.
 	_, raw = post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool+`,"stream":true`))
-	if strings.Contains(string(raw), `"usage"`) {
-		t.Errorf("usage chunk not asked for: %s", raw)
+	m, done := lastFrame(t, raw)
+	if choices, _ := m["choices"].([]any); !done || strings.Contains(string(raw), `"usage"`) || choices == nil || len(choices) != 0 ||
+		chargesOf(m) != "model*2 web-search*1" {
+		t.Errorf("no usage asked for: %s", raw)
 	}
 }
 
 // F11: a streaming messages caller is committed as round 1 is sent, pinged,
-// and gets the last round's message as SSE with x_0g_tools as an event of
-// its own.
+// and gets the last round's message as SSE, x_0g_trace in its message_delta:
+// no event of its own, which a strict client fails on.
 func TestToolLoopStreamsMessages(t *testing.T) {
 	gw, _ := loopGateway(t, loopOpts{})
 	resp, raw := post(t, gw, endpoint.Anthropic.Path, anthropicBody(searchIn(1, queryMarker), searchTool+`,"stream":true`))
@@ -541,12 +591,12 @@ func TestToolLoopStreamsMessages(t *testing.T) {
 	if len(comments) < 2 || comments[0] != "ping" || !containsStr(comments, "0g web_search") {
 		t.Errorf("comments %q", comments)
 	}
-	want := "message_start content_block_start content_block_delta content_block_stop message_delta x_0g_tools message_stop"
+	want := "message_start content_block_start content_block_delta content_block_stop message_delta message_stop"
 	if strings.Join(events, " ") != want {
 		t.Errorf("events %v", events)
 	}
-	if got := toolsOf(decode(t, []byte(data[5]))); got != "model/1 web-search/1 model/2" {
-		t.Errorf("x_0g_tools %q", got)
+	if got := chargesOf(decode(t, []byte(data[4]))); got != "model*2 web-search*1" {
+		t.Errorf("x_0g_trace %q", got)
 	}
 	if !strings.Contains(data[4], `"annotations"`) {
 		t.Errorf("message_delta %s", data[4])
@@ -564,7 +614,8 @@ func containsStr(list []string, s string) bool {
 
 // E16, K14: a tool's error answer (ST3, ST4), no provider (ST2), or no
 // answer in time (ST8) goes to the model in a fixed sentence and the request
-// goes on; the call listed when answered (S3). The request completes, so it
+// goes on. A refusal costs nothing; one that may have been charged leaves the
+// request's cost unknown, so its trace has no billing. The request completes, so it
 // carries no X-Should-Retry (S2). Two providers of the tool, so a call that
 // falls over (ST3) is told from one that does not (ST4, ST8).
 func TestToolLoopToolErrorsGoToTheModel(t *testing.T) {
@@ -574,16 +625,15 @@ func TestToolLoopToolErrorsGoToTheModel(t *testing.T) {
 		runs                 int
 	}{
 		// ST3: a 429, and a 5xx with the router's code, are tried on the
-		// other provider (toolRowMayFallBack); only the last attempt is
-		// listed (S3).
-		{"mock-tool-error-429-tool_busy", "busy", "model/1 web-search/1 model/2", 2},
-		{"mock-tool-error-400-invalid_tool_input", "could not be run", "model/1 web-search/1 model/2", 1},
-		{"mock-tool-error-503-upstream_error", "could not be run", "model/1 web-search/1 model/2", 2},
+		// other provider (toolRowMayFallBack), and none is charged.
+		{"mock-tool-error-429-tool_busy", "busy", "model*2", 2},
+		{"mock-tool-error-400-invalid_tool_input", "could not be run", "model*2", 1},
+		{"mock-tool-error-503-upstream_error", "could not be run", "model*2", 2},
 		// ST4 (C6), and ST8: not tried on the other provider.
-		{"mock-tool-error-500-uncoded", "could not be run", "model/1 web-search/1 model/2", 1},
-		{"mock-tool-error-500-billing_error", "could not be run", "model/1 web-search/1 model/2", 1},
-		{"mock-slow", "did not answer in time", "model/1 model/2", 1},
-		{"no provider", "no provider of this tool", "model/1 model/2", 0},
+		{"mock-tool-error-500-uncoded", "could not be run", "no billing", 1},
+		{"mock-tool-error-500-billing_error", "could not be run", "no billing", 1},
+		{"mock-slow", "did not answer in time", "no billing", 1},
+		{"no provider", "no provider of this tool", "model*2", 0},
 	} {
 		cfg := testConfig()
 		cfg.Providers = 2
@@ -608,8 +658,8 @@ func TestToolLoopToolErrorsGoToTheModel(t *testing.T) {
 		if text := chatText(body); !strings.Contains(text, tc.result) || strings.Contains(text, "mock tool error") {
 			t.Errorf("%s: answer %q", tc.query, text)
 		}
-		if got := toolsOf(body); got != tc.tools {
-			t.Errorf("%s: x_0g_tools %q", tc.query, got)
+		if got := chargesOf(body); got != tc.tools {
+			t.Errorf("%s: x_0g_trace %q", tc.query, got)
 		}
 		if n := len(tp.to("/v1/tools/run")); n != tc.runs {
 			t.Errorf("%s: %d tool runs, want %d", tc.query, n, tc.runs)
@@ -658,16 +708,17 @@ func TestToolLoopAccessLogOfAFailedToolCall(t *testing.T) {
 // invalid_sealed_response with the tool answer's X-Request-ID, listed, and
 // X-Should-Retry: false.
 func TestToolLoopUnusableToolAnswer(t *testing.T) {
-	for _, tc := range []struct{ query, code, refusal string }{
-		{"mock-wrong-tool", "E14", "wrong_tool"},
-		{"mock-units-2", "E14", "invalid_output"},
-		{"mock-bad-output", "E15", "invalid_output"},
-		{"mock-wide", "E15", "invalid_output"},
+	for _, tc := range []struct{ query, code, refusal, charges string }{
+		{"mock-wrong-tool", "E14", "wrong_tool", ""},
+		{"mock-units-2", "E14", "invalid_output", "model*1 web-search*2"},
+		{"mock-bad-output", "E15", "invalid_output", ""},
+		// Refused before its trace is read: charged, how much is not known.
+		{"mock-wide", "E15", "invalid_output", "no billing"},
 		// F13: past a bound of a web-search output, by one.
-		{"mock-results-6", "E14", "invalid_output"},
-		{"mock-title-1001", "E14", "invalid_output"},
-		{"mock-content-801", "E14", "invalid_output"},
-		{"mock-url-2049", "E14", "invalid_output"},
+		{"mock-results-6", "E14", "invalid_output", ""},
+		{"mock-title-1001", "E14", "invalid_output", ""},
+		{"mock-content-801", "E14", "invalid_output", ""},
+		{"mock-url-2049", "E14", "invalid_output", ""},
 	} {
 		before := scrape(t, `tool_response_refusals_total{reason="`+tc.refusal+`",tool="web-search"}`)
 		failed := scrape(t, `tool_loop_results_total{failure="`+tc.code+`",format="chat",result="failed",round="1",stream="false"}`)
@@ -694,8 +745,11 @@ func TestToolLoopUnusableToolAnswer(t *testing.T) {
 		if _, ok := body["_0g"]; ok {
 			t.Errorf("%s: a gateway error carries _0g", tc.query)
 		}
-		if got := toolsOf(body); got != "model/1 web-search/1" {
-			t.Errorf("%s: x_0g_tools %q", tc.query, got)
+		if tc.charges == "" {
+			tc.charges = "model*1 web-search*1"
+		}
+		if got := chargesOf(body); got != tc.charges {
+			t.Errorf("%s: x_0g_trace %q, want %q", tc.query, got, tc.charges)
 		}
 		if got := scrape(t, `tool_response_refusals_total{reason="`+tc.refusal+`",tool="web-search"}`) - before; got != 1 {
 			t.Errorf("%s: refusal counted %v", tc.query, got)
@@ -750,7 +804,7 @@ func TestToolLoopRefusals(t *testing.T) {
 	}
 	// K6a: no tool on, the request is sealed as sent, its 0g entry and all.
 	gw, tp := loopGateway(t, loopOpts{noLoop: true})
-	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool)); resp.StatusCode != 200 || strings.Contains(string(raw), "x_0g_tools") {
+	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool)); resp.StatusCode != 200 || strings.Contains(string(raw), "x_0g_trace") {
 		t.Errorf("no loop: %d %s", resp.StatusCode, raw)
 	}
 	if n := len(tp.to("/v1/tools/run")); n != 0 {
@@ -837,8 +891,8 @@ func TestToolLoopPinsTheProviderIdentity(t *testing.T) {
 			if resp.StatusCode != http.StatusServiceUnavailable || e["code"] != "pinned_provider_unavailable" || resp.Header.Get("X-Should-Retry") != "false" {
 				t.Errorf("got %d %s", resp.StatusCode, raw)
 			}
-			if got := toolsOf(decode(t, raw)); got != "model/1 web-search/1" {
-				t.Errorf("error lists %q", got)
+			if got := chargesOf(decode(t, raw)); got != "model*1 web-search*1" {
+				t.Errorf("x_0g_trace %q", got)
 			}
 			if n := len(tp.to(endpoint.Chat.Path)); n != 1 {
 				t.Errorf("%d model rounds sent", n)
@@ -898,12 +952,12 @@ func TestToolLoopModelRoundFailures(t *testing.T) {
 		retry   string
 		tools   string
 	}{
-		{"E10 round 1 4xx", chatBody(searchIn(1, "q"), searchTool), 1, func([]byte) (int, []byte) { return 400, routerErr }, false, 400, "context_length_exceeded", "", "model/1"},
-		{"E10 SM3a html 502", chatBody(searchIn(1, "q"), searchTool), 1, func([]byte) (int, []byte) { return 502, []byte("<html>bad gateway</html>") }, false, 502, "", "false", "model/1"},
-		{"E10 SM3a empty 500", chatBody(searchIn(1, "q"), searchTool), 1, func([]byte) (int, []byte) { return 500, nil }, false, 500, "", "false", "model/1"},
-		{"E10 round 2", chatBody(searchIn(1, "q"), searchTool), 2, func([]byte) (int, []byte) { return 400, routerErr }, false, 400, "context_length_exceeded", "false", "model/1 web-search/1 model/2"},
-		{"E11 SM7 unopenable", chatBody(searchIn(1, "q"), searchTool), 2, func([]byte) (int, []byte) { return 200, []byte(`{"object":"chat.completion"}`) }, false, 502, "invalid_sealed_response", "false", "model/1 web-search/1 model/2"},
-		{"E12 SM6 dropped", chatBody(searchIn(1, "q"), searchTool), 2, nil, true, 502, "", "false", "model/1 web-search/1"},
+		{"E10 round 1 4xx", chatBody(searchIn(1, "q"), searchTool), 1, func([]byte) (int, []byte) { return 400, routerErr }, false, 400, "context_length_exceeded", "", "no billing"},
+		{"E10 SM3a html 502", chatBody(searchIn(1, "q"), searchTool), 1, func([]byte) (int, []byte) { return 502, []byte("<html>bad gateway</html>") }, false, 502, "", "false", "no billing"},
+		{"E10 SM3a empty 500", chatBody(searchIn(1, "q"), searchTool), 1, func([]byte) (int, []byte) { return 500, nil }, false, 500, "", "false", "no billing"},
+		{"E10 round 2", chatBody(searchIn(1, "q"), searchTool), 2, func([]byte) (int, []byte) { return 400, routerErr }, false, 400, "context_length_exceeded", "false", "model*1 web-search*1"},
+		{"E11 SM7 unopenable", chatBody(searchIn(1, "q"), searchTool), 2, func([]byte) (int, []byte) { return 200, []byte(`{"object":"chat.completion"}`) }, false, 502, "invalid_sealed_response", "false", "no billing"},
+		{"E12 SM6 dropped", chatBody(searchIn(1, "q"), searchTool), 2, nil, true, 502, "", "false", "no billing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Three providers: a round sent again would have where to go.
@@ -938,8 +992,8 @@ func TestToolLoopModelRoundFailures(t *testing.T) {
 			if resp.StatusCode != tc.status || code != tc.code || resp.Header.Get("X-Should-Retry") != tc.retry {
 				t.Errorf("%d %q %v %s", resp.StatusCode, code, resp.Header, raw)
 			}
-			if got := toolsOf(body); got != tc.tools {
-				t.Errorf("x_0g_tools %q, want %q", got, tc.tools)
+			if got := chargesOf(body); got != tc.tools {
+				t.Errorf("x_0g_trace %q, want %q", got, tc.tools)
 			}
 			// E11 names the round's answer by its X-Request-ID, and passes on
 			// no other header of it.
@@ -987,7 +1041,7 @@ func TestToolLoopStreamErrorAfterCommit(t *testing.T) {
 		last := data[len(data)-1]
 		m := decode(t, []byte(last))
 		e, _ := m["error"].(map[string]any)
-		if e["code"] != "invalid_sealed_response" || toolsOf(m) != "model/1 web-search/1" || strings.Contains(string(raw), "[DONE]") {
+		if e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1 web-search*1" || strings.Contains(string(raw), "[DONE]") {
 			t.Errorf("%s: last frame %s", path, last)
 		}
 		if path == endpoint.Anthropic.Path && (events[len(events)-1] != "error" || m["type"] != "error") {
@@ -1031,8 +1085,8 @@ func TestToolLoopDeadline(t *testing.T) {
 	if resp.StatusCode != http.StatusGatewayTimeout || e["code"] != "tool_loop_timeout" || resp.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("%d %v %s", resp.StatusCode, resp.Header, raw)
 	}
-	if got := toolsOf(decode(t, raw)); got != "model/1" {
-		t.Errorf("x_0g_tools %q: the call cut short got no answer", got)
+	if got := chargesOf(decode(t, raw)); got != "no billing" {
+		t.Errorf("x_0g_trace %q: the call cut short may have been charged", got)
 	}
 }
 
@@ -1168,7 +1222,7 @@ func TestToolLoopSlotIsFreeBeforeTheEnd(t *testing.T) {
 	for _, tc := range []struct{ path, body, hold string }{
 		{endpoint.Anthropic.Path, anthropicBody(searchIn(1, "q"), searchTool+`,"stream":true`), "message_start"},
 		// A chat stream writes its body during Run: what is held is its end.
-		{endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool+`,"stream":true`), "x_0g_tools"},
+		{endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool+`,"stream":true`), "x_0g_trace"},
 	} {
 		var held atomic.Bool
 		release := make(chan struct{})
@@ -1551,8 +1605,8 @@ func TestToolLoopSiblingsOfAFailure(t *testing.T) {
 	if e, _ := decode(t, raw)["error"].(map[string]any); resp.StatusCode != 502 || e["code"] != "invalid_sealed_response" {
 		t.Fatalf("%d %s", resp.StatusCode, raw)
 	}
-	if got := toolsOf(decode(t, raw)); got != "model/1 web-search/1" {
-		t.Errorf("x_0g_tools %q", got)
+	if got := chargesOf(decode(t, raw)); got != "no billing" {
+		t.Errorf("x_0g_trace %q", got)
 	}
 	if len(tp.to("/v1/tools/run")) != 2 {
 		t.Errorf("%d tool runs", len(tp.to("/v1/tools/run")))
@@ -1632,7 +1686,7 @@ func TestToolLoopTailWriteFailureIsClientGone(t *testing.T) {
 	var bw *brokenWriter
 	gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			bw = &brokenWriter{ResponseWriter: w, on: []byte("x_0g_tools")}
+			bw = &brokenWriter{ResponseWriter: w, on: []byte("x_0g_trace")}
 			h.ServeHTTP(bw, r)
 		})
 	}})
@@ -1660,8 +1714,8 @@ func TestToolLoopSearchOutputAtItsBounds(t *testing.T) {
 		t.Fatalf("%d %s", resp.StatusCode, raw)
 	}
 	body := decode(t, raw)
-	if got := toolsOf(body); got != "model/1 web-search/1 model/2" {
-		t.Errorf("x_0g_tools %q", got)
+	if got := chargesOf(body); got != "model*2 web-search*1" {
+		t.Errorf("x_0g_trace %q", got)
 	}
 	msg := body["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
 	cites, _ := msg["annotations"].([]any)
@@ -1704,7 +1758,7 @@ func TestToolLoopDeadlineInAModelRound(t *testing.T) {
 		if resp.StatusCode != http.StatusGatewayTimeout || e["code"] != "tool_loop_timeout" || resp.Header.Get("X-Should-Retry") != "false" {
 			t.Errorf("%s %s: %d %v %s", tc.path, tc.body, resp.StatusCode, resp.Header, raw)
 		}
-		if _, ok := body["x_0g_tools"]; ok {
+		if _, ok := body["x_0g_trace"]; ok {
 			t.Errorf("%s: lists %s", tc.path, raw)
 		}
 	}
@@ -1732,8 +1786,8 @@ func TestToolLoopToolDeadlineBeforeSent(t *testing.T) {
 	if text := chatText(body); !strings.Contains(text, "did not answer in time") {
 		t.Errorf("answer %q", text)
 	}
-	if got := toolsOf(body); got != "model/1 model/2" {
-		t.Errorf("x_0g_tools %q", got)
+	if got := chargesOf(body); got != "model*2" {
+		t.Errorf("x_0g_trace %q", got)
 	}
 	if n := len(tp.to("/v1/tools/run")); n != 0 {
 		t.Errorf("%d tool runs", n)
@@ -1803,7 +1857,7 @@ func TestToolLoopRecoversItsOwnPanic(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&lockedWriter{w: &buf, mu: &mu}, nil))
 	gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler {
 		return openaiproxy.LogRequests(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ServeHTTP(&panickingWriter{ResponseWriter: w, on: []byte(`"x_0g_tools"`)}, r)
+			h.ServeHTTP(&panickingWriter{ResponseWriter: w, on: []byte(`"x_0g_trace"`)}, r)
 		}))
 	}})
 	series := `tool_loop_results_total{failure="E18",format="chat",result="failed",round="2",stream="false"}`
@@ -1814,8 +1868,8 @@ func TestToolLoopRecoversItsOwnPanic(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError || e["type"] != "gateway_error" || resp.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("%d %v %s", resp.StatusCode, resp.Header, raw)
 	}
-	if got := toolsOf(body); got != "model/1 web-search/1 model/2" {
-		t.Errorf("x_0g_tools %q", got)
+	if got := chargesOf(body); got != "model*2 web-search*1" {
+		t.Errorf("x_0g_trace %q", got)
 	}
 	if scrape(t, series)-before != 1 {
 		t.Error("E18 not counted")
@@ -1879,7 +1933,7 @@ func TestToolLoopPanicAfterTheBufferedAnswer(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&lockedWriter{w: &buf, mu: &mu}, nil))
 	gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler {
 		return openaiproxy.LogRequests(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ServeHTTP(&writeThenPanic{ResponseWriter: w, on: []byte(`"x_0g_tools"`), with: "after the answer"}, r)
+			h.ServeHTTP(&writeThenPanic{ResponseWriter: w, on: []byte(`"x_0g_trace"`), with: "after the answer"}, r)
 		}))
 	}})
 	series := `tool_loop_results_total{failure="E18",format="chat",result="failed",round="2",stream="false"}`
@@ -1887,7 +1941,7 @@ func TestToolLoopPanicAfterTheBufferedAnswer(t *testing.T) {
 	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool))
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil || resp.StatusCode != http.StatusOK || body["error"] != nil ||
-		toolsOf(body) != "model/1 web-search/1 model/2" {
+		chargesOf(body) != "model*2 web-search*1" {
 		t.Fatalf("%d %s (%v)", resp.StatusCode, raw, err)
 	}
 	if scrape(t, series)-before != 1 {
@@ -1912,7 +1966,7 @@ func TestToolLoopAbortHandlerPanicIsNotE18(t *testing.T) {
 	for _, with := range []any{http.ErrAbortHandler, fmt.Errorf("copy: %w", http.ErrAbortHandler)} {
 		gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				h.ServeHTTP(&panickingWriter{ResponseWriter: w, on: []byte(`"x_0g_tools"`), with: with}, r)
+				h.ServeHTTP(&panickingWriter{ResponseWriter: w, on: []byte(`"x_0g_trace"`), with: with}, r)
 			})
 		}})
 		before := scrape(t, series)
@@ -2112,7 +2166,7 @@ func TestToolLoopStreamWithoutUsageChunk(t *testing.T) {
 		}
 		m, done := lastFrame(t, raw)
 		e, _ := m["error"].(map[string]any)
-		if done || e["code"] != "invalid_sealed_response" || toolsOf(m) != "model/1" {
+		if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1" {
 			t.Errorf("%s: last frame %v, [DONE] %v", marker, m, done)
 		}
 		if scrape(t, series)-before != 1 {
@@ -2354,7 +2408,7 @@ func TestToolLoopRoundBound(t *testing.T) {
 		if extra == 0 && (!done || e != nil) {
 			t.Errorf("at the bound: %v", m)
 		}
-		if extra == 1 && (done || e["code"] != "invalid_sealed_response" || toolsOf(m) != "model/1") {
+		if extra == 1 && (done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no billing") {
 			t.Errorf("past the bound: %v, [DONE] %v", m, done)
 		}
 	}
@@ -2374,7 +2428,7 @@ func TestToolLoopRoundBound(t *testing.T) {
 			t.Errorf("buffered at 16 MiB: %d %.300s", resp.StatusCode, raw)
 		}
 		if extra == 1 && (resp.StatusCode != http.StatusBadGateway || e["code"] != "invalid_sealed_response" ||
-			toolsOf(decode(t, raw)) != "model/1" || resp.Header.Get("X-Should-Retry") != "false") {
+			chargesOf(decode(t, raw)) != "no billing" || resp.Header.Get("X-Should-Retry") != "false") {
 			t.Errorf("buffered a byte past 16 MiB: %d %.300s", resp.StatusCode, raw)
 		}
 	}
@@ -2386,7 +2440,7 @@ func TestToolLoopStripsTheProvidersToolsAndAnnotations(t *testing.T) {
 	gw, _ := loopGateway(t, loopOpts{})
 	for _, extra := range []string{"", `,"stream":true`} {
 		resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(providerToolsMarker+"\n"+searchIn(1, "q"), searchTool+extra))
-		if resp.StatusCode != 200 || bytes.Contains(raw, []byte("mock-provider")) || !bytes.Contains(raw, []byte(`"x_0g_tools"`)) ||
+		if resp.StatusCode != 200 || bytes.Contains(raw, []byte("mock-provider")) || bytes.Contains(raw, []byte("x_0g_tools")) ||
 			!bytes.Contains(raw, []byte("https://example.com/mock")) {
 			t.Errorf("stream %q: %d %s", extra, resp.StatusCode, raw)
 		}

@@ -16,20 +16,6 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
-// listedRequestIDs are the request ids x_0g_tools lists for tool, in order.
-func listedRequestIDs(body map[string]any, tool string) []string {
-	var out []string
-	list, _ := body["x_0g_tools"].([]any)
-	for _, e := range list {
-		m, _ := e.(map[string]any)
-		if m["tool"] == tool {
-			id, _ := m["request_id"].(string)
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
 // SM2, S6a: round 1's 429, or a 5xx the router wrote, is tried on another
 // provider, and the attempt it replaced is not listed (S3); from round 2 on,
 // the pinned provider's is not tried again, on it or another: the round is
@@ -47,10 +33,10 @@ func TestToolLoopRetriedAttemptsAndThePin(t *testing.T) {
 		tools      string
 		retry      string
 	}{
-		{"SM2 429", 1, 429, 200, 3, "model/1 web-search/1 model/2", ""},
-		{"SM2 router 502", 1, 502, 200, 3, "model/1 web-search/1 model/2", ""},
-		{"S6a 429", 2, 429, 429, 2, "model/1 web-search/1 model/2", "false"},
-		{"S6a router 502", 2, 502, 502, 2, "model/1 web-search/1 model/2", "false"},
+		{"SM2 429", 1, 429, 200, 3, "model*2 web-search*1", ""},
+		{"SM2 router 502", 1, 502, 200, 3, "model*2 web-search*1", ""},
+		{"S6a 429", 2, 429, 429, 2, "model*1 web-search*1", "false"},
+		{"S6a router 502", 2, 502, 502, 2, "model*1 web-search*1", "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Three providers: a round tried again has where to go.
@@ -75,18 +61,18 @@ func TestToolLoopRetriedAttemptsAndThePin(t *testing.T) {
 			if resp.StatusCode != tc.wantStatus || resp.Header.Get("X-Should-Retry") != tc.retry {
 				t.Errorf("%d %v %s", resp.StatusCode, resp.Header, raw)
 			}
-			if got := toolsOf(body); got != tc.tools {
-				t.Errorf("x_0g_tools %q, want %q", got, tc.tools)
+			if got := chargesOf(body); got != tc.tools {
+				t.Errorf("x_0g_trace %q, want %q", got, tc.tools)
 			}
 			if n := len(tp.to(endpoint.Chat.Path)); n != tc.chats {
 				t.Errorf("%d chat requests, want %d", n, tc.chats)
 			}
-			ids := listedRequestIDs(body, "model")
 			if tc.round == 1 {
-				// The listed round 1 is the attempt that answered: its
-				// trace's id, not the replaced attempt's header id.
-				if len(ids) != 2 || !strings.HasPrefix(ids[0], "mock-") {
-					t.Errorf("model ids %q", ids)
+				// The replaced attempt costs nothing, and the trace names the
+				// last round's id.
+				ids := callIDs(tp)
+				if tr, _ := body["x_0g_trace"].(map[string]any); len(ids) != 3 || tr["request_id"] != ids[2] {
+					t.Errorf("trace %v, calls %q", tr, ids)
 				}
 			} else if e, _ := body["error"].(map[string]any); e["code"] != "upstream_busy" {
 				t.Errorf("E10 passes the router's error on: %s", raw)
@@ -129,7 +115,7 @@ func TestToolLoopSM5AfterTheUsageChunk(t *testing.T) {
 	}
 	m, done := lastFrame(t, raw)
 	e, _ := m["error"].(map[string]any)
-	if done || e["code"] != "invalid_sealed_response" || toolsOf(m) != "model/1" {
+	if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1" {
 		t.Errorf("last frame %v, [DONE] %v", m, done)
 	}
 	if scrape(t, charged)-before != 1 || scrape(t, maybe) != beforeMaybe {
@@ -232,7 +218,7 @@ func TestToolLoopFrameRefusedAfterTheUsageChunk(t *testing.T) {
 	}
 	m, done := lastFrame(t, raw)
 	e, _ := m["error"].(map[string]any)
-	if done || e["code"] != "invalid_sealed_response" || toolsOf(m) != "model/1" {
+	if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1" {
 		t.Errorf("last frame %v, [DONE] %v", m, done)
 	}
 	if scrape(t, charged)-before != 1 || scrape(t, maybe) != beforeMaybe {
@@ -241,9 +227,9 @@ func TestToolLoopFrameRefusedAfterTheUsageChunk(t *testing.T) {
 }
 
 // L4: a completed request's access-log line names its last model round: its
-// status and its router request id, as x_0g_tools lists it.
+// status and its router request id, as x_0g_trace names it.
 func TestToolLoopAccessLogOfACompletedRequest(t *testing.T) {
-	gw, _, lines := loggedLoopGateway(t, loopOpts{}, nil)
+	gw, tp, lines := loggedLoopGateway(t, loopOpts{}, nil)
 	req, _ := http.NewRequest(http.MethodPost, gw.URL()+endpoint.Chat.Path, strings.NewReader(chatBody(searchIn(1, "q"), searchTool)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer sk-test")
@@ -254,15 +240,94 @@ func TestToolLoopAccessLogOfACompletedRequest(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	body := decode(t, raw)
-	ids := listedRequestIDs(body, "model")
-	if resp.StatusCode != 200 || len(ids) != 2 || ids[0] == ids[1] {
+	ids := callIDs(tp) // round 1, the search, round 2
+	tr, _ := body["x_0g_trace"].(map[string]any)
+	if resp.StatusCode != 200 || len(ids) != 3 || ids[0] == ids[2] || tr["request_id"] != ids[2] {
 		t.Fatalf("%d %s", resp.StatusCode, raw)
 	}
 	ls := waitLines(t, lines, 1)
 	if len(ls) != 1 {
 		t.Fatalf("lines %v", ls)
 	}
-	if l := ls[0]; l["upstream_status"] != 200.0 || l["router_request_id"] != ids[1] || l["tool_request_ids"] != nil {
-		t.Errorf("line %v, want round 2's id %q", l, ids[1])
+	if l := ls[0]; l["upstream_status"] != 200.0 || l["router_request_id"] != ids[2] || l["tool_request_ids"] != nil {
+		t.Errorf("line %v, want round 2's id %q", l, ids[2])
+	}
+}
+
+// x_0g_trace's totals end to end, chat and messages, whole and streamed, over
+// what the router may report: wei past an int64 is summed exactly; two
+// currencies, or a model round with no billing, leave the total out; a search
+// with no billing cost nothing.
+func TestToolLoopTraceTotals(t *testing.T) {
+	const wei = "123456789012345678901"
+	model := map[string]string{"currency": "0g", "input_cost": wei, "output_cost": "1", "total_cost": "123456789012345678902"}
+	search := map[string]string{"currency": "0g", "total_cost": wei}
+	for _, tc := range []struct {
+		name string
+		// The billing of each model round's trace and of the search's; nil: none.
+		model, search map[string]string
+		want          string
+	}{
+		{"wei", model, search, `{"currency":"0g","input_cost":"370370367037037036703","output_cost":"2","total_cost":"370370367037037036705","web_search_cost":"` + wei + `"}`},
+		{"two currencies", model, map[string]string{"currency": "usd", "total_cost": "1"}, "null"},
+		{"no model billing", nil, search, "null"},
+		{"no search billing", model, nil, `{"currency":"0g","input_cost":"246913578024691357802","output_cost":"2","total_cost":"246913578024691357804"}`},
+	} {
+		for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
+			for _, stream := range []bool{false, true} {
+				gw, tp := loopGateway(t, loopOpts{})
+				tp.rewrite = func(p string, status int, body []byte) (int, []byte) {
+					billing := tc.model
+					if p == "/v1/tools/run" {
+						billing = tc.search
+					} else if p != path {
+						return status, body
+					}
+					// A stream's trace is in its last frame.
+					lines := strings.Split(string(body), "\n")
+					for i, line := range lines {
+						at := strings.Index(line, "{")
+						var m map[string]json.RawMessage
+						var trace map[string]any
+						if at < 0 || json.Unmarshal([]byte(line[at:]), &m) != nil || json.Unmarshal(m["x_0g_trace"], &trace) != nil {
+							continue
+						}
+						delete(trace, "billing")
+						if billing != nil {
+							trace["billing"] = billing
+						}
+						m["x_0g_trace"], _ = json.Marshal(trace)
+						b, _ := json.Marshal(m)
+						lines[i] = line[:at] + string(b)
+					}
+					return status, []byte(strings.Join(lines, "\n"))
+				}
+				extra := searchTool
+				if stream {
+					extra += `,"stream":true`
+				}
+				body := chatBody(searchIn(1, "q"), extra)
+				if path == endpoint.Anthropic.Path {
+					body = anthropicBody(searchIn(1, "q"), extra)
+				}
+				resp, raw := post(t, gw, path, body)
+				if resp.StatusCode != http.StatusOK || strings.Count(string(raw), `"x_0g_trace"`) != 1 {
+					t.Fatalf("%s %s stream %v: %d %s", tc.name, path, stream, resp.StatusCode, raw)
+				}
+				docs := []string{string(raw)}
+				if stream {
+					_, _, docs = readSSE(t, raw)
+				}
+				for _, d := range docs {
+					if !strings.Contains(d, `"x_0g_trace"`) {
+						continue
+					}
+					tr, _ := decode(t, []byte(d))["x_0g_trace"].(map[string]any)
+					if got, _ := json.Marshal(tr["billing"]); string(got) != tc.want || tr["provider"] != mockTraceProvider {
+						t.Errorf("%s %s stream %v: trace %v, want billing %s", tc.name, path, stream, tr, tc.want)
+					}
+				}
+			}
+		}
 	}
 }

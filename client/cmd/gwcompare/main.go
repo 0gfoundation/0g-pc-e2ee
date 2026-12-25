@@ -34,8 +34,8 @@
 // -tools-on names a gateway running with server tools on, and -tools which
 // (by -seal-models name: web_search, web_fetch). A case marked loop (a sealed
 // request listing a server tool) runs the tool loop there and may differ from
-// the baseline, but its answer is still checked (checkLoop): a 500, a 200 that
-// lists no calls or an error with no code fails it, and so does a run in
+// the baseline, but its answer is still checked (checkLoop): a 500, a 200 with
+// no x_0g_trace or with an X-Provider, or an error with no code fails it, and so does a run in
 // which every loop case of that gateway answered 501 tools_not_enabled, which
 // ran no loop at all. A request with a file and no server tool is no loop
 // case: it is served as main there too (design v3 K7: no file_parse in this
@@ -590,7 +590,9 @@ func checkNotEnabled(r record) string {
 }
 
 // checkLoop says what is wrong with a tool loop's answer, or "": it is never
-// a 500, a 200 lists its calls (x_0g_tools), and an error is a coded one.
+// a 500, a 200 carries the request's x_0g_trace, and an error is a coded one.
+// The router's answer to one ordinary round has an x_0g_trace too, but the
+// gateway names its provider in X-Provider, which a loop's answer never has.
 func checkLoop(r record, raw []byte) string {
 	switch {
 	case r.Status == 0:
@@ -599,8 +601,10 @@ func checkLoop(r record, raw []byte) string {
 		return fmt.Sprintf("answered %d, neither 200 nor an error", r.Status)
 	case r.Status == http.StatusInternalServerError:
 		return "answered 500"
-	case r.Status == http.StatusOK && !bytes.Contains(raw, []byte(`x_0g_tools`)):
-		return "answered 200 without x_0g_tools"
+	case r.Status == http.StatusOK && !bytes.Contains(raw, []byte(`x_0g_trace`)):
+		return "answered 200 without x_0g_trace"
+	case r.Status == http.StatusOK && len(r.Header["X-Provider"]) > 0:
+		return "answered 200 with X-Provider: one ordinary round, not the loop"
 	case r.Status >= 400:
 		var e struct {
 			Error struct {

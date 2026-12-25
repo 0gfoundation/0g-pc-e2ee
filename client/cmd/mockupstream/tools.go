@@ -128,7 +128,7 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	}
 	trace := map[string]any{"request_id": "mock-" + chatKey}
 	if units > 0 && !strings.Contains(q, "mock-no-billing") {
-		trace["billing"] = map[string]string{"currency": "0g", "total_cost": strconv.Itoa(20000 * units)}
+		trace["billing"] = map[string]string{"currency": "usd", "total_cost": strconv.Itoa(mockSearchFee * units)}
 	}
 	if err := marshalInto(&traceRaw, trace); err != nil {
 		writeError(w, http.StatusInternalServerError, "encode trace")
