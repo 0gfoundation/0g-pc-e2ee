@@ -704,3 +704,40 @@ func TestToolCleartextBoundIsExact(t *testing.T) {
 		}
 	}
 }
+
+// A trace the AAD covers counts toward the cleartext bound even when `_e2ee`
+// repeats `unbound_fields`: the first list names the trace, the last one, which
+// is the one the AAD reads, does not.
+func TestToolBoundCountsATraceTheAADBinds(t *testing.T) {
+	_, pub, err := crypto.GenerateRecipientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ephPub := realEphPub(t)
+	req, err := SealRequestFor(ProfileTool, pub, Request{
+		"tool": json.RawMessage(`"web-search"`), "input": json.RawMessage(`{}`),
+	}, nil, "0x"+strings.Repeat("ab", 20), ephPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewResponseSealerFor(ProfileTool, ephPub, fieldTrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := s.SealFrame(Response{
+		"tool": json.RawMessage(`"web-search"`), "usage": json.RawMessage(`{"units":1}`), "output": json.RawMessage(`{}`),
+	}, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2ee := string(resp[e2eeKey])
+	resp[e2eeKey] = json.RawMessage(e2ee[:len(e2ee)-1] + `,"unbound_fields":[null]}`)
+	resp[fieldTrace] = json.RawMessage(`"` + strings.Repeat("a", maxToolCleartext) + `"`)
+	// The size check itself, before the one on repeated members.
+	if err := validateToolCleartextSize(ProfileTool, "response frame", resp, fieldTrace); err == nil {
+		t.Error("the size check left out a trace the AAD covers")
+	}
+	if err := MatchToolResponse(req, resp); err == nil {
+		t.Error("accepted a bound trace over maxToolCleartext")
+	}
+}
