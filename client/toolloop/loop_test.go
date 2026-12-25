@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1374,6 +1375,57 @@ func TestChatStreamRoundBound(t *testing.T) {
 	}
 }
 
+// L5: reasoning_details of many tiny entries are held as the bytes they came
+// in, not as many times that; and a frame's list may be empty, spaced, or no
+// list.
+func TestChatStreamManyTinyDetails(t *testing.T) {
+	cs := &ChatStream{Emit: func([]byte) error { return nil }}
+	cs.BeginRound()
+	send := func(details string) {
+		t.Helper()
+		if err := cs.Frame([]byte(`{"id":"a","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_details":` + details + `}}]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{`[]`, `[ ]`, ` [ 1 , [2] ] `, `{"a":1}`, `"[x]"`, `7`, `[3]`} {
+		send(d)
+	}
+	msg := func() string {
+		b, err := json.Marshal(cs.EndRound()["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["reasoning_details"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := msg(); got != `[1,[2],3]` {
+		t.Errorf("reasoning_details %s", got)
+	}
+	heap := func() uint64 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	many := "[" + strings.Repeat("0,", 1<<20) + "0]" // 2 MiB
+	before := heap()
+	for range 4 {
+		send(many)
+	}
+	if held := int64(heap()) - int64(before); held > 32<<20 {
+		t.Errorf("8 MiB of details held in %d MiB", held>>20)
+	}
+	if n := strings.Count(msg(), "0"); n != 4*(1<<20+1) {
+		t.Errorf("%d entries", n)
+	}
+	for range 3 {
+		send(many)
+	}
+	err := cs.Frame([]byte(`{"id":"a","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_details":` + many + `}}]}`))
+	if !errors.Is(err, ErrRoundTooLarge) {
+		t.Errorf("past the bound: %v", err)
+	}
+}
+
 // F15a: in a loop's answer the provider's own x_0g_tools and annotations are
 // not passed on: only the gateway's.
 func TestProviderToolsAndAnnotationsAreStripped(t *testing.T) {
@@ -1671,8 +1723,8 @@ func TestChatStreamKeepsReasoningDetailsRaw(t *testing.T) {
 	}
 	r := cs.EndRound()
 	msg := r["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
-	if _, raw := msg["reasoning_details"].([]json.RawMessage); !raw {
-		t.Fatalf("reasoning_details %T, want raw entries", msg["reasoning_details"])
+	if _, raw := msg["reasoning_details"].(json.RawMessage); !raw {
+		t.Fatalf("reasoning_details %T, want the entries as written", msg["reasoning_details"])
 	}
 	_, assistant := parseRound(FormatChat, spec{search: &searchSpec{}}, r)
 	b, _ := json.Marshal(assistant)
