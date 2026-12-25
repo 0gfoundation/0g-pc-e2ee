@@ -714,6 +714,7 @@ func TestToolLoopAccessLogOfAFailedToolCall(t *testing.T) {
 // invalid_sealed_response with the tool answer's X-Request-ID, listed, and
 // X-Should-Retry: false.
 func TestToolLoopUnusableToolAnswer(t *testing.T) {
+	const repeatedMember = "repeated _e2ee member"
 	for _, tc := range []struct{ query, code, refusal, charges string }{
 		{"mock-wrong-tool", "E14", "wrong_tool", ""},
 		{"mock-units-2", "E14", "invalid_output", "model*1 web-search*2"},
@@ -725,6 +726,9 @@ func TestToolLoopUnusableToolAnswer(t *testing.T) {
 		{"mock-title-1001", "E14", "invalid_output", ""},
 		{"mock-content-801", "E14", "invalid_output", ""},
 		{"mock-url-2049", "E14", "invalid_output", ""},
+		// An _e2ee that repeats a member: the protocol refuses it, before its
+		// trace is read too.
+		{repeatedMember, "E14", "unusable", "no billing"},
 	} {
 		before := scrape(t, `tool_response_refusals_total{reason="`+tc.refusal+`",tool="web-search"}`)
 		failed := scrape(t, `tool_loop_results_total{failure="`+tc.code+`",format="chat",result="failed",round="1",stream="false"}`)
@@ -734,6 +738,18 @@ func TestToolLoopUnusableToolAnswer(t *testing.T) {
 		cfg := testConfig()
 		cfg.Providers = 2
 		gw, tp := loopGateway(t, loopOpts{cfg: cfg})
+		if tc.query == repeatedMember {
+			tp.rewrite = func(path string, status int, b []byte) (int, []byte) {
+				if path != "/v1/tools/run" {
+					return status, b
+				}
+				out := bytes.Replace(b, []byte(`"_e2ee":{`), []byte(`"_e2ee":{"unbound_fields":[null],`), 1)
+				if bytes.Equal(out, b) || bytes.Count(out, []byte(`"unbound_fields"`)) != 2 {
+					t.Errorf("no member repeated in %s", b)
+				}
+				return status, out
+			}
+		}
 		resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, tc.query), searchTool))
 		if n := len(tp.to("/v1/tools/run")); n != 1 {
 			t.Errorf("%s: %d tool runs, want 1", tc.query, n)
