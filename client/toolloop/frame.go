@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -221,15 +222,17 @@ type chatRound struct {
 	content, reasoningContent, reasoning, refusal strings.Builder
 	hasContent, hasRC, hasReasoning, hasRefusal   bool
 	// details are the round's reasoning_details entries, as the provider
-	// encoded them: kept and sent back as bytes, never decoded.
-	details   []json.RawMessage
+	// encoded them, with commas between: kept and sent back as bytes, never
+	// decoded, nor held one by one, as a small entry's own slice takes many times
+	// its size.
+	details   []byte
 	tools     map[int]*toolCallParts
 	finish    any
 	usage     any
 	usageSeen bool
 	// size is what the round holds of the provider's, counted against
 	// MaxRoundBytes: every text, reasoning and tool-call fragment's bytes, and
-	// each reasoning_details entry as encoded. Its tool calls are bounded
+	// each frame's reasoning_details entries as encoded. Its tool calls are bounded
 	// apart, by MaxRoundToolCalls.
 	size int64
 }
@@ -375,10 +378,10 @@ func (s *ChatStream) absorb(r *chatRound, delta map[string]any) error {
 	// reasoning_details stay as the provider wrote them (decodeKeepingDetails):
 	// forwarded so, and their entries kept so for the round's turn.
 	if raw, ok := delta["reasoning_details"].(json.RawMessage); ok {
-		var entries []json.RawMessage
-		if json.Unmarshal(raw, &entries) == nil {
-			for _, e := range entries {
-				r.size += int64(len(e))
+		if entries := listEntries(raw); len(entries) > 0 {
+			r.size += int64(len(entries))
+			if len(r.details) > 0 {
+				r.details = append(r.details, ',')
 			}
 			r.details = append(r.details, entries...)
 		}
@@ -438,6 +441,17 @@ func (s *ChatStream) absorb(r *chatRound, delta map[string]any) error {
 	return nil
 }
 
+// listEntries is what stands between the brackets of raw, a valid JSON value,
+// without the space around it: nothing for an empty list, or a value that is no
+// list.
+func listEntries(raw json.RawMessage) []byte {
+	b := bytes.TrimSpace(raw)
+	if len(b) < 2 || b[0] != '[' {
+		return nil
+	}
+	return bytes.TrimSpace(b[1 : len(b)-1])
+}
+
 func (s *ChatStream) emit(chunk map[string]any) error {
 	if s.Emit == nil {
 		return errors.New("the chat stream has no Emit")
@@ -470,7 +484,7 @@ func (s *ChatStream) EndRound() map[string]any {
 		msg["refusal"] = r.refusal.String()
 	}
 	if len(r.details) > 0 {
-		msg["reasoning_details"] = r.details
+		msg["reasoning_details"] = json.RawMessage(slices.Concat([]byte("["), r.details, []byte("]")))
 	}
 	if len(r.tools) > 0 {
 		idx := make([]int, 0, len(r.tools))
