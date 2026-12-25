@@ -325,3 +325,38 @@ func TestScriptedCatalogEcho(t *testing.T) {
 		t.Error("echoed without -plaintext")
 	}
 }
+
+// A preview for unsealable-model offers a provider whose key cannot be read;
+// one for any other model, providers whose key can.
+func TestUnsealableModel(t *testing.T) {
+	s, err := newServer(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+	for model, want := range map[string]int{unsealableModel: http.StatusNotFound, "mock-model": http.StatusOK} {
+		resp, err := http.Post(srv.URL+"/v1/routing/preview", "application/json", strings.NewReader(`{"model":"`+model+`","service_type":"chatbot"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Providers []struct {
+				Endpoint string `json:"endpoint"`
+			} `json:"providers"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if err != nil || len(out.Providers) == 0 {
+			t.Fatalf("%s: %+v (%v)", model, out, err)
+		}
+		key, err := http.Get(out.Providers[0].Endpoint + "/v1/e2ee/pubkey")
+		if err != nil {
+			t.Fatal(err)
+		}
+		key.Body.Close()
+		if key.StatusCode != want {
+			t.Errorf("%s: its provider's key is answered %d, want %d", model, key.StatusCode, want)
+		}
+	}
+}

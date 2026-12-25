@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -119,6 +120,19 @@ func TestCheckLoop(t *testing.T) {
 	}
 }
 
+// The tests have an expectation of their own: `expected` changes with each
+// answer changed on purpose (scripts/compare-gateways.sh), and they must not.
+func init() {
+	expected = []expectation{{
+		gateway: regexp.MustCompile(`^(` + newGateway + `|` + newStarGateway + `|` + newToolGateway + `)$`),
+		cas:     regexp.MustCompile(`^tools/(run|web-search|catalog-slash|catalog-post|catalog-delete|encoded)$`),
+		answers: notFound,
+		answer:  "404 not_found",
+		headers: map[string]bool{"Content-Type": true, "X-0g-Mock-Echo": true, "X-Request-Id": true},
+		why:     "the tests' own",
+	}}
+}
+
 // An expected difference must be there, anchored to its answer: the
 // gateway's own 404 not_found, not any difference, and only on the gateway it
 // names. Where the baseline already answers so (a base that has the change),
@@ -136,6 +150,10 @@ func TestMissingExpected(t *testing.T) {
 		explained bool // every difference explained
 	}{
 		{"refused, baseline forwarded", "new", "tools/run", forwarded, refused, false, true},
+		{"refused with every model sealed", "new-star", "tools/run", forwarded, refused, false, true},
+		{"forwarded with every model sealed", "new-star", "tools/run", forwarded, forwarded, true, false},
+		{"refused with a tool on", "new-tool", "tools/run", forwarded, refused, false, true},
+		{"forwarded with a tool on", "new-tool", "tools/run", forwarded, forwarded, true, false},
 		{"forwarded on both", "new", "tools/run", forwarded, forwarded, true, false},
 		{"a 403 instead", "new", "tools/run", forwarded, rec(403, jsonCT, `{"error":{"code":"forbidden"}}`), true, false},
 		{"a 400 instead", "new", "tools/catalog-post", forwarded, rec(400, jsonCT, `{"error":{"code":"not_found"}}`), true, false},
@@ -398,5 +416,38 @@ func TestToolsOnAndUnavailableExclude(t *testing.T) {
 	if code := run(append(base, "-tools-unavailable", "nwe"), io.Discard, &stderr, ""); code != exitUsage ||
 		!strings.Contains(stderr.String(), "names no -gateway") || sent.Load() != 0 {
 		t.Errorf("an unknown -tools-unavailable name: exit %d: %s", code, stderr.String())
+	}
+}
+
+// A case about the way out in the clear is compared only against a baseline
+// that went it for want of a provider to seal to.
+func TestCheckBaselineInClear(t *testing.T) {
+	c := tcase{inClear: true}
+	for reason, ok := range map[string]bool{"no_encrypted_provider": true, "opted_out": false, "": false} {
+		r := record{Status: 200, Header: map[string][]string{}}
+		if reason != "" {
+			r.Header[transitReason] = []string{reason}
+		}
+		if why := checkBaseline(c, r); (why == "") != ok {
+			t.Errorf("%q: %q", reason, why)
+		}
+		if why := checkBaseline(tcase{}, r); why != "" {
+			t.Errorf("%q, a case not about it: %q", reason, why)
+		}
+	}
+}
+
+// Each unsealable case is a preferred caller's that lists a server tool, and is
+// spared the 501 a sealed request listing it gets: it must match the baseline.
+func TestUnsealableCases(t *testing.T) {
+	cs := unsealableCases("u")
+	if len(cs) != 12 {
+		t.Errorf("%d cases", len(cs))
+	}
+	for _, c := range cs {
+		if c.header["X-0G-Encrypted-Transit"] != "preferred" || c.loop || !c.inClear || !strings.Contains(c.body, `"model":"u"`) ||
+			!strings.Contains(c.body, `"tools":[{"type":"`) || notEnabledFor(c, false, true, nil) {
+			t.Errorf("%+v", c)
+		}
 	}
 }

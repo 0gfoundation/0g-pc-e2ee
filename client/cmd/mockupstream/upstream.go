@@ -235,7 +235,8 @@ func (s *server) handler() http.Handler {
 // configured number of candidates, all pointing back at this process and all
 // serving the configured model, whatever model the request names; a request
 // pinned to a provider (X-0G-Provider-Address) gets that one only, as on the
-// router, and a "0g/auto" ask gets a model choice (auto) besides.
+// router, and a "0g/auto" ask gets a model choice (auto) besides. The one
+// model named apart is unsealableModel, with a provider of its own.
 //
 // The reply's service_type ECHOES the request's, as the router's does. Nothing
 // in the client reads the field today, so a constant would work — and would be a
@@ -269,6 +270,10 @@ func (s *server) handlePreview(w http.ResponseWriter, r *http.Request) {
 			"model_id":     model,
 			"endpoint":     endpoint,
 		})
+	}
+	if requested == unsealableModel {
+		providers = []map[string]string{{"address": unsealableAddress, "canonical_id": requested, "model_id": requested,
+			"endpoint": endpoint + "/unsealable"}}
 	}
 	out := map[string]any{
 		"object":       "routing.preview",
@@ -317,6 +322,14 @@ type autoAsk struct {
 // autoPlainModel is the "0g/auto" choice for a request the gateway would
 // rather not seal.
 const autoPlainModel = "plain-model"
+
+// unsealableModel's one provider serves no encryption key (nothing answers
+// under its endpoint), so a gateway that seals the model has none to seal to,
+// and what it does with a caller's preferred shows.
+const (
+	unsealableModel   = "unsealable-model"
+	unsealableAddress = "0x00000000000000000000000000000000000000bb"
+)
 
 func (s *server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, http.StatusOK, s.providersBody)

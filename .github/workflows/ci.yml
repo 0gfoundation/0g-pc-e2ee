@@ -40,6 +40,25 @@ jobs:
             echo "::endgroup::"
           done
 
+  # What this change answers to a fixed set of requests outside the tool loop,
+  # against the merge-base's. A change that is meant: see the script's header.
+  compare-gateways:
+    # On a push to main the merge-base is HEAD itself: nothing to compare.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the script needs origin/main and the merge-base
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: protocol/go.mod
+          cache-dependency-path: protocol/go.sum
+
+      - run: ./scripts/compare-gateways.sh
+
   switch-sh:
     runs-on: ubuntu-latest
     steps:
