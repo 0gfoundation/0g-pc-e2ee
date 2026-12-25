@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
@@ -125,11 +127,14 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 		}
 		return run{out, strings.Join(calls, "; ")}
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			off1 := send(loopOpts{cfg: cfg, noLoop: true}, tc.path, tc.body, tc.hdr, tc.rewrite)
-			off2 := send(loopOpts{cfg: cfg, noLoop: true}, tc.path, tc.body, tc.hdr, tc.rewrite)
-			on := send(loopOpts{cfg: cfg}, tc.path, tc.body, tc.hdr, tc.rewrite)
+	check := func(name, path, body string, hdr []string, rw rewrite, o loopOpts) {
+		t.Run(name, func(t *testing.T) {
+			o.cfg = cfg
+			off := o
+			off.noLoop = true
+			off1 := send(off, path, body, hdr, rw)
+			off2 := send(off, path, body, hdr, rw)
+			on := send(o, path, body, hdr, rw)
 			if on.calls != off1.calls || off2.calls != off1.calls {
 				t.Errorf("router calls\n on: %s\noff: %s\noff: %s", on.calls, off1.calls, off2.calls)
 			}
@@ -166,6 +171,63 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 				t.Errorf("only %d fields compared: %v", compared, off1.resp)
 			}
 		})
+	}
+	for _, tc := range cases {
+		check(tc.name, tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{})
+	}
+
+	// A caller that sent preferred is not refused for a tool that is not on,
+	// or a loop that cannot run: its request takes the way it takes with the
+	// loop off, sealed as sent, or in the clear when nothing can be sealed to.
+	preferred := []string{"X-0G-Encrypted-Transit", "preferred"}
+	noKey := func(path string, status int, body []byte) (int, []byte) {
+		if path == "/v1/e2ee/pubkey" {
+			return http.StatusInternalServerError, []byte(`{}`)
+		}
+		return status, body
+	}
+	filePartWithFetch := filePart + `,"tools":[{"type":"0g:web_fetch"}]}`
+	for _, tc := range []struct {
+		name, tools, unavailable string
+	}{
+		{"web_fetch not on", `,"tools":[{"type":"0g:web_fetch"}]`, ""},
+		{"openrouter web_fetch not on", `,"tools":[{"type":"openrouter:web_fetch"}]`, ""},
+		{"web_search on, web_fetch not", `,"tools":[{"type":"0g:web_search"},{"type":"0g:web_fetch"}]`, ""},
+		{"loop cannot run", searchTool, "no -attest"},
+	} {
+		for _, stream := range []string{"", `,"stream":true`} {
+			for _, sealable := range []bool{true, false} {
+				rw, way := rewrite(nil), "sealed"
+				if !sealable {
+					rw, way = noKey, "clear"
+				}
+				for _, rq := range []struct{ name, path, body string }{
+					{"chat", endpoint.Chat.Path, chatBody("hello", tc.tools+stream)},
+					{"messages", endpoint.Anthropic.Path, anthropicBody("hello", tc.tools+stream)},
+					{"chat file part", endpoint.Chat.Path, filePartWithFetch},
+				} {
+					if rq.name == "chat file part" && (tc.name != "web_fetch not on" || stream != "") {
+						continue
+					}
+					var cleared atomic.Int32
+					o := loopOpts{unavailable: tc.unavailable, cleartext: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						cleared.Add(1)
+						b, _ := io.ReadAll(r.Body)
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write(b)
+					})}
+					hdr := preferred
+					if stream != "" { // read as the header is everywhere (callerTransit)
+						hdr = []string{"X-0G-Encrypted-Transit", " Preferred "}
+					}
+					check(fmt.Sprintf("preferred/%s/%s%s/%s", tc.name, rq.name, stream, way), rq.path, rq.body, hdr, rw, o)
+					// Off twice and on once, each the same way.
+					if want := map[bool]int32{true: 0, false: 3}[sealable]; cleared.Load() != want {
+						t.Errorf("%s, %s%s, %s: %d of 3 went in the clear, want %d", tc.name, rq.name, stream, way, cleared.Load(), want)
+					}
+				}
+			}
+		}
 	}
 }
 

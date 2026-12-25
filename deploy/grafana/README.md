@@ -319,7 +319,8 @@ count its requests and calls.
 
 - Gauges, always shown: `zg_gateway_tool_loop_inflight` (the loop's requests now) and
   `zg_gateway_tool_loop_inflight_limit` (its cap; 0 means no cap, no tool on, or a
-  loop that cannot run on this gateway, which refuses its requests with 501).
+  loop that cannot run on this gateway, which refuses its requests with 501, but
+  not a `preferred` caller's: those pass as with no tool on and are not counted).
 - Counters, which show no series until first counted:
   `zg_gateway_tool_loop_calls_total{tool,outcome,round}`,
   `zg_gateway_tool_loop_results_total{result,failure,round,stream,format}`,
