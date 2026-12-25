@@ -839,8 +839,8 @@ info "instance    : ${PHALA_INSTANCE_TYPE}, node ${NODE}, image ${PHALA_OS_IMAGE
 # prepare: the provision call, which creates nothing. Writes the app-compose the
 # platform built ($TMP/app-compose.json, its SHA-256 the compose hash) and the
 # state commit needs; provision.cjs has refused one whose content is not what it
-# asked for (app-compose.cjs). Sets COMPOSE_HASH and PRE_LAUNCH (the platform's
-# pre-launch script in it: version and SHA-256, or none). Its argument is the CVM
+# asked for (app-compose.cjs). Sets COMPOSE_HASH, and PRE_LAUNCH and INIT_SCRIPTS (the
+# platform's scripts in it: version and SHA-256 of each, or none). Its argument is the CVM
 # name the provision is for: commit creates the CVM under it.
 prepare() { # name
   local out rc=0
@@ -861,6 +861,9 @@ ${out}"
     || die "the app-compose provision.cjs wrote does not hash to its compose_hash ${COMPOSE_HASH}"
   PRE_LAUNCH="$(jq -r 'if .pre_launch_script then "\(.pre_launch_script.version) (sha256 \(.pre_launch_script.sha256))" else "none" end' <<<"$out" 2>/dev/null || true)"
   [ -n "$PRE_LAUNCH" ] || die "could not read the pre-launch script from provision.cjs prepare's output:
+${out}"
+  INIT_SCRIPTS="$(jq -r '[.init_scripts[] | "\(.version) (sha256 \(.sha256))"] | if . == [] then "none" else join(", ") end' <<<"$out" 2>/dev/null || true)"
+  [ -n "$INIT_SCRIPTS" ] || die "could not read the init scripts from provision.cjs prepare's output:
 ${out}"
 }
 
@@ -915,6 +918,7 @@ fi
 prepare "$GATE_NAME"
 info "app-compose : compose_hash ${COMPOSE_HASH}"
 info "pre-launch  : ${PRE_LAUNCH}"
+info "init script : ${INIT_SCRIPTS}"
 if [ -n "$APP_COMPOSE_OUT" ]; then
   cp -- "$TMP/app-compose.json" "$APP_COMPOSE_OUT" || die "could not write ${APP_COMPOSE_OUT}"
   info "app-compose written to ${APP_COMPOSE_OUT}"

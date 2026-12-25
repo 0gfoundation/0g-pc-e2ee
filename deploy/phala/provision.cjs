@@ -44,8 +44,8 @@
 //
 // prepare refuses an app-compose that is not what it asked for (app-compose.cjs):
 // another compose, other keys or another order, other settings, another KMS, or a
-// pre-launch script not in its list. It prints {"app_id":…,"compose_hash":…,
-// "pre_launch_script":{"sha256":…,"version":…},"key_provider_id":…}; the
+// pre-launch or init script not in its lists. It prints {"app_id":…,"compose_hash":…,
+// "pre_launch_script":{"sha256":…,"version":…},"init_scripts":[…],"key_provider_id":…}; the
 // provision creates nothing, and
 // one that is never committed is simply left unused. commit prints
 // {"success":true,"vm_uuid":…,"name":…,"app_id":…}, the shape `phala deploy
@@ -203,8 +203,8 @@ async function prepare(opts) {
   }
   // And that only says the answer agrees with itself: the file and the hash come
   // from the same response. What it holds is checked too (app-compose.cjs): our
-  // compose, our keys in our order, the settings above, Phala's KMS, and a
-  // pre-launch script someone has read.
+  // compose, our keys in our order, the settings above, Phala's KMS, and
+  // platform scripts someone has read.
   let checked;
   try {
     checked = checkAppCompose(prov.compose_file, { compose, keys });
@@ -227,6 +227,7 @@ async function prepare(opts) {
     app_id: prov.app_id,
     compose_hash: prov.compose_hash,
     pre_launch_script: checked.pre_launch_script,
+    init_scripts: checked.init_scripts,
     key_provider_id: checked.key_provider_id,
   }, null, 2)}\n`);
 }
