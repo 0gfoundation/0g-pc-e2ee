@@ -1141,7 +1141,12 @@ The gateway serves both, and the difference decides which one a gate should use:
 | Route | Asserts | Used by | Failing means |
 | --- | --- | --- | --- |
 | `/healthz` | the process is serving HTTP | container healthcheck (`gateway -health`), which compose uses to gate **dstack-ingress startup**; the post-switch public check | ingress never starts — a dark CVM with no certificate |
-| `/readyz` | at least one provider is fully usable — endpoint resolved, quote DCAP-verified, on-chain signer read **and in agreement** (see below) — as of a recent warmer sweep | **gate 2**, the pre-switch standby probe | the cutover stops and the live side keeps serving |
+| `/readyz` | a recent sweep prepared at least one on-chain provider and, when TeeTLS is enabled, a separate recent sweep prepared at least one TeeTLS line | **gate 2**, the pre-switch standby probe | the cutover stops and the live side keeps serving |
+
+With `ZG_GATEWAY_TEETLS=true`, wait for both sweeps. A 503 names the failing
+source. Check the Router catalog, Quote and PC Trust approvals if the TeeTLS
+sweep has no ready lines. The existing `warmer_ready_providers` gauge tracks
+the chain sweep in this mode. A positive value alone cannot confirm cutover readiness.
 
 `/healthz` is deliberately *not* widened to cover provider reachability. Because
 compose gates the ingress's startup on it, a side booting during an upstream

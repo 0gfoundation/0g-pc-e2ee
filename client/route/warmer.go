@@ -234,13 +234,7 @@ func (r *Router) cachedSignerVerdict(ctx context.Context, providerAddr, quoteSig
 	return VerdictPass
 }
 
-// WarmState describes what the most recently completed warmer sweep found. It is
-// the process's answer to "could I serve a sealed request right now?", which is a
-// different question from "is my HTTP server up": a sweep that prepared nothing
-// means every candidate a request materializes would fail, whatever the cause —
-// the router catalog unreachable, provider quote endpoints down, or the chain RPC
-// unreadable. A deployment gate (the blue/green standby probe) wants exactly this,
-// so it never sends traffic to a side that cannot verify anybody.
+// WarmState describes one source's most recently completed warmer sweep.
 type WarmState struct {
 	// At is when the sweep finished. Zero means no sweep has completed yet — a
 	// just-started process, which a caller should treat as not-ready rather than as
@@ -254,38 +248,52 @@ type WarmState struct {
 	// process not-ready for taking too long to re-confirm what it is still happily
 	// serving from cache.
 	Started time.Time
-	// Ready counts providers the sweep prepared END TO END: endpoint resolved, quote
-	// verified and cached, and (when on-chain grounding is configured) the signer
-	// read from the chain. A provider counted here is one a request could actually
-	// be sealed to.
+	// Ready counts providers that passed all checks for their source, including
+	// signer grounding for chain providers or registry approval for TeeTLS.
 	Ready int
 	// Total counts providers in the readiness sweep, so a caller can tell
 	// "nobody is ready" from "there is nobody".
 	Total int
 }
 
-// WarmState returns the outcome of the most recently completed sweep. Safe for
-// concurrent use; the zero value means no sweep has finished yet.
+// WarmState returns the chain sweep, or the TeeTLS sweep for standalone
+// callers without a chain verifier. Use ReadinessStates for Gateway cutover.
 func (r *Router) WarmState() WarmState {
 	r.warmMu.Lock()
 	defer r.warmMu.Unlock()
+	if r.verifier == nil && r.lines != nil {
+		return r.teeWarmState
+	}
 	return r.warmState
+}
+
+// ReadinessStates snapshots the Gateway's two sweeps together. A nil TeeTLS
+// result means discovery is disabled. A cold or empty source still counts
+// towards the cutover requirements.
+func (r *Router) ReadinessStates() (chain WarmState, tee *WarmState) {
+	r.warmMu.Lock()
+	defer r.warmMu.Unlock()
+	if r.lines == nil {
+		return r.warmState, nil
+	}
+	s := r.teeWarmState
+	return r.warmState, &s
 }
 
 // beginSweep stamps the start of a sweep, leaving the previous sweep's result in
 // place — that result stays the honest answer until this one produces a new one.
-func (r *Router) beginSweep(at time.Time) {
+func (r *Router) beginSweep(state *WarmState) {
 	r.warmMu.Lock()
-	r.warmState.Started = at
+	state.Started = time.Now()
 	r.warmMu.Unlock()
 }
 
 // finishSweep records what a completed sweep found, preserving Started.
-func (r *Router) finishSweep(ready, total int) {
+func (r *Router) finishSweep(state *WarmState, ready, total int) {
 	r.warmMu.Lock()
-	r.warmState.At = time.Now()
-	r.warmState.Ready = ready
-	r.warmState.Total = total
+	state.At = time.Now()
+	state.Ready = ready
+	state.Total = total
 	r.warmMu.Unlock()
 }
 
@@ -303,11 +311,11 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	wg.Wait()
 }
 
-func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, publish bool) {
+func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, lineOnly bool) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		r.warmTeeLines(ctx, publish)
+		r.warmTeeLines(ctx, lineOnly)
 		select {
 		case <-ctx.Done():
 			return
@@ -316,12 +324,9 @@ func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, publi
 	}
 }
 
-// Only a line-only sweep publishes readiness. A verified TeeTLS quote cannot
-// substitute for the signer and registry checks on a mixed deployment.
-func (r *Router) warmTeeLines(ctx context.Context, publish bool) {
-	if publish {
-		r.beginSweep(time.Now())
-	}
+// In mixed mode the chain sweep owns the existing aggregate metrics.
+func (r *Router) warmTeeLines(ctx context.Context, lineOnly bool) {
+	r.beginSweep(&r.teeWarmState)
 	// Fetch the unfiltered public catalog independently of the chain sweep.
 	// This also works during startup, without any authenticated request.
 	if err := r.refreshTeeCatalog(ctx, true); err != nil && ctx.Err() == nil {
@@ -351,18 +356,21 @@ func (r *Router) warmTeeLines(ctx context.Context, publish bool) {
 		metrics.WarmerProviderRefresh("ok")
 		ready++
 	}
-	if publish && ctx.Err() == nil {
+	if ctx.Err() != nil {
+		return
+	}
+	if lineOnly {
 		metrics.WarmerSweep("ok")
 		metrics.WarmerSweepSucceeded()
 		metrics.WarmerReadyProviders(ready)
-		r.finishSweep(ready, len(lines))
 	}
+	r.finishSweep(&r.teeWarmState, ready, len(lines))
 }
 
 // warmChain enumerates provider addresses from the router catalog and
 // resolves their endpoints and acknowledged signers from the registry.
 func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
-	r.beginSweep(time.Now())
+	r.beginSweep(&r.warmState)
 	addrs, err := r.listProviderAddrs(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -381,7 +389,7 @@ func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
 		// let the alert built on it stay green while /readyz reports not-ready, which
 		// is the one combination guaranteed to waste an operator's time.
 		metrics.WarmerReadyProviders(0)
-		r.finishSweep(0, 0)
+		r.finishSweep(&r.warmState, 0, 0)
 		return
 	}
 	ready := 0
@@ -417,7 +425,7 @@ func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
 	metrics.WarmerSweep("ok")
 	metrics.WarmerSweepSucceeded()
 	metrics.WarmerReadyProviders(ready)
-	r.finishSweep(ready, len(addrs))
+	r.finishSweep(&r.warmState, ready, len(addrs))
 }
 
 // warmProvider verifies one provider at the endpoint its on-chain service names, and

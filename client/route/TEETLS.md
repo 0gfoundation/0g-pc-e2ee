@@ -22,4 +22,6 @@ Gateway 在 Router 模式下启用 `ZG_GATEWAY_TEETLS=true`，默认关闭。需
 
 同一份 Compose 可以在多条线路复用审批，各实例仍须单独验证 Quote。普通 Provider 的 Kind 2 审批不能替代 Kind 4。Kind 4 只批准转发程序，不能证明外部厂商运行在 TEE 中。按 PC Trust 的审批要求，正式批准前还需落实 Egress 链上域名白名单校验。
 
-切换前先批准新版 Compose 并保留旧审批。变更 Router 的 Endpoint 后，新请求使用新实例的独立缓存。已发请求仍向原实例查询签名，需等旧实例排空再下线。如果 Router 在预览和实际转发之间改投另一实例，密钥可能不匹配。Gateway 总体就绪由原有链上 Broker 预热决定，请单独验证 TeeTLS。
+开启 TeeTLS 后，Gateway 的 `/readyz` 要求链上 Provider 和 TeeTLS 各至少有一个通过预热。两类预热分别检查时效，任何一类尚未完成、已过期或可用数量为零，都会返回 503 并标明失败来源。关闭 TeeTLS 时沿用原有链上预热判断。`/healthz` 和推理请求的处理逻辑不变。
+
+切换前先批准新版 Compose 并保留旧审批。变更 Router 的 Endpoint 后，新请求使用新实例的独立缓存。已发请求仍向原实例查询签名，需等旧实例排空再下线。如果 Router 在预览和实际转发之间改投另一实例，密钥可能不匹配。多条 TeeTLS 线路并存时，切流前还需确认目标实例已完成验证。

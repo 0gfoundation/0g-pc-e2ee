@@ -347,6 +347,9 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			if state.Total != 1 || (state.Ready == 1) != tc.valid || hits.Load() != 1 {
 				t.Fatalf("unexpected offline warm state %+v, hits %d", state, hits.Load())
 			}
+			if chain, tee := router.ReadinessStates(); !chain.At.IsZero() || tee == nil || *tee != state {
+				t.Fatalf("TeeTLS cannot supply chain readiness: chain=%+v tee=%+v", chain, tee)
+			}
 			vendor := "alpha"
 			p, err := router.materializeLine(t.Context(), active, previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil)
 			if !tc.valid {
@@ -375,8 +378,38 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			if _, err := router.materializeLine(t.Context(), active, previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil); err == nil {
 				t.Fatal("served cached identity after failed refresh")
 			}
+			if !tc.stream {
+				t.Run("mixed readiness", func(t *testing.T) {
+					testMixedWarmRecovery(t, lines, &fail)
+				})
+			}
 		})
 	}
+}
+
+// Exercise both real sweep paths with a signed TeeTLS fixture and a chain
+// provider. Neither source may satisfy the other when it fails or recovers.
+func testMixedWarmRecovery(t *testing.T, lines *TeeLines, fail *atomic.Bool) {
+	f := newCT(t, prTestnetProvider, "testnet-rehearsal-v0.5.4", true, admitted(prTestnetProvider), nil)
+	f.r.providersURL = teeCatalogServer(t, testTeeOrigin, prTestnetProvider).URL + providersPath
+	WithTeeLines(lines)(f.r)
+	WithProviderRecords(&fakeTeeRecords{fakeRecords: f.recs, answer: prApproved}, discardLogger())(f.r)
+	WithProviderOSRecords(&fakeOSRecords{answer: prApproved}, discardLogger())(f.r)
+	check := func(wantChain, wantTee int) {
+		t.Helper()
+		f.r.WarmOnce(t.Context(), f.res)
+		chain, tee := f.r.ReadinessStates()
+		if chain.Total != 1 || chain.Ready != wantChain || tee == nil || tee.Total != 1 || tee.Ready != wantTee {
+			t.Fatalf("want ready counts %d/%d: chain=%+v tee=%+v", wantChain, wantTee, chain, tee)
+		}
+	}
+	check(1, 0)
+	fail.Store(false)
+	check(1, 1)
+	f.res.err = errors.New("chain unavailable")
+	check(0, 1)
+	f.res.err = nil
+	check(1, 1)
 }
 
 func TestTeeLineImageCandidates(t *testing.T) {
@@ -487,9 +520,25 @@ func TestTeeWarmerMixedSources(t *testing.T) {
 	reg := &countingRegistry{signer: qvSignerStr, ack: true}
 	r := New(catalog.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithOnChainVerification(reg, true, discardLogger()), WithTeeLines(lines))
 	r.providersURL = teeCatalogServer(t, testTeeOrigin, "0xA").URL + providersPath
+	if _, tee := r.ReadinessStates(); tee == nil || !tee.At.IsZero() {
+		t.Fatalf("enabled but cold TeeTLS sweep: %+v", tee)
+	}
 	r.WarmOnce(t.Context(), fakeResolver{url: catalog.URL})
 	if state := r.WarmState(); state.Total != 1 || state.Ready != 1 || atomic.LoadInt32(&reg.n) != 1 || localHits.Load() != 1 {
 		t.Fatalf("mixed sweep %+v, chain lookups %d, local fetches %d", state, reg.n, localHits.Load())
+	}
+	chain, tee := r.ReadinessStates()
+	if chain != r.WarmState() || tee == nil || tee.At.IsZero() || tee.Started.IsZero() || tee.Total != 1 || tee.Ready != 0 {
+		t.Fatalf("failed TeeTLS sweep must be visible separately: chain=%+v tee=%+v", chain, tee)
+	}
+	r.warmChain(t.Context(), fakeResolver{url: catalog.URL})
+	if _, after := r.ReadinessStates(); after == nil || *after != *tee {
+		t.Fatalf("chain sweep changed TeeTLS result: before=%+v after=%+v", tee, after)
+	}
+	r.providersURL = warmerServer(t, &chainHits, []string{"0xA"}, &status).URL + providersPath
+	r.WarmOnce(t.Context(), fakeResolver{url: catalog.URL})
+	if chain, tee := r.ReadinessStates(); chain.Ready != 1 || tee == nil || tee.Total != 0 || tee.Ready != 0 || tee.At.IsZero() {
+		t.Fatalf("empty TeeTLS catalog: chain=%+v tee=%+v", chain, tee)
 	}
 }
 
@@ -689,6 +738,9 @@ func TestTeeLineSlowWarmerDoesNotBlockChainOrCleartext(t *testing.T) {
 	}
 	if s := f.r.WarmState(); s.Ready != 1 || s.Total != 1 || hits.Load() == 0 {
 		t.Fatalf("warm state %+v; local hits %d", s, hits.Load())
+	}
+	if _, tee := f.r.ReadinessStates(); tee == nil || tee.Started.IsZero() || !tee.At.IsZero() {
+		t.Fatalf("cancelled TeeTLS sweep should have started but not finished: %+v", tee)
 	}
 	f.want(t, "mixed", prTestnetProvider, cleartextPass)
 }

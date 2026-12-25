@@ -325,11 +325,11 @@ type Router struct {
 	// router outage does not become a load multiplier against it and a slot-holding
 	// multiplier against us. See retryGate.
 	previewRetries retryGate
-	// warmState is the outcome of the most recent completed warmer sweep — how many
-	// providers it prepared end to end — read by a caller that needs to know whether
-	// this process can serve anything at all (see WarmState).
-	warmMu    sync.Mutex
-	warmState WarmState
+	// The two warmers run independently. A new sweep in one must not refresh
+	// the age or the ready count of the other.
+	warmMu       sync.Mutex
+	warmState    WarmState
+	teeWarmState WarmState
 }
 
 // Option customizes a Router.

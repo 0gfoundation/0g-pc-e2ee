@@ -728,21 +728,12 @@ const warmStateMaxAge = 3
 // nothing to assert — no warmer configured, so no sweep data exists — and callers
 // treat a nil func as "always ready".
 //
-// TeeTLS discovery does not replace the chain readiness gate for blue/green cutover.
-// The signal for that gate is the last chain sweep: at least one provider prepared end to end
-// (endpoint resolved, quote verified, on-chain signer read — and in agreement, under
-// -onchain-enforce) and the sweep recent enough to believe. That covers, in one
-// predicate, every reason a freshly started side would fail every request — router
-// catalog unreachable, provider quote endpoints down, chain RPC unreadable — without
-// probing anything itself, so the check costs a mutex and stays safe to call on every
-// poll.
+// Blue/green cutover requires a recent chain sweep with at least one prepared
+// provider. When TeeTLS discovery is enabled its own sweep must also have
+// prepared at least one line. Polling reads both snapshots under one lock.
 //
-// Under -onchain-enforce that last reason is sharper than it reads: a freshly started
-// side has no cached signer readings, so the registry cache's grace window has nothing
-// to fall back on and a chain-RPC outage leaves this predicate false for the outage's
-// duration. Correct — a side that can ground nothing should not be cut over to — but it
-// makes the chain RPC a cutover dependency, not only a request-path one
-// (deploy/phala/blue-green.md).
+// Under -onchain-enforce a freshly started side has no cached signer readings.
+// A chain RPC outage therefore prevents cutover until the chain sweep succeeds.
 //
 // It exists for the blue/green standby probe: with on-chain grounding enforced, a
 // side that cannot read the chain serves nothing, and the deploy must not point
@@ -754,7 +745,23 @@ func (b *Built) Readiness() func() error {
 		return nil
 	}
 	router, interval := b.router, b.warmInterval
-	return func() error { return readinessFromWarmState(router.WarmState(), interval) }
+	return func() error {
+		chain, tee := router.ReadinessStates()
+		return readinessFromSweeps(chain, tee, interval)
+	}
+}
+
+func readinessFromSweeps(chain route.WarmState, tee *route.WarmState, interval time.Duration) error {
+	if tee == nil {
+		return readinessFromWarmState(chain, interval)
+	}
+	if err := readinessFromWarmState(chain, interval); err != nil {
+		return fmt.Errorf("on-chain providers: %w", err)
+	}
+	if err := readinessFromWarmState(*tee, interval); err != nil {
+		return fmt.Errorf("TeeTLS: %w", err)
+	}
+	return nil
 }
 
 // readinessFromWarmState is the decision Readiness makes, split from the plumbing
