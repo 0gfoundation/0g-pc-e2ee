@@ -13,9 +13,9 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 )
 
-// wideObject is an object of n members, their names in ascending order or, if
+// canonicalWideObject is an object of n members, their names in ascending order or, if
 // shuffled, in a fixed random one. Each member is 11 bytes.
-func wideObject(n int, shuffled bool) json.RawMessage {
+func canonicalWideObject(n int, shuffled bool) json.RawMessage {
 	order := make([]int, n)
 	for i := range order {
 		order[i] = i
@@ -35,8 +35,8 @@ func wideObject(n int, shuffled bool) json.RawMessage {
 	return b.Bytes()
 }
 
-// nestedString is a string of n bytes inside depth arrays.
-func nestedString(n, depth int) json.RawMessage {
+// canonicalNestedString is a string of n bytes inside depth arrays.
+func canonicalNestedString(n, depth int) json.RawMessage {
 	return json.RawMessage(strings.Repeat("[", depth) + `"` + strings.Repeat("a", n) + `"` + strings.Repeat("]", depth))
 }
 
@@ -62,7 +62,7 @@ func TestCanonicalizingAWideObjectIsNotQuadratic(t *testing.T) {
 			req := Request{
 				"model":    json.RawMessage(`"m"`),
 				"messages": json.RawMessage(`[]`),
-				"metadata": wideObject(100_000, shuffled),
+				"metadata": canonicalWideObject(100_000, shuffled),
 			}
 			// Buffered, so that a run over the bound can still finish.
 			done := make(chan error, 1)
@@ -92,7 +92,7 @@ func TestCanonicalizingAWideObjectIsNotQuadratic(t *testing.T) {
 func TestCanonicalizingNestedValuesDoesNotCopyPerLevel(t *testing.T) {
 	const size = 64 << 10
 	allocated := func(depth int) uint64 {
-		in := nestedString(size, depth)
+		in := canonicalNestedString(size, depth)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		if _, err := canonicalJSON(in); err != nil {
@@ -208,9 +208,9 @@ func BenchmarkCanonicalJSON(b *testing.B) {
 		})
 	}
 	for _, n := range []int{100, 1_000, 10_000, 100_000} {
-		run(fmt.Sprintf("members=%d", n), wideObject(n, true))
+		run(fmt.Sprintf("members=%d", n), canonicalWideObject(n, true))
 	}
 	for _, depth := range []int{1, 100, 9_000} {
-		run(fmt.Sprintf("1MiB/depth=%d", depth), nestedString(1<<20, depth))
+		run(fmt.Sprintf("1MiB/depth=%d", depth), canonicalNestedString(1<<20, depth))
 	}
 }
