@@ -743,6 +743,21 @@ func TestToolLoopRefusals(t *testing.T) {
 			t.Errorf("%s: counted %v", tc.name, got)
 		}
 	}
+	// Only preferred is spared the 501s (TestToolLoopOnLeavesOtherRequestsAsOff):
+	// required, or a header that cannot be read, is refused as none is.
+	for _, transit := range []string{"required", "prefer"} {
+		for _, o := range []loopOpts{{}, {unavailable: "no -attest"}} {
+			gw, tp := loopGateway(t, o)
+			tools := `,"tools":[{"type":"0g:web_fetch"}]`
+			if o.unavailable != "" {
+				tools = searchTool
+			}
+			resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", tools), "X-0G-Encrypted-Transit", transit)
+			if e, _ := decode(t, raw)["error"].(map[string]any); resp.StatusCode != 501 || e["code"] != "tools_not_enabled" || len(tp.all()) != 0 {
+				t.Errorf("%s, %q: %d %s", transit, o.unavailable, resp.StatusCode, raw)
+			}
+		}
+	}
 	// n: 1 runs the loop.
 	gw, _ := loopGateway(t, loopOpts{})
 	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool+`,"n":1`)); resp.StatusCode != 200 {

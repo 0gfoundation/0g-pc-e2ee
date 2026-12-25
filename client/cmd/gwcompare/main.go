@@ -40,7 +40,8 @@
 // ran no loop at all. A request with a file and no server tool is no loop
 // case: it is served as main there too (design v3 K7: no file_parse in this
 // build) and compared as any other. A sealed request listing a
-// tool that is not on must answer 501 tools_not_enabled (design v3 K6).
+// tool that is not on must answer 501 tools_not_enabled (design v3 K6), but
+// not one whose caller sent X-0G-Encrypted-Transit: preferred.
 // Every other case must match. That needs a gateway that can run the loop
 // (-verify-responses, -attest): a real broker's.
 //
@@ -49,8 +50,8 @@
 // mockupstream, which has no quote). It refuses only the requests the loop
 // would serve: there every sealed request listing a server tool, and no file
 // part, must answer 501 tools_not_enabled with X-Should-Retry: false (K3,
-// K6), and every other case, one with a file part or listing no 0G tool, must
-// match, served as before.
+// K6), and every other case, one with a file part, listing no 0G tool or whose
+// caller sent preferred, must match, served as before.
 //
 // Exit status: 0 no unexplained difference; 1 some, or a scripted case whose
 // script did not fire; 2 a usage or transport error, or a gateway not healthy
@@ -114,7 +115,8 @@ type tcase struct {
 	// method and path (forwardedBy).
 	forwarded bool
 	// serverTool is the server tool a sealed request lists, as spelled
-	// ("0g:web_fetch"), "" for none (notEnabledFor).
+	// ("0g:web_fetch"), "" for none, or for a preferred caller's, which gets
+	// no 501 (notEnabledFor).
 	serverTool string
 }
 
