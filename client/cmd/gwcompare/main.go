@@ -72,6 +72,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,6 +115,9 @@ type tcase struct {
 	// -mock, the answer must carry the fixture's X-0G-Mock-Echo naming its
 	// method and path (forwardedBy).
 	forwarded bool
+	// inClear: the baseline sends the request in the clear because no provider
+	// can be sealed to (checkBaseline), else the case tests nothing.
+	inClear bool
 	// serverTool is the server tool a sealed request lists, as spelled
 	// ("0g:web_fetch"), "" for none, or for a preferred caller's, which gets
 	// no 501 (notEnabledFor).
@@ -191,12 +195,19 @@ type expectation struct {
 	why     string
 }
 
-// newGateway is the name scripts/compare-gateways.sh gives the build under
-// test; an expectation names the gateway it is about, never the baseline.
-const newGateway = "new"
+// The names scripts/compare-gateways.sh gives the build under test: with two
+// models sealed, with every model sealed, and with tool:web_search on. An
+// expectation names the gateways it is about, never the baseline: all of them
+// for a change seen whatever is sealed or on, else those it is seen on, since
+// it must be there wherever it is named.
+const (
+	newGateway     = "new"
+	newStarGateway = "new-star"
+	newToolGateway = "new-tool"
+)
 
 var expected = []expectation{{
-	gateway: regexp.MustCompile(`^` + regexp.QuoteMeta(newGateway) + `$`),
+	gateway: regexp.MustCompile(`^(` + newGateway + `|` + newStarGateway + `|` + newToolGateway + `)$`),
 	cas:     regexp.MustCompile(`^tools/(run|web-search|catalog-slash|catalog-post|catalog-delete|encoded)$`),
 	answers: notFound,
 	answer:  "404 with error code not_found, from the gateway",
@@ -242,6 +253,7 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 	fs.Var(&gws, "gateway", "name=URL of a gateway; repeat, the first is the baseline")
 	sealed := fs.String("sealed-model", "mock-model", "a model every gateway seals (in -seal-models)")
 	plain := fs.String("plain-model", "plain-model", "a model no gateway seals")
+	unsealable := fs.String("unsealable-model", "", "a model every gateway seals and no provider of it can be sealed to (mockupstream's unsealable-model); \"\" skips its cases")
 	sealedMedia := fs.String("sealed-media-model", "", "the model for sealed images, speech and embeddings (default -sealed-model; \"\" with -no-sealed-media)")
 	noSealedMedia := fs.Bool("no-sealed-media", false, "skip sealed images, speech and embeddings, for an upstream that cannot seal them")
 	noScripted := fs.Bool("no-scripted", false, "skip the cases that script the upstream (X-0G-Mock-*), for an upstream that is not mockupstream")
@@ -298,6 +310,9 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 	}
 
 	cases := buildCases(*sealed, *plain, *sealedMedia, !*noSealedMedia, !*noScripted, *allSealed)
+	if *unsealable != "" {
+		cases = append(cases, unsealableCases(*unsealable)...)
+	}
 	all := map[string]map[string]record{}
 	failed, explained, loopDiffs, broken := 0, 0, 0, 0
 	loops := map[string]*loopTally{} // per gateway with tools on
@@ -515,10 +530,15 @@ func firedFor(client *http.Client, mock, tr string) ([]string, error) {
 	return got.Fired, nil
 }
 
+// transitReason is the header that says why the gateway sent a request in the
+// clear, as a record has it.
+const transitReason = "X-0g-Encrypted-Transit-Reason"
+
 // checkBaseline says why the baseline's answer is not one to compare against,
 // or "": a scripted error case must get the status it scripted, any other
 // case no 5xx, unless it is expected to (mayFail), and a body read to its end,
-// unless the upstream drops it (mayDrop).
+// unless the upstream drops it (mayDrop). A case about the way out in the
+// clear (inClear) must have gone that way.
 func checkBaseline(c tcase, base record) string {
 	if base.ReadError != "" && !c.mayDrop {
 		return fmt.Sprintf("its body could not be read (%s)", base.ReadError)
@@ -531,6 +551,9 @@ func checkBaseline(c tcase, base record) string {
 	}
 	if base.Status >= 500 && !c.mayFail {
 		return fmt.Sprintf("answered %d: %v", base.Status, base.Body)
+	}
+	if got := base.Header[transitReason]; c.inClear && !slices.Equal(got, []string{"no_encrypted_provider"}) {
+		return fmt.Sprintf("%s is %q, want no_encrypted_provider: it did not go out in the clear for want of a provider to seal to", transitReason, got)
 	}
 	return ""
 }

@@ -267,3 +267,21 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 	}
 	return cs
 }
+
+// unsealableCases are requests for a model no provider can be sealed to, from
+// a caller that sent preferred and lists a server tool: each goes to the
+// router in the clear, whatever tools are on, as the baseline sends it. They
+// have no serverTool: preferred is spared the 501s (openaiproxy admitLoop).
+func unsealableCases(model string) []tcase {
+	var cs []tcase
+	h := headers("X-0G-Encrypted-Transit", "preferred")
+	for _, spelling := range []string{"0g:web_search", "0g:web_fetch", "openrouter:web_fetch"} {
+		for _, stream := range []bool{false, true} {
+			s := map[bool]string{false: "buffered", true: "stream"}[stream]
+			cs = append(cs,
+				tcase{name: fmt.Sprintf("chat/unsealable/%s/preferred/%s", s, spelling), path: chatPath, inClear: true, header: h, body: chat(model, serverTools[spelling], stream)},
+				tcase{name: fmt.Sprintf("messages/unsealable/%s/preferred/%s", s, spelling), path: messagesPath, inClear: true, header: h, body: messages(model, serverTools[spelling], stream)})
+		}
+	}
+	return cs
+}

@@ -7,24 +7,25 @@
 # same requests and compares status, headers and body (see its doc comment for
 # what is taken out as varying from run to run, and the cases).
 #
-# It compares three pairs, mock-model as the 0g/auto classifier in each:
-#   list  -seal-models mock-model, base and new: plain-model goes out in the
-#         clear, no tool on.
-#   star  -seal-models '*' (the default), base and new: every model sealed. "*"
-#         turns on no tool (design v3 K1), so this is the list pair again with
-#         another model list.
-#   tool:web_search  base with -seal-models mock-model, new with
-#         mock-model,tool:web_search: Web Search on. A base of its own, fresh
-#         as the new one is: the list pair's has seen the key-expired cases,
-#         which leave it on the fixture's newer key. The loop cannot run
-#         against the fixture: it needs -verify-responses, which in router mode
-#         needs -attest, which the fixture cannot pass (it has no quote). So
-#         this new gateway is gwcompare's -tools-unavailable: every sealed
-#         request listing a server tool must be its 501 tools_not_enabled
-#         (design v3 K3, K6, K19), and every other request, file parts
-#         included, as the base answers it. The loop running is the dev
-#         machine's to compare, against a real broker (pass its gateways to
-#         gwcompare directly, with -tools-on), and the in-process tests'
+# It compares three pairs, mock-model as the 0g/auto classifier in each, and
+# unsealable-model, whose provider serves no encryption key, sealed too:
+#   list  -seal-models mock-model,unsealable-model, base and new:
+#         plain-model goes out in the clear, no tool on.
+#   star  -seal-models '*' (the default), base and new (named new-star):
+#         every model sealed. "*" turns on no tool (design v3 K1), so this is
+#         the list pair again with another model list.
+#   tool:web_search  base with the list pair's -seal-models, new (named
+#         new-tool) with tool:web_search added: Web Search on. A base of its
+#         own, fresh as the new one is: the list pair's has seen the
+#         key-expired cases, which leave it on the fixture's newer key. The
+#         loop cannot run against the fixture: it needs -verify-responses,
+#         which in router mode needs -attest, which the fixture cannot pass (it
+#         has no quote). So this new gateway is gwcompare's
+#         -tools-unavailable: every sealed request listing a server tool must be its 501 tools_not_enabled
+#         (design v3 K3, K6, K19), but not a preferred caller's, and every
+#         other request, file parts included, as the base answers it. The loop
+#         running is the dev machine's to compare, against a real broker (pass
+#         its gateways to gwcompare directly, with -tools-on), and the in-process tests'
 #         (cmd/mockupstream TestToolLoop*, which run it against the fixture
 #         with -attest left out alone: every round's and every tool call's
 #         signature is fetched and checked as -verify-responses does;
@@ -33,6 +34,23 @@
 # Each must show no difference but the expected ones (gwcompare's expected:
 # the /v1/tools namespace, which the new build closes; and, in the tool pair,
 # those 501s).
+#
+# A CHANGE THAT IS MEANT
+# CI runs this on every pull request (ci.yml, compare-gateways). One that means
+# to change an answer adds the difference to `expected` in
+# client/cmd/gwcompare/main.go: the gateways it is seen on (new, new-star,
+# new-tool), the cases, what the new build answers, the headers that change,
+# and in `why` the reason. The run then prints it as explained, and fails if it
+# is not there on a gateway named. Once merged, the base answers so too and the
+# entry explains nothing; it can go.
+# `expected` is not enough for what a case itself requires. Loosen that too, in
+# the same pull request, to take the old answer (this one's base) and the new
+# (every later one's): a base it does not take is BROKEN (exit 3), and this
+# pull request may pass without it. That is a scripted upstream status answered with
+# another (X-0G-Mock-Status, checkBaseline), a 5xx (mayFail), a dropped
+# connection (mayDrop), a request that must reach the router (forwarded), and
+# the unsealable model's way out in the clear (inClear), all in cases.go but
+# the check; and the 501s of the tool pair (notEnabledFor).
 #
 # USAGE
 #   ./scripts/compare-gateways.sh                 # base = merge-base with origin/main
@@ -128,12 +146,13 @@ start_gateway() { # name binary port seal-models
 		>"$work/gateway-$1.log" 2>&1 &
 	pids="$pids $!"
 }
-start_gateway base "$work/gateway-base" "$gw_base" mock-model
-start_gateway new "$work/gateway-new" "$gw_new" mock-model
+sealed=mock-model,unsealable-model
+start_gateway base "$work/gateway-base" "$gw_base" "$sealed"
+start_gateway new "$work/gateway-new" "$gw_new" "$sealed"
 start_gateway base-star "$work/gateway-base" "$gw_base_star" '*'
 start_gateway new-star "$work/gateway-new" "$gw_new_star" '*'
-start_gateway base-tool "$work/gateway-base" "$gw_base_tool" mock-model
-start_gateway new-tool "$work/gateway-new" "$gw_new_tool" 'mock-model,tool:web_search'
+start_gateway base-tool "$work/gateway-base" "$gw_base_tool" "$sealed"
+start_gateway new-tool "$work/gateway-new" "$gw_new_tool" "$sealed,tool:web_search"
 
 for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool"; do
 	for _ in $(seq 1 100); do
@@ -151,31 +170,39 @@ done
 # ordered by how much of the run they void (see its doc comment).
 status=0
 worst() { [ "$1" -le "$status" ] || status=$1; }
-echo "=== list: -seal-models mock-model"
+echo "=== list: -seal-models $sealed"
 s=0
 "$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base" -gateway "new=http://127.0.0.1:$gw_new" \
-	-mock "http://127.0.0.1:$mock" -sealed-model mock-model -plain-model plain-model ${1+"$@"} || s=$?
+	-mock "http://127.0.0.1:$mock" -sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
 worst "$s"
 echo "=== star: -seal-models '*' (every model sealed; no tool on)"
 # Under '*' every model is sealed, so there is no plain model to send; the
 # plain cases then show the sealed path again, which is still a comparison.
 s=0
-"$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_star" -gateway "new=http://127.0.0.1:$gw_new_star" \
-	-mock "http://127.0.0.1:$mock" -all-sealed -sealed-model mock-model -plain-model plain-model ${1+"$@"} || s=$?
+"$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_star" -gateway "new-star=http://127.0.0.1:$gw_new_star" \
+	-mock "http://127.0.0.1:$mock" -all-sealed -sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
 worst "$s"
-echo "=== tool:web_search: -seal-models mock-model,tool:web_search (Web Search on; the loop cannot run here)"
+echo "=== tool:web_search: -seal-models $sealed,tool:web_search (Web Search on; the loop cannot run here)"
 if ! grep -q "tool loop: cannot run" "$work/gateway-new-tool.log"; then
-	echo "compare-gateways: the tool:web_search gateway logged no K19 warning; log:" >&2
+	echo "compare-gateways: the tool:web_search gateway logged no K19 warning, which fails the run; log:" >&2
 	tail -n 20 "$work/gateway-new-tool.log" >&2
 	worst 1
 fi
 s=0
-"$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_tool" -gateway "new=http://127.0.0.1:$gw_new_tool" \
-	-mock "http://127.0.0.1:$mock" -tools-unavailable new -tools web_search \
-	-sealed-model mock-model -plain-model plain-model ${1+"$@"} || s=$?
+"$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_tool" -gateway "new-tool=http://127.0.0.1:$gw_new_tool" \
+	-mock "http://127.0.0.1:$mock" -tools-unavailable new-tool -tools web_search \
+	-sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
 worst "$s"
 if [ "$status" -ne 0 ]; then
 	echo "--- gateway logs (last lines)" >&2
 	tail -n 20 "$work"/gateway-*.log >&2
+fi
+if [ "$status" -eq 1 ]; then
+	echo "compare-gateways: each DIFFERS line above is an answer of this checkout's that is not the base's. One that" >&2
+	echo "this change means (not one already on main, with an older --base) goes in \`expected\`, with its reason, in" >&2
+	echo "client/cmd/gwcompare/main.go: see \"A CHANGE THAT IS MEANT\" in this script's header." >&2
+elif [ "$status" -eq 3 ]; then
+	echo "compare-gateways: the base's answer to each BROKEN case above is not one to compare with. If a change already" >&2
+	echo "merged meant it, the case must follow: see \"A CHANGE THAT IS MEANT\" in this script's header." >&2
 fi
 exit "$status"
