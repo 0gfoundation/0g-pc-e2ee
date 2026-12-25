@@ -167,9 +167,10 @@ if [ "$cmd" = prepare ]; then
   [ -f "$S/hash_lies" ] && hash="$(printf '%064d' 0)"
   jq -n --arg n "$name" --arg h "$hash" '{app_id: "prov", compose_hash: $h, name: $n}' >"$state"
   if [ -f "$S/no_pre_launch" ]; then
-    jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h, pre_launch_script: null}'
+    jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h, pre_launch_script: null, init_scripts: []}'
   else
-    jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h, pre_launch_script: {sha256: ("c4" * 32), version: "v0.0.21"}}'
+    jq -n --arg h "$hash" '{app_id: "prov", compose_hash: $h, pre_launch_script: {sha256: ("c4" * 32), version: "v0.0.21"},
+      init_scripts: [{sha256: ("31" * 32), version: "user_config verification v1"}]}'
   fi
   exit 0
 fi
@@ -347,9 +348,11 @@ check "…under the side's name, when no CVM holds it" [ "$(paste -sd, "$S/prepa
 check "…asks the registry about what the platform built" grep -qx mainnet "$S/pcverify.args"
 check "…and reports its compose hash" err_has "app-compose : compose_hash "
 check "…and the pre-launch script in it" err_has "pre-launch  : v0.0.21 (sha256 c4c4"
+check "…and the init script" err_has "init script : user_config verification v1 (sha256 3131"
 fresh; touch "$S/no_pre_launch"; run b --compose "$COMPOSE" --release release-2026.10.28.1 --dry-run
 expect_rc "dry run, app-compose without a pre-launch script" 0
 check "…says there is none" err_has "pre-launch  : none"
+check "…nor an init script" err_has "init script : none"
 fresh; echo "pre_launch_script is one this deploy does not know" >"$S/content_refused"
 run b --compose "$COMPOSE" --release release-2026.10.28.1 --dry-run --app-compose-out "$WORK/ac.json"
 expect_err "an app-compose prepare refuses stops even a dry run" "provision.cjs prepare failed (exit 1)"
