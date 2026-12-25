@@ -32,8 +32,10 @@ type EndpointResolver interface {
 // addresses for chain providers and the public origin of each TeeTLS line.
 type providerListResponse struct {
 	Data []struct {
-		Address  string `json:"address"`
-		Endpoint string `json:"endpoint"`
+		Address     string `json:"address"`
+		Endpoint    string `json:"endpoint"`
+		ServiceType string `json:"service_type"`
+		TrustMode   string `json:"trust_mode"`
 	} `json:"data"`
 }
 

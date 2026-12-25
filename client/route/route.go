@@ -2164,8 +2164,8 @@ type previewProvider struct {
 	ModelID          string  `json:"model_id"`
 }
 
-// Reserved prefixes classify candidates. A TeeTLS address still requires an
-// approved OS and address-scoped compose, as real on-chain addresses can share the prefix.
+// Reserved prefixes classify candidates. TeeTLS still requires an approved
+// OS and an unscoped Kind 4 compose record. The address only pins the route.
 const supplyLineAddressPrefix = "0x00000000"
 const teeLineAddressPrefix = "0x00000001"
 

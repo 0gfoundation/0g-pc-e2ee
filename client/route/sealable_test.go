@@ -239,6 +239,7 @@ func TestSealable_SupplyLinesStandWhenAskingAgainFails(t *testing.T) {
 // be read for may be one that can.
 func TestNoneSealable(t *testing.T) {
 	line, spml, tee := slAddr("00000000", 1), slAddr("5", 1), slAddr("7", 1)
+	disabled := testLine(t).Address
 	r := slNew(t, &slRouter{})
 	unread := newOnChainRouter(&stubRegistry{err: errors.New("rpc down")}, true)
 	for _, tc := range []struct {
@@ -248,6 +249,10 @@ func TestNoneSealable(t *testing.T) {
 	}{
 		{r, []string{spml}, true},
 		{r, []string{line, spml}, true},
+		{r, []string{disabled}, true},
+		{r, []string{disabled, line, spml}, true},
+		{r, []string{disabled, tee}, false},
+		{r, []string{"0x00000001bad"}, false},
 		{r, []string{spml, tee}, false},
 		{r, []string{"0xp"}, false},
 		{r, nil, false},

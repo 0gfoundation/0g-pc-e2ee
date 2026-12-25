@@ -269,6 +269,57 @@ func TestTeeCatalogCutover(t *testing.T) {
 	}
 }
 
+func TestTeeCatalogMixedServices(t *testing.T) {
+	l := testLine(t)
+	type row = map[string]string
+	chat := row{"address": l.Address, "service_type": "chatbot", "trust_mode": "verified", "endpoint": l.Endpoint}
+	tts := row{"address": l.Address, "service_type": "text-to-speech", "trust_mode": "standard"}
+	edit := row{"address": l.Address, "service_type": "image-editing", "trust_mode": "standard"}
+	missing := row{"address": l.Address, "service_type": "speech-to-text", "trust_mode": "verified"}
+	conflict := row{"address": l.Address, "service_type": "embedding", "trust_mode": "verified", "endpoint": strings.Replace(l.Endpoint, "1111", "2222", 1)}
+	for _, tc := range []struct {
+		name   string
+		rows   []row
+		usable bool
+	}{
+		{"chat then TTS", []row{chat, tts}, true},
+		{"non-sealed first", []row{tts, edit, chat}, true},
+		{"missing transcription origin", []row{chat, tts, missing}, false},
+		{"missing chat origin despite standard tag", []row{chat, {"address": l.Address, "service_type": "chatbot", "trust_mode": "standard"}}, false},
+		{"missing service type", []row{chat, {"address": l.Address, "trust_mode": "standard"}}, false},
+		{"conflicting sealed origins", []row{chat, conflict, edit, chat}, false},
+		{"standard only", []row{tts, edit}, false},
+		{"standard cannot establish origin", []row{{"address": l.Address, "service_type": "text-to-speech", "trust_mode": "standard", "endpoint": l.Endpoint}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"data": tc.rows})
+			}))
+			defer srv.Close()
+			lines, old := registryLine(t)
+			r := testTeeRouter(t, srv.URL, lines)
+			gate := r.CleartextProviders(discardLogger())
+			u, _ := deriveQuoteURL(l.Endpoint)
+			facts := quoteFacts{record: recordFacts{have: true, hash: [32]byte{1}, os: osFacts{have: true, digest: [32]byte{2}}}}
+			old.verifier.quoteCache.put(u, quoteResult{facts: facts})
+			if err := r.approveLine(t.Context(), old, facts); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.refreshTeeCatalog(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			vendor := "alpha"
+			got := r.previewTeeLine(t.Context(), endpoint.Chat, previewProvider{Address: l.Address, ProviderIdentity: &vendor})
+			if (got != nil) != tc.usable || (got != nil && got != old) {
+				t.Fatalf("chat candidate %v, want usable=%t with original quote cache", got, tc.usable)
+			}
+			if blocked := gate.Blocked(); slices.Contains(blocked, l.Address) == tc.usable {
+				t.Fatalf("blocked=%v, want usable=%t", blocked, tc.usable)
+			}
+		})
+	}
+}
+
 func TestTeeCatalogCannotBeOverriddenByPreview(t *testing.T) {
 	l := testLine(t)
 	vendor := "alpha"

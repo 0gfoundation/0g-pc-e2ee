@@ -151,6 +151,24 @@ func TestAutoPassingOverKeepsTheRoutersRequired(t *testing.T) {
 	}
 }
 
+func TestAutoSkipsDisabledTeeTLS(t *testing.T) {
+	line := "0x000000019ca703412a4823a3892cfaa63b20f9c9"
+	s := &asRouter{ranking: []asModel{
+		{sealedModel, []string{line}},
+		{sealedToo, []string{"0x1111111111111111111111111111111111111111"}},
+	}, transit: "required"}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	a := newAutoRouter(mustURL(t, srv.URL), mustSealModels(t, sealedModel+","+sealedToo), "", discardLogger())
+	a.noneSealable = route.New(srv.URL).NoneSealable
+	req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, nil)
+	req.Header.Set(openaiproxy.HeaderEncryptedTransit, "required")
+	pr, status, _, _, err := a.choose(req, "", endpoint.Chat, autoModel, map[string]any{}, nil)
+	if err != nil || status != http.StatusOK || pr.Auto.Model != sealedToo || pr.EncryptedTransit != "required" || s.previews != 2 {
+		t.Fatalf("choice=%+v status=%d previews=%d err=%v", pr, status, s.previews, err)
+	}
+}
+
 // What the router lists does not decide how many providers are looked up on chain.
 func TestAutoLooksUpAFewProviders(t *testing.T) {
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

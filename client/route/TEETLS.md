@@ -8,7 +8,7 @@ Gateway 在 Router 模式下启用 `ZG_GATEWAY_TEETLS=true`，默认关闭。需
 
 ## 发现与验证
 
-1. Gateway 启动时通过 Router 的公开接口 `GET /v1/providers` 获取 TeeTLS 合成地址和 Endpoint。同一地址的多条模型记录必须提供一致的 Endpoint。仅接受 Phala 的 `https://<40位小写十六进制应用ID>-<端口>.dstack-<区域>.phala.network` 源地址。直连时检查目标 IP，禁止内网访问、环境代理和 HTTP 重定向。
+1. Gateway 启动时通过 Router 的公开接口 `GET /v1/providers` 获取 TeeTLS 合成地址和 Endpoint。同一地址下可密封的模型必须提供一致的 Endpoint。Router 标为 `standard` 且服务类型明确不支持密封的记录（如语音合成、图片编辑）不参与比较。若线路只有这类记录，Gateway 仍将其列入明文屏蔽名单。仅接受 Phala 的 `https://<40位小写十六进制应用ID>-<端口>.dstack-<区域>.phala.network` 源地址。直连时检查目标 IP，禁止内网访问、环境代理和 HTTP 重定向。
 2. 启动预热、定期刷新和更换地址时，Gateway 校验 DCAP Quote、RTMR3 事件日志中的应用 ID、启动清单摘要、Quote 响应签名及响应绑定能力。加密公钥与 Signer 来自同一份 Quote。
 3. Gateway 要求 PC Trust 的全局 `PROVIDER_OS_IMAGE` 和空作用域的 `PROVIDER_TEETLS_COMPOSE`（Kind 4） 均生效，同时沿用现有运行版本检查。前者的摘要为依次拼接 MRTD、RTMR1、RTMR2 原始字节后的 SHA-256，后者为 app-compose SHA-256。使用热缓存密钥时也检查审批结果，撤销按注册表缓存刷新和故障宽限机制生效。
 4. 实际推理仍通过带用户鉴权的 `POST /v1/routing/preview` 选择线路地址和非空厂商标识。Preview 可以省略 Endpoint。若它与目录不一致，Gateway 尝试刷新公开目录，仍不一致时排除该候选。只有公开目录能提供访问地址。Gateway 在密封字段 `_teetls_route.vendor` 中绑定所选厂商。Shell 在转发前核对实际厂商，不符时返回 403。同一公开厂商下的不同渠道和模型不由该字段区分。

@@ -157,10 +157,20 @@ func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 		if pl.Data == nil {
 			return nil, errors.New("missing provider list")
 		}
+		seen := make(map[string]bool)
 		origins := make(map[string]string)
 		for _, row := range pl.Data {
 			addr := strings.ToLower(row.Address)
 			if !isTeeLineAddress(addr) || !isAddress(addr) {
+				continue
+			}
+			seen[addr] = true
+			if len(seen) > maxTeeLines {
+				return nil, errors.New("too many TeeTLS lines")
+			}
+			// Router omits the origin on standard-only services such as TTS.
+			// Never use those rows to establish or disqualify a sealed origin.
+			if row.TrustMode == "standard" && row.ServiceType != "" && !teeLineService(row.ServiceType) {
 				continue
 			}
 			if old, ok := origins[addr]; ok && old != row.Endpoint {
@@ -168,8 +178,11 @@ func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 			} else {
 				origins[addr] = row.Endpoint
 			}
-			if len(origins) > maxTeeLines {
-				return nil, errors.New("too many TeeTLS lines")
+		}
+		// Keep a line with no verifiable origin on the cleartext block list.
+		for addr := range seen {
+			if _, ok := origins[addr]; !ok {
+				origins[addr] = ""
 			}
 		}
 		d.publish(origins)
@@ -310,6 +323,15 @@ func decodeTeeProof(body []byte, p core.Provider) (proof.ChatSignature, error) {
 		return proof.ChatSignature{}, errors.New("TeeTLS routing proof mismatch")
 	}
 	return s.ChatSignature, nil
+}
+
+func teeLineService(service string) bool {
+	for _, ep := range endpoint.All {
+		if ep.ServiceType == service && teeLineEndpoint(ep) {
+			return true
+		}
+	}
+	return false
 }
 
 func teeLineEndpoint(ep endpoint.Endpoint) bool {

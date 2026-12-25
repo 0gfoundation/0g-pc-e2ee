@@ -243,12 +243,16 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 }
 
 // NoneSealable reports whether nothing can be sealed to any of the providers at addresses:
-// each is a supply line, or one the chain says runs its GPU outside a TEE. One the chain
-// could not be read for may be one that can be, and so may no address at all.
+// each is a Standard line, a disabled TeeTLS line, or one the chain says runs its GPU
+// outside a TEE. An enabled TeeTLS line needs the full preview to judge its vendor
+// and endpoint. An empty list or an unreadable chain remains inconclusive.
 func (r *Router) NoneSealable(ctx context.Context, addresses []string) bool {
-	providers := make([]previewProvider, len(addresses))
-	for i, a := range addresses {
-		providers[i].Address = a
+	providers := make([]previewProvider, 0, len(addresses))
+	for _, a := range addresses {
+		if isTeeLineAddress(a) && isAddress(strings.ToLower(a)) && !r.teeEnforced() {
+			continue
+		}
+		providers = append(providers, previewProvider{Address: a})
 	}
 	out, _, _ := r.dropUnsealable(ctx, providers, nil)
 	return len(addresses) > 0 && len(out) == 0
