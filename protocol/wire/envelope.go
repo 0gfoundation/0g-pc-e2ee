@@ -364,7 +364,8 @@ type profileSpec struct {
 	// exactNames refuses a name that differs from one the profile defines only
 	// in case: an `_e2ee` member (validateE2EEKeysExact), a top-level request or
 	// response field, or the key of a billed quantity (validateRequestNamesExact,
-	// validateResponseNamesExact). On the same profile, OpenRequestFor also
+	// validateResponseNamesExact). validateE2EEKeysExact also refuses an `_e2ee`
+	// member that appears more than once. On the same profile, OpenRequestFor also
 	// refuses a request no response could be sealed to (validateAnswerable).
 	//
 	// The checks here read names exactly, but a Go struct decoder matches them
@@ -1795,7 +1796,8 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 //     (and is present, unless the pin is optional), and none was sealed away or
 //     declared unbound;
 //   - for a profile with exactNames (tool): no `_e2ee` member or field name
-//     that differs from a defined one only in case;
+//     that differs from a defined one only in case, and no `_e2ee` member that
+//     appears more than once;
 //   - the request-bound fields (tool's `tool`): present as non-empty cleartext
 //     strings and not declared unbound.
 //

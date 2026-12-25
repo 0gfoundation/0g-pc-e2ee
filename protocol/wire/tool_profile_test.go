@@ -421,6 +421,76 @@ func TestToolRefusesCaseVariantE2EEMembers(t *testing.T) {
 	}
 }
 
+// An `_e2ee` that repeats a member is refused on every tool-profile path that
+// reads it, whatever the values: a decoder that reuses what the first
+// occurrence left (`null` for a string, `[null]` for a list) can read another
+// value than the AAD does.
+func TestToolRefusesRepeatedE2EEMembers(t *testing.T) {
+	priv, pub, ephPub := speechKeys(t)
+	ephPriv, respPub := ephKeys(t)
+	req := mustReq(t, sampleToolReq)
+	// Each message declares its unbound list, so that adding one repeats it.
+	env, err := wire.SealRequestFor(wire.ProfileTool, pub, req, nil, testProvider, ephPub, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "more than once"
+	for _, c := range []struct{ member, value string }{
+		{"unbound_fields", `[null]`},
+		{"unbound_fields", `null`},
+		{"unbound_fields", `["x_0g_trace"]`},
+		{`unbound_field\u0073`, `[null]`},
+		{"sealed_fields", `[null]`},
+		{"enc", `null`},
+		{"v", `1`},
+		// Not in the AAD, so anyone on the path can add it.
+		{"ciphertext", `null`},
+	} {
+		t.Run(c.member+" "+c.value, func(t *testing.T) {
+			badFrame := wire.Response(withE2EEMember(t, frame, c.member, c.value))
+			_, err := wire.OpenResponseFor(wire.ProfileTool, ephPriv, badFrame)
+			wantRefusal(t, "response opener", err, want)
+			wantRefusal(t, "match (response)", wire.MatchToolResponse(req, badFrame), want)
+
+			badEnv := wire.Request(withE2EEMember(t, env, c.member, c.value))
+			_, err = wire.OpenRequestFor(wire.ProfileTool, priv, badEnv)
+			wantRefusal(t, "request opener", err, want)
+			wantRefusal(t, "check (request)", wire.CheckToolRequest(badEnv), want)
+		})
+	}
+	// A member this version does not define, once and then twice.
+	once := withE2EEMember(t, env, "later", `1`)
+	if err := wire.CheckToolRequest(wire.Request(once)); err != nil {
+		t.Errorf("one undefined member: %v", err)
+	}
+	twice := wire.Request(withE2EEMember(t, once, "later", `1`))
+	wantRefusal(t, "undefined member twice", wire.CheckToolRequest(twice), want)
+	// The honest pair still passes.
+	if err := wire.MatchToolResponse(env, frame); err != nil {
+		t.Errorf("honest pair: %v", err)
+	}
+}
+
+// `units` repeated inside `usage` cannot be read two ways: the AAD has no
+// canonical form for an object that repeats a name.
+func TestToolRefusesRepeatedUnits(t *testing.T) {
+	_, respPub := ephKeys(t)
+	frame, err := wire.SealResponseFor(wire.ProfileTool, respPub, mustResp(t, sampleToolResp), nil, "x_0g_trace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, usage := range []string{`{"units":1,"units":null}`, `{"units":null,"units":1}`, `{"units":9,"units":1}`} {
+		frame["usage"] = json.RawMessage(usage)
+		if err := wire.MatchToolResponse(mustReq(t, sampleToolReq), frame); err == nil {
+			t.Errorf("accepted usage %s", usage)
+		}
+	}
+}
+
 // For a sealed request, MatchToolResponse refuses one that declares `tool`
 // unbound, the router-side half of the enclave's rule.
 func TestMatchToolResponseRefusesAnUnboundRequestTool(t *testing.T) {

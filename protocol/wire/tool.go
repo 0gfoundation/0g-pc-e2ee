@@ -40,7 +40,7 @@ func ToolName(msg map[string]json.RawMessage) (string, error) {
 //   - request: CheckToolRequest. A request that passes it is never refused
 //     here for its own form;
 //   - response: what the client's opener refuses for its form — `_e2ee`
-//     member names and types, `v`, `enc`, the `ciphertext` encoding and a
+//     member names (none repeated) and types, `v`, `enc`, the `ciphertext` encoding and a
 //     ciphertext too short to open (checkCiphertextLen), an AAD that
 //     cannot be computed, `final` set, nothing unbound but `x_0g_trace`,
 //     `output` sealed and neither `tool` nor `usage`, field names (sealed
@@ -184,7 +184,7 @@ type responseE2EEMeta struct {
 }
 
 // readE2EEMeta checks a sealed message's `_e2ee` member names
-// (validateE2EEKeysExact) and decodes into dst the members it names, without
+// (validateE2EEKeysExact: exact, none repeated) and decodes into dst the members it names, without
 // copying the ciphertext.
 func readE2EEMeta(msg map[string]json.RawMessage, dst any) error {
 	// Read in place: a string conversion would copy the ciphertext.
@@ -331,16 +331,37 @@ type skipJSON struct{}
 
 func (*skipJSON) UnmarshalJSON([]byte) error { return nil }
 
+// memberKey is an object member's name as a map key that keeps repeated names
+// apart: id is new for each occurrence, so a map keyed by memberKey has one
+// entry per member of the object.
+type memberKey struct {
+	name string
+	id   *byte
+}
+
+func (k *memberKey) UnmarshalText(b []byte) error {
+	k.name, k.id = string(b), new(byte)
+	return nil
+}
+
 // validateE2EEKeysExact refuses an `_e2ee` with a member whose name differs from
-// a known one only in case (see profileSpec.exactNames).
+// a known one only in case (see profileSpec.exactNames), or with a member that
+// appears more than once.
 //
 // The checks read `_e2ee` through struct decoding, which matches a name
 // case-insensitively and keeps the LAST match; the AAD reads `unbound_fields`
 // by exact name. An `_e2ee` carrying `"unbound_fields":["tool",…]` followed by
 // `"Unbound_fields":["x_0g_trace"]` shows the checks the second list while the
 // AAD, and so the §8 signature, leaves `tool` out. Refusing any such spelling
-// makes the two read the same member. Exact duplicates need nothing: both
-// decoders keep the last one.
+// makes the two read the same member.
+//
+// A repeated name splits them too. Struct decoding writes each occurrence over
+// the one before, and a `null` list entry, string or number leaves what is
+// there: after
+// `"unbound_fields":["x_0g_trace"]`, a second `"unbound_fields":[null]` still
+// shows the checks `x_0g_trace`, while the AAD, which decodes the last list
+// alone, covers the trace. `"ciphertext":null` after a ciphertext likewise reads
+// as the first to the openers and as none to the key-free checks.
 func validateE2EEKeysExact(msg map[string]json.RawMessage) error {
 	raw, ok := msg[e2eeKey]
 	if !ok {
@@ -348,11 +369,17 @@ func validateE2EEKeysExact(msg map[string]json.RawMessage) error {
 	}
 	// Names only: a map of json.RawMessage would copy every value, the
 	// ciphertext included.
-	var members map[string]skipJSON
+	var members map[memberKey]skipJSON
 	if err := json.Unmarshal(raw, &members); err != nil {
 		return fmt.Errorf("decode %q: %w", e2eeKey, err)
 	}
-	for k := range members {
+	seen := make(map[string]bool, len(members))
+	for m := range members {
+		k := m.name
+		if seen[k] {
+			return fmt.Errorf("%q carries member %q more than once", e2eeKey, k)
+		}
+		seen[k] = true
 		for _, name := range e2eeMemberNames {
 			if k != name && strings.EqualFold(k, name) {
 				return fmt.Errorf("%q member %q is a case variant of %q: it would be read as that member by some checks and not by the AAD", e2eeKey, k, name)
@@ -447,7 +474,8 @@ func validateNoCaseVariants(p Profile, what string, msg map[string]json.RawMessa
 //
 // Refused: a request without `_e2ee` or with one that is not an object; an
 // `_e2ee` member or a field whose name differs from a defined one only in
-// case, including in `sealed_fields`; an `_e2ee` member of the wrong JSON type;
+// case, including in `sealed_fields`; an `_e2ee` member that appears more than
+// once, or of the wrong JSON type;
 // `v` other than 1 or another `kem_id`; an `enc` that is not unpadded base64url
 // of a key any enclave could set up with, or a `ciphertext` that is not
 // unpadded base64url or is too short to open (checkCiphertextLen); a
@@ -741,6 +769,9 @@ func (l *boundedNames) UnmarshalJSON(b []byte) error {
 	if len(b) > maxToolCleartext {
 		return nil
 	}
+	// Afresh: when the member is repeated, the decoder would otherwise reuse the
+	// list before, and a `null` entry would keep the name it held there.
+	l.names = nil
 	return json.Unmarshal(b, &l.names)
 }
 

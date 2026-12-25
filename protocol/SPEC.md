@@ -1604,6 +1604,15 @@ With `unbound_fields` and `Unbound_fields` both in `_e2ee`, a frame could free
 would bill on a number no check saw. A name this section does not define is not
 affected. The other profiles have the same gap and do not yet refuse it.
 
+**`_e2ee` repeats no member.** A party handling a tool-profile message MUST
+refuse one whose `_e2ee` carries a member name more than once, defined here or
+not, whatever the values. Decoders differ on what a repeated member means: some
+decode the second over what the first left, where a `null` entry in a list, or a
+`null` for a string, changes nothing. With
+`"unbound_fields":["x_0g_trace"]` followed by `"unbound_fields":[null]`, the
+checks could see the trace as unbound, and leave it out of the bound below,
+while the AAD covers it. The other profiles do not refuse it.
+
 **Cleartext is bounded.** A sealed tool request or response frame MUST carry at
 most 16 KiB outside its `ciphertext`: every top-level name and its value as
 parsed, and `_e2ee` without its ciphertext. A response's `x_0g_trace` is left
@@ -1648,11 +1657,12 @@ provider a request is routed to, and can compare the request's `key_id` and
 `signer_addr` with that provider's attested key and signer; `CheckToolRequest`
 is not told them and does not.
 
-**Parse once, last key wins.** A JSON object may repeat a key. The reference
-library reads a message into a map, where the last occurrence wins, and every
-check and the AAD then see that one. A party that routes or bills on the raw
-bytes MUST read them the same way, or it can act on a `tool` the checks never
-saw.
+**Parse once, last key wins.** A message may repeat a top-level name. The
+reference library reads a message into a map, where the last occurrence wins, and
+every check and the AAD then see that one. A party that routes or bills on the
+raw bytes MUST read them the same way, or it can act on a `tool` the checks never
+saw. Inside a bound value, `usage` included, a repeated name has no canonical
+form, so the AAD cannot be computed and the message is refused.
 
 **A ciphertext must be long enough to open.** The opened plaintext is a JSON
 object whose names are exactly `sealed_fields`, so it is at least as long as
@@ -1687,7 +1697,7 @@ rules; this protocol sets no upper limit.
 **An intermediary can check the request without a key**, before it forwards
 it: the reference library's `CheckToolRequest` refuses every request the
 enclave's `OpenRequestFor` would refuse for its form and that can be told without
-the enclave's private key — names, `_e2ee` member types, `v`, `kem_id`, the `enc`
+the enclave's private key — names, a repeated `_e2ee` member, `_e2ee` member types, `v`, `kem_id`, the `enc`
 and `ciphertext` encodings, an `enc` no key could set up with, a ciphertext
 too short to open (above), an unanswerable request (above), the sealed
 set, a cleartext `input` or `_bind`, a missing, empty or unbound `tool`, a sealed
@@ -1702,7 +1712,7 @@ act on them. The signature vouches for a field only while that field is bound,
 and says nothing about whether the frame follows this section. The intermediary
 MUST therefore check, first — before it computes the signature's hashes (the
 size rule above) and before acting on either value — what the client's opener
-checks before it decrypts: `_e2ee` member names and types, `v` is 1, `enc` is a key the opener
+checks before it decrypts: `_e2ee` member names (none repeated) and types, `v` is 1, `enc` is a key the opener
 can set up with, `ciphertext` is unpadded base64url and not too short to open,
 the AAD can be computed, `unbound_fields` names
 nothing but `x_0g_trace`, `sealed_fields` includes `output` and neither `tool`
@@ -1910,7 +1920,7 @@ other, that party's column is the load-bearing one.
 | tool: every request carries `tool`, neither sealed nor unbound (§7.8) | yes | **yes — enclave** (`OpenRequestFor`). Unbound, a router could send the sealed input to another tool and `Open` would still succeed |
 | tool: every response frame carries `tool`, neither sealed nor unbound, and frees nothing but `x_0g_trace` (§7.8) | yes | **yes — client**, and a router that acts on `tool` or `usage.units`. Presence is a rule of its own: an absent field is neither sealed nor unbound, so those two rules pass without it |
 | tool: the response's `tool` equals the request's (§7.8) | enclave writes the tool it ran | **yes — client and router** (`MatchToolResponse`), the router before it bills. A frame opener does not know what was requested |
-| tool: `_e2ee` member names, top-level field names and `usage.units` are exact, no case variants (§7.8) | yes | **yes — enclave, client and router** (`OpenRequestFor`, the response opener, `CheckToolRequest`, `MatchToolResponse`). Otherwise the checks and the AAD, or the checks and a router's decoder, can read different values |
+| tool: `_e2ee` member names, top-level field names and `usage.units` are exact, no case variants, and `_e2ee` repeats no member (§7.8) | yes | **yes — enclave, client and router** (`OpenRequestFor`, the response opener, `CheckToolRequest`, `MatchToolResponse`). Otherwise the checks and the AAD, or the checks and a router's decoder, can read different values |
 | tool: a request the enclave would refuse for its form, without needing its key (§7.8) | yes | **router** (`CheckToolRequest`) before it forwards; the enclave refuses it anyway |
 | tool: a request is answerable — `key_id`, `signer_addr` and `client_eph_pub` well formed (§7.8) | yes | **yes — enclave** (`OpenRequestFor`), before running the tool; the router too (`CheckToolRequest`) |
 | tool: at most 16 KiB of a sealed message outside its ciphertext (and an unbound trace) (§7.8) | yes | **yes — every party** (both sealers, both openers, `CheckToolRequest`, `MatchToolResponse`), before the AAD is computed |
