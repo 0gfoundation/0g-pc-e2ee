@@ -120,7 +120,7 @@ func TestToolLoopMessagesRoundOneFailureIsAnErrorFrame(t *testing.T) {
 		m := decode(t, []byte(data[0]))
 		e, _ := m["error"].(map[string]any)
 		code, _ := e["code"].(string)
-		if m["type"] != "error" || e == nil || code != tc.code || toolsOf(m) != "model/1" {
+		if m["type"] != "error" || e == nil || code != tc.code || chargesOf(m) != "no billing" {
 			t.Errorf("%s: error frame %s", tc.name, data[0])
 		}
 	}
@@ -199,7 +199,7 @@ func TestToolLoopBufferedAnswerIsJSON(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
 			t.Errorf("%s: %d %q %s", tc.path, resp.StatusCode, resp.Header.Get("Content-Type"), raw)
 		}
-		if toolsOf(decode(t, raw)) != "model/1 web-search/1 model/2" {
+		if chargesOf(decode(t, raw)) != "model*2 web-search*1" {
 			t.Errorf("%s: %s", tc.path, raw)
 		}
 	}

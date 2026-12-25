@@ -204,11 +204,28 @@ func scriptedAnthropicContent(chatKey string, calls []scriptedCall, results []st
 	return b, "tool_use"
 }
 
-// mockTrace is the router's x_0g_trace on a scripted round: a request id and
-// a charge, so a test can follow both into x_0g_tools.
+// What the router says the fixture's calls cost, in micro-USD: a scripted
+// model round, and each unit of a web search. Fixed, and none a multiple of
+// another's parts, so a request's totals tell how many of each it made.
+const (
+	mockRoundInput  = 700
+	mockRoundOutput = 300
+	mockSearchFee   = 20000
+)
+
+// The provider a scripted round's trace names.
+const (
+	mockTraceProvider = "0x00000000000000000000000000000000000000aa"
+	mockTraceIdentity = "mock-identity"
+)
+
+// mockTrace is the router's x_0g_trace on a scripted round: a request id, the
+// provider and a charge, so a test can follow them into the loop's own.
 func mockTrace(chatKey string) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{"request_id": "mock-" + chatKey,
-		"billing": map[string]string{"currency": "usd", "total_cost": "1000"}})
+		"provider": mockTraceProvider, "provider_identity": mockTraceIdentity,
+		"billing": map[string]string{"currency": "usd", "input_cost": strconv.Itoa(mockRoundInput),
+			"output_cost": strconv.Itoa(mockRoundOutput), "total_cost": strconv.Itoa(mockRoundInput + mockRoundOutput)}})
 	return b
 }
 

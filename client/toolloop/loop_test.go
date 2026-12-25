@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -310,10 +311,12 @@ func TestRunSearchThenAnswer(t *testing.T) {
 	if string(b) != `[{"type":"url_citation","url_citation":{"content":"c","title":"T q1","url":"https://found.example/q1"}}]` {
 		t.Errorf("annotations %s", b)
 	}
-	listing, _ := json.Marshal(Listing(res.Calls))
-	want := `[{"tool":"model","round":1,"request_id":"m1"},{"tool":"web-search","round":1,"units":1,"request_id":"t-q1","sent_query":"q1","redactions":[{"count":1,"type":"email"}]},{"tool":"model","round":2,"request_id":"m2"}]`
-	if string(listing) != want {
-		t.Errorf("listing\n %s\nwant\n %s", listing, want)
+	var ids []string
+	for _, c := range res.Calls {
+		ids = append(ids, c.RequestID)
+	}
+	if kinds(res.Calls) != "model/1/SM4 web-search/1/ST5 model/2/SM4" || strings.Join(ids, " ") != "m1 t-q1 m2" || *res.Calls[1].Units != 1 {
+		t.Errorf("calls %s, ids %q", kinds(res.Calls), ids)
 	}
 	if res.Rounds != 2 || res.Response == nil {
 		t.Errorf("rounds %d response %v", res.Rounds, res.Response)
@@ -504,9 +507,10 @@ func TestRunToolStatesGoToTheModel(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("results\n%q\nwant\n%q", got, want)
 	}
-	listing, _ := json.Marshal(Listing(res.Calls))
-	if strings.Contains(string(listing), "t-a") || strings.Contains(string(listing), "t-e") {
-		t.Errorf("not answered, listed: %s", listing)
+	for _, c := range res.Calls {
+		if c.Listed() == (c.State == ST2 || c.State == ST8) {
+			t.Errorf("%s: listed %v", c.State, c.Listed())
+		}
 	}
 	if ChargeOf(res.Calls) != ChargeCharged {
 		t.Errorf("charge %v", ChargeOf(res.Calls))
@@ -610,14 +614,8 @@ func TestRunST7(t *testing.T) {
 	// Shapes that pass: no sent_query or redactions, nulls, extra members.
 	for _, out := range []string{`{"results":[]}`, `{"results":[],"sent_query":null,"redactions":null}`, `{"results":[{"url":"u","x":1}],"other":2}`} {
 		m := &fakeModel{answers: []string{chatCalls(search("q")), chatAnswer}}
-		res, err := runLoop(t, FormatChat, m, &fakeTools{output: map[string]string{"q": out}}, searchReq)
-		if err != nil {
+		if _, err := runLoop(t, FormatChat, m, &fakeTools{output: map[string]string{"q": out}}, searchReq); err != nil {
 			t.Errorf("%s: %v", out, err)
-			continue
-		}
-		l, _ := json.Marshal(Listing(res.Calls)[1])
-		if !strings.Contains(string(l), `"sent_query":"","redactions":[]`) {
-			t.Errorf("%s: F17 defaults missing: %s", out, l)
 		}
 	}
 }
@@ -703,7 +701,7 @@ func TestRunSearchOutputBounds(t *testing.T) {
 	}
 }
 
-// S9: the listing is in the order calls were sent, not finished.
+// S9: Result.Calls is in the order calls were sent, not finished.
 func TestRunCallsInSendOrder(t *testing.T) {
 	hold := make(chan struct{})
 	m := &fakeModel{answers: []string{chatCalls(search("first"), search("second")), chatAnswer}}
@@ -867,66 +865,121 @@ func TestCallChargeAndListing(t *testing.T) {
 	}
 }
 
-// F16, L6: total_cost and currency are written together, or not at all.
-func TestListingCost(t *testing.T) {
-	for trace, want := range map[string]string{
-		`{"request_id":"r","billing":{"total_cost":"12","currency":"0g"}}`:   `"request_id":"r","total_cost":"12","currency":"0g"`,
-		`{"request_id":"r","billing":{"total_cost":"0.5","currency":"usd"}}`: `"request_id":"r","total_cost":"0.5","currency":"usd"`,
-		`{"request_id":"r","billing":{"total_cost":"12"}}`:                   `"request_id":"r"}`,
-		`{"request_id":"r","billing":{"total_cost":"12","currency":"eur"}}`:  `"request_id":"r"}`,
-		`{"request_id":"r","billing":{"total_cost":12,"currency":"0g"}}`:     `"request_id":"r"}`,
-		`{"request_id":"r","billing":{"total_cost":"-1","currency":"0g"}}`:   `"request_id":"r"}`,
-		`{"request_id":"r","billing":{"total_cost":"1e3","currency":"0g"}}`:  `"request_id":"r"}`,
-		`{"request_id":"r"}`:               `"request_id":"r"}`,
-		`{"request_id":"r","billing":"x"}`: `"request_id":"r"}`,
-		`{"request_id":"bad\tid","billing":{"total_cost":"1","currency":"0g"}}`: `"round":1,"total_cost":"1","currency":"0g"`,
-		`{"request_id":"bad\u007fid"}`:                                          `"round":1}`,
-		`{"request_id":"bad\u00e9id"}`:                                          `"round":1}`,
-		// Printable ASCII, the space included, as the access log takes it (L6).
-		`{"request_id":"an id ~"}`:                          `"request_id":"an id ~"`,
-		`{"request_id":"` + strings.Repeat("a", 128) + `"}`: `"request_id":"` + strings.Repeat("a", 128) + `"`,
-		`{"request_id":"` + strings.Repeat("a", 129) + `"}`: `"round":1}`,
+// billedTrace is a router trace of one call, its costs in cur.
+func billedTrace(id, in, out, total, cur string) string {
+	return fmt.Sprintf(`{"request_id":%q,"provider":"0xp","provider_identity":"who","billing":{"input_cost":%q,"output_cost":%q,"total_cost":%q,"currency":%q}}`, id, in, out, total, cur)
+}
+
+// tracedCall is an answered call of kind that ended in st, with the router's trace.
+func tracedCall(kind string, st State, trace string) Call {
+	c := Call{Kind: kind, Round: 1, State: st, Sent: true, Answered: true}
+	c.SetTrace(json.RawMessage(trace))
+	return c
+}
+
+// L6: what is taken of a router trace is what has its shape.
+func TestSetTrace(t *testing.T) {
+	bill := func(total, cur string) string {
+		return `{"request_id":"r","billing":{"input_cost":"1","output_cost":"2","total_cost":` + total + `,"currency":` + cur + `}}`
+	}
+	for trace, want := range map[string]Call{
+		bill(`"3"`, `"0g"`):    {RequestID: "r", InputCost: "1", OutputCost: "2", TotalCost: "3", Currency: "0g", Billed: true},
+		bill(`"0.5"`, `"usd"`): {RequestID: "r", InputCost: "1", OutputCost: "2", TotalCost: "0.5", Currency: "usd", Billed: true},
+		bill(`"3"`, `"eur"`):   {RequestID: "r"},
+		bill(`"3"`, `null`):    {RequestID: "r"},
+		bill(`3`, `"0g"`):      {RequestID: "r"},
+		bill(`"-1"`, `"0g"`):   {RequestID: "r"},
+		bill(`"1e3"`, `"0g"`):  {RequestID: "r"},
+		// The parts are checked as the total is, and one that fails is left out.
+		`{"billing":{"input_cost":1,"output_cost":"-2","total_cost":"3","currency":"usd"}}`: {TotalCost: "3", Currency: "usd", Billed: true},
+		// L7: a trace with no billing, which is not one of a wrong shape.
+		`{"request_id":"r"}`:                {RequestID: "r", NoBilling: true},
+		`{"request_id":"r","billing":null}`: {RequestID: "r", NoBilling: true},
+		`{"request_id":"r","billing":"x"}`:  {RequestID: "r"},
+		// Printable ASCII, the space included, of at most 128 bytes.
+		`{"request_id":"an id ~","provider":"0xp","provider_identity":"who"}`:       {RequestID: "an id ~", Provider: "0xp", ProviderIdentity: "who", NoBilling: true},
+		`{"request_id":"bad\tid","provider":"\u007f","provider_identity":"\u00e9"}`: {NoBilling: true},
+		`{"request_id":"` + strings.Repeat("a", 128) + `"}`:                         {RequestID: strings.Repeat("a", 128), NoBilling: true},
+		`{"request_id":"` + strings.Repeat("a", 129) + `"}`:                         {NoBilling: true},
 	} {
-		c := Call{Kind: KindModel, Round: 1, Sent: true, Answered: true}
+		var c Call
 		c.SetTrace(json.RawMessage(trace))
-		b, _ := json.Marshal(Listing([]Call{c}))
-		if !strings.Contains(string(b), want) {
-			t.Errorf("%s: %s, want %s", trace, b, want)
+		if want.Trace = true; !reflect.DeepEqual(c, want) {
+			t.Errorf("%s:\n%+v\nwant\n%+v", trace, c, want)
 		}
 	}
-	// L7: a trace with no billing cost nothing; none, or a bad one, is unknown.
-	var c Call
-	c.SetTrace(json.RawMessage(`{"request_id":"r"}`))
-	if !c.NoBilling || c.Billed {
-		t.Errorf("no billing: %+v", c)
-	}
-	c = Call{}
-	c.SetTrace(json.RawMessage(`{"request_id":"r","billing":{"total_cost":"x"}}`))
-	if c.NoBilling || c.Billed {
-		t.Errorf("bad billing: %+v", c)
-	}
-	c = Call{RequestID: "hdr"}
+	c := Call{RequestID: "hdr"}
 	c.SetTrace(nil)
-	if c.RequestID != "hdr" || c.Trace {
+	if c.RequestID != "hdr" || c.Trace || c.NoBilling {
 		t.Errorf("no trace: %+v", c)
 	}
 }
 
-// F9, F10: the answer has x_0g_tools, its citations where its format reads
-// them, and no router trace.
+// What a request's x_0g_trace says: the last answered round's id, the rounds'
+// provider, and what its calls cost together, all or nothing.
+func TestSummary(t *testing.T) {
+	model := tracedCall(KindModel, SM4, billedTrace("m1", "7", "3", "10", "usd"))
+	last := tracedCall(KindModel, SM4, billedTrace("m2", "70", "30", "100", "usd"))
+	search := tracedCall(ToolWebSearch, ST5, `{"request_id":"t","billing":{"total_cost":"5000","currency":"usd"}}`)
+	freeSearch := tracedCall(ToolWebSearch, ST5, `{"request_id":"t"}`)
+	wei := "123456789012345678901" // past an int64
+	const head = `{"request_id":"m2","provider":"0xp","provider_identity":"who"`
+	const twoRounds = head + `,"billing":{"input_cost":"77","output_cost":"33","total_cost":"110","currency":"usd"}}`
+	for _, tc := range []struct {
+		name  string
+		calls []Call
+		want  string
+	}{
+		{"none", nil, `null`},
+		{"none answered", []Call{{Kind: KindModel, State: SM6, Sent: true}, {Kind: KindModel, State: SM1}}, `null`},
+		{"the search fee is part of input and total", []Call{model, search, search, last},
+			head + `,"billing":{"input_cost":"10077","output_cost":"33","total_cost":"10110","web_search_cost":"10000","currency":"usd"}}`},
+		{"wei past an int64", []Call{
+			tracedCall(KindModel, SM4, billedTrace("m1", wei, "1", "123456789012345678902", "0g")),
+			tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"`+wei+`","currency":"0g"}}`),
+			tracedCall(KindModel, SM4, billedTrace("m2", wei, "1", "123456789012345678902", "0g"))},
+			head + `,"billing":{"input_cost":"370370367037037036703","output_cost":"2","total_cost":"370370367037037036705","web_search_cost":"` + wei + `","currency":"0g"}}`},
+		// Each amount is the sum of the router's own: total_cost is not worked out.
+		{"a total that is not the parts' sum", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "7", "3", "11", "usd"))},
+			head + `,"billing":{"input_cost":"7","output_cost":"3","total_cost":"11","currency":"usd"}}`},
+		{"a free search", []Call{model, freeSearch, last}, twoRounds},
+		{"calls refused or never sent cost nothing", []Call{model, {Kind: ToolWebSearch, State: ST2}, {Kind: ToolWebSearch, State: ST8a},
+			{Kind: ToolWebSearch, State: ST3, Sent: true, Answered: true}, last}, twoRounds},
+		{"two currencies", []Call{model, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"1","currency":"0g"}}`), last}, head + `}`},
+		{"a model round with no billing", []Call{tracedCall(KindModel, SM4, `{"request_id":"m1"}`), last}, head + `}`},
+		{"a search with no trace", []Call{model, tracedCall(ToolWebSearch, ST5, ``), last}, head + `}`},
+		{"a search with a billing it cannot read", []Call{model, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":5000,"currency":"usd"}}`), last}, head + `}`},
+		{"a search sent and never answered", []Call{model, {Kind: ToolWebSearch, State: ST8, Sent: true}, last}, head + `}`},
+		{"a search that may have been charged", []Call{model, {Kind: ToolWebSearch, State: ST4, Sent: true, Answered: true}, last}, head + `}`},
+		{"a last round never answered", []Call{last, {Kind: KindModel, State: SM6, Sent: true}}, head + `}`},
+		{"a total that is no whole number", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1", "2", "3.5", "usd"))}, head + `}`},
+		{"an input that is no whole number", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1.5", "2", "3", "usd"))}, head + `}`},
+		{"no output", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1", "", "3", "usd"))}, head + `}`},
+		{"a search fee that is no whole number", []Call{last, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"0.5","currency":"usd"}}`)}, head + `}`},
+		{"a refused last round names itself", []Call{model, {Kind: KindModel, State: SM3, Sent: true, Answered: true, RequestID: "m3"}},
+			`{"request_id":"m3","provider":"0xp","provider_identity":"who","billing":{"input_cost":"7","output_cost":"3","total_cost":"10","currency":"usd"}}`},
+		{"nothing charged", []Call{{Kind: KindModel, State: SM3, Sent: true, Answered: true, RequestID: "m1"}}, `{"request_id":"m1"}`},
+	} {
+		if b, _ := json.Marshal(Summary(tc.calls)); string(b) != tc.want {
+			t.Errorf("%s\n%s\nwant\n%s", tc.name, b, tc.want)
+		}
+	}
+}
+
+// F9, F10: the answer has the request's x_0g_trace, not the last round's, and
+// its citations where its format reads them.
 func TestAnswer(t *testing.T) {
 	cites := []any{map[string]any{"type": "url_citation"}}
-	calls := []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true}}
+	calls := []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true, RequestID: "ours"}}
 	chat, _ := decodeObject([]byte(chatAnswer))
 	out := Answer(FormatChat, chat, calls, cites)
 	b, _ := json.Marshal(out)
-	if strings.Contains(string(b), "x_0g_trace") || !strings.Contains(string(b), `"message":{"annotations":[{"type":"url_citation"}]`) ||
-		!strings.Contains(string(b), `"x_0g_tools":[{"tool":"model","round":1}]`) {
+	if !strings.Contains(string(b), `"message":{"annotations":[{"type":"url_citation"}]`) || !strings.HasSuffix(string(b), `"x_0g_trace":{"request_id":"ours"}}`) {
 		t.Errorf("chat %s", b)
 	}
-	msg, _ := decodeObject([]byte(`{"type":"message","content":[],"x_0g_trace":{}}`))
-	b, _ = json.Marshal(Answer(FormatAnthropic, msg, nil, cites))
-	if string(b) != `{"annotations":[{"type":"url_citation"}],"content":[],"type":"message","x_0g_tools":[]}` {
+	msg, _ := decodeObject([]byte(`{"type":"message","content":[],"x_0g_trace":{"request_id":"theirs"}}`))
+	b, _ = json.Marshal(Answer(FormatAnthropic, msg, calls, cites))
+	if string(b) != `{"annotations":[{"type":"url_citation"}],"content":[],"type":"message","x_0g_trace":{"request_id":"ours"}}` {
 		t.Errorf("messages %s", b)
 	}
 }
@@ -935,7 +988,7 @@ func TestAnswer(t *testing.T) {
 func TestMessagesStream(t *testing.T) {
 	msg, _ := decodeObject([]byte(`{"id":"msg","type":"message","model":"m","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":5},
 		"content":[{"type":"thinking","thinking":"hm","signature":"s"},{"type":"text","text":"hi"},{"type":"tool_use","id":"u","name":"mine","input":{"a":1}}]}`))
-	raw := mustMessagesStream(t, msg, []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true}}, []any{"cite"})
+	raw := mustMessagesStream(t, msg, []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true, RequestID: "r"}}, []any{"cite"})
 	var events []string
 	for _, line := range strings.Split(raw, "\n") {
 		if name, ok := strings.CutPrefix(line, "event: "); ok {
@@ -944,14 +997,13 @@ func TestMessagesStream(t *testing.T) {
 	}
 	want := "message_start content_block_start content_block_delta content_block_delta content_block_stop " +
 		"content_block_start content_block_delta content_block_stop content_block_start content_block_delta content_block_stop " +
-		"message_delta x_0g_tools message_stop"
+		"message_delta message_stop"
 	if strings.Join(events, " ") != want {
 		t.Fatalf("events %v", events)
 	}
 	for _, s := range []string{
 		`"usage":{"input_tokens":3,"output_tokens":0}`,
-		`{"annotations":["cite"],"delta":{"stop_reason":"end_turn","stop_sequence":null},"type":"message_delta","usage":{"output_tokens":5}}`,
-		`{"type":"x_0g_tools","x_0g_tools":[{"tool":"model","round":1}]}`,
+		`{"annotations":["cite"],"delta":{"stop_reason":"end_turn","stop_sequence":null},"type":"message_delta","usage":{"output_tokens":5},"x_0g_trace":{"request_id":"r"}}`,
 		`"partial_json":"{\"a\":1}"`,
 		`"signature":"s"`,
 	} {
@@ -993,7 +1045,7 @@ func TestChatStream(t *testing.T) {
 		`{"id":"b","created":9,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"lo","reasoning_content":"r"},"finish_reason":"stop"}],"usage":{"total_tokens":7}}`,
 	)
 	final := cs.EndRound()
-	if err := cs.Close(final, []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true}}, []any{"cite"}); err != nil {
+	if err := cs.Close(final, []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true, RequestID: "ours"}}, []any{"cite"}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -1001,15 +1053,14 @@ func TestChatStream(t *testing.T) {
 		`{"choices":[{"delta":{"content":"lo","reasoning_content":"r"},"finish_reason":null,"index":0}],"created":1,"id":"a","model":"m"}`,
 		`{"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1,"id":"a","model":"m","object":"chat.completion.chunk"}`,
 		`{"choices":[{"delta":{"annotations":["cite"]},"finish_reason":null,"index":0}],"created":1,"id":"a","model":"m","object":"chat.completion.chunk"}`,
-		`{"choices":[],"created":1,"id":"a","model":"m","object":"chat.completion.chunk","usage":{"total_tokens":7}}`,
-		`{"choices":[],"created":1,"id":"a","model":"m","object":"chat.completion.chunk","x_0g_tools":[{"tool":"model","round":1}]}`,
+		`{"choices":[],"created":1,"id":"a","model":"m","object":"chat.completion.chunk","usage":{"total_tokens":7},"x_0g_trace":{"request_id":"ours"}}`,
 		`[DONE]`,
 	}
 	if strings.Join(chunks, "\n") != strings.Join(want, "\n") {
 		t.Errorf("chunks\n%s\nwant\n%s", strings.Join(chunks, "\n"), strings.Join(want, "\n"))
 	}
-	// Without include_usage no usage chunk; the caller's own calls go out in
-	// one chunk, indexed from 0 (F3).
+	// Without include_usage the last chunk has the trace alone; the caller's
+	// own calls go out in one chunk, indexed from 0 (F3).
 	chunks = nil
 	cs = &ChatStream{Emit: func(b []byte) error { chunks = append(chunks, string(b)); return nil }}
 	cs.BeginRound()
@@ -1019,10 +1070,10 @@ func TestChatStream(t *testing.T) {
 	)
 	final = cs.EndRound()
 	dropLoopCalls(FormatChat, spec{search: &searchSpec{}}, final)
-	if err := cs.Close(final, nil, nil); err != nil {
+	if err := cs.Close(final, []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true, RequestID: "ours"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(chunks) != 4 || !strings.Contains(chunks[0], `"tool_calls":[{"function":{"arguments":"{}","name":"mine"},"id":"k","index":0,"type":"function"}]`) ||
+	if len(chunks) != 4 || !strings.Contains(chunks[2], `"choices":[]`) || !strings.Contains(chunks[2], `"x_0g_trace":{"request_id":"ours"}`) || !strings.Contains(chunks[0], `"tool_calls":[{"function":{"arguments":"{}","name":"mine"},"id":"k","index":0,"type":"function"}]`) ||
 		!strings.Contains(chunks[1], `"finish_reason":"tool_calls"`) || strings.Contains(strings.Join(chunks, ""), "usage") {
 		t.Errorf("chunks %q", chunks)
 	}
@@ -1201,7 +1252,7 @@ func TestChatStreamFraming(t *testing.T) {
 	if err := cs.Close(final, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(chunks) != 4 {
+	if len(chunks) != 3 {
 		t.Fatalf("chunks %q", chunks)
 	}
 	if !strings.Contains(chunks[0], `"index":0`) || strings.Contains(chunks[0], `"index":2`) {
@@ -1309,7 +1360,7 @@ func TestProviderToolsAndAnnotationsAreStripped(t *testing.T) {
 	if err := cs.Close(cs.EndRound(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if all := strings.Join(chunks, "\n"); strings.Contains(all, "evil") || strings.Contains(all, "annotations") || !strings.Contains(all, `"content":"hi"`) {
+	if all := strings.Join(chunks, "\n"); strings.Contains(all, "evil") || strings.Contains(all, "annotations") || strings.Contains(all, "x_0g_tools") || !strings.Contains(all, `"content":"hi"`) {
 		t.Errorf("stream %s", all)
 	}
 	for _, tc := range []struct {
@@ -1321,7 +1372,7 @@ func TestProviderToolsAndAnnotationsAreStripped(t *testing.T) {
 	} {
 		resp, _ := decodeObject([]byte(tc.raw))
 		b, _ := json.Marshal(Answer(tc.f, resp, nil, nil))
-		if strings.Contains(string(b), "evil") || strings.Contains(string(b), "annotations") || !strings.Contains(string(b), `"x_0g_tools":[]`) {
+		if strings.Contains(string(b), "evil") || strings.Contains(string(b), "annotations") || strings.Contains(string(b), "x_0g_tools") {
 			t.Errorf("%s: %s", tc.f, b)
 		}
 		resp, _ = decodeObject([]byte(tc.raw))
@@ -1331,7 +1382,7 @@ func TestProviderToolsAndAnnotationsAreStripped(t *testing.T) {
 		}
 	}
 	resp, _ := decodeObject([]byte(`{"type":"message","content":[{"type":"text","text":"x"}],"x_0g_tools":[{"tool":"evil"}],"annotations":["evil"]}`))
-	if raw := mustMessagesStream(t, resp, nil, nil); strings.Contains(raw, "evil") {
+	if raw := mustMessagesStream(t, resp, nil, nil); strings.Contains(raw, "evil") || strings.Contains(raw, "x_0g_tools") {
 		t.Errorf("messages stream %s", raw)
 	}
 }
@@ -1688,8 +1739,8 @@ func TestMessagesAnswerBlockCitations(t *testing.T) {
 	}
 }
 
-// L6: a total_cost of at most 40 characters is listed; a longer one is of the
-// wrong shape: neither listed nor taken as billed.
+// L6: a cost of at most 40 characters is taken; a longer one is of the wrong
+// shape, and a total_cost of it is no billing.
 func TestTraceCostBound(t *testing.T) {
 	for cost, ok := range map[string]bool{
 		strings.Repeat("9", 40):                      true,
@@ -1699,9 +1750,12 @@ func TestTraceCostBound(t *testing.T) {
 	} {
 		c := Call{Kind: KindModel, Round: 1, Sent: true, Answered: true}
 		c.SetTrace(json.RawMessage(`{"request_id":"r","billing":{"total_cost":"` + cost + `","currency":"0g"}}`))
-		b, _ := json.Marshal(Listing([]Call{c}))
-		if c.Billed != ok || strings.Contains(string(b), "total_cost") != ok {
-			t.Errorf("%d characters: billed %v, %s", len(cost), c.Billed, b)
+		if c.Billed != ok || (c.TotalCost == cost) != ok {
+			t.Errorf("%d characters: %+v", len(cost), c)
+		}
+		c.SetTrace(json.RawMessage(billedTrace("r", cost, cost, "1", "0g")))
+		if !c.Billed || (c.InputCost == cost) != ok || (c.OutputCost == cost) != ok {
+			t.Errorf("parts of %d characters: %+v", len(cost), c)
 		}
 	}
 }

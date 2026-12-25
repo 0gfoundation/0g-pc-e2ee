@@ -106,7 +106,7 @@ func TestCheckLoop(t *testing.T) {
 		raw    string
 		ok     bool
 	}{
-		{200, `{"choices":[],"x_0g_tools":[]}`, true},
+		{200, `{"choices":[],"x_0g_trace":{"request_id":"r"}}`, true},
 		{200, `{"choices":[]}`, false},
 		{500, `{"error":{"code":"x"}}`, false},
 		{501, `{"error":{"code":"tools_not_enabled"}}`, true},
@@ -196,7 +196,7 @@ func TestLoopTally(t *testing.T) {
 		all.note(record{Status: 501}, notEnabled)
 		some.note(record{Status: 501}, notEnabled)
 	}
-	some.note(record{Status: 200}, []byte(`{"x_0g_tools":[]}`))
+	some.note(record{Status: 200}, []byte(`{"x_0g_trace":{}}`))
 	if !all.unexercised() || some.unexercised() || none.unexercised() {
 		t.Errorf("unexercised: all %v, some %v, none %v", all.unexercised(), some.unexercised(), none.unexercised())
 	}
@@ -327,6 +327,15 @@ func TestCheckLoopStatuses(t *testing.T) {
 		if checkLoop(record{Status: st}, nil) == "" {
 			t.Errorf("status %d passed", st)
 		}
+	}
+}
+
+// A 200 that names one round's provider is an ordinary answer, whose trace is
+// the router's: no loop ran.
+func TestCheckLoopOrdinaryAnswer(t *testing.T) {
+	r := record{Status: 200, Header: map[string][]string{"X-Provider": {"0xp"}}}
+	if checkLoop(r, []byte(`{"x_0g_trace":{"request_id":"r"}}`)) == "" {
+		t.Error("an ordinary answer passed as the loop's")
 	}
 }
 

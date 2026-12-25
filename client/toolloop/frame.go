@@ -12,10 +12,6 @@ import (
 // How the loop's answer reaches the caller (design v3 §4): whole, or as the
 // SSE stream the caller asked for.
 
-// fieldTrace is the router's trace of one call: x_0g_tools takes its place in
-// the loop's answer, so none is passed on (design v3 4.1).
-const fieldTrace = "x_0g_trace"
-
 // fieldAnnotations is where an answer carries its citations (design v3 F13):
 // in a loop's answer only the gateway's own (F15a).
 const fieldAnnotations = "annotations"
@@ -24,7 +20,7 @@ const fieldAnnotations = "annotations"
 // answer (design v3 F15a): a provider's own x_0g_tools and annotations would
 // read as the gateway's account of the calls and as its citations.
 func stripProvided(m map[string]any) {
-	delete(m, FieldTools)
+	delete(m, fieldTools)
 	delete(m, fieldAnnotations)
 }
 
@@ -51,15 +47,15 @@ func stripBlockCitations(resp map[string]any) {
 }
 
 // Answer is the loop's answer as one JSON body (design v3 F9, F10): the last
-// round's, without the router's trace, with the citations (chat: in
-// choices[0].message.annotations; messages: a top-level annotations) and
-// x_0g_tools.
+// round's, with the citations (chat: in choices[0].message.annotations;
+// messages: a top-level annotations) and, in place of the router's trace of
+// that round, the request's own (Summary).
 func Answer(f Format, resp map[string]any, calls []Call, annotations []any) map[string]any {
 	out := make(map[string]any, len(resp)+2)
 	for k, v := range resp {
 		out[k] = v
 	}
-	delete(out, fieldTrace)
+	delete(out, FieldTrace)
 	// F15a: what the provider wrote in their place is not passed on.
 	stripProvided(out)
 	if f == FormatAnthropic {
@@ -84,15 +80,17 @@ func Answer(f Format, resp map[string]any, calls []Call, annotations []any) map[
 			}
 		}
 	}
-	out[FieldTools] = Listing(calls)
+	if s := Summary(calls); s != nil {
+		out[FieldTrace] = s
+	}
 	return out
 }
 
 // MessagesStream is the loop's /v1/messages answer re-framed as the SSE the
 // caller asked for (design v3 F11, F12): message_start, each content block,
-// message_delta (the stop reason, the usage, the citations), an x_0g_tools
-// event of its own ({"type":"x_0g_tools","x_0g_tools":[…]}, which an Anthropic
-// SDK passes over by its type), then message_stop.
+// message_delta (the stop reason, the usage, the citations and x_0g_trace, as
+// the router writes them: an event of its own breaks strict clients), then
+// message_stop.
 //
 // The error is a value of resp that does not encode (design v3 E18, as
 // ChatStream.Close's): none Run returns has one, every value decoded from
@@ -150,8 +148,10 @@ func MessagesStream(resp map[string]any, calls []Call, annotations []any) ([]byt
 	if len(annotations) > 0 {
 		delta["annotations"] = annotations
 	}
+	if s := Summary(calls); s != nil {
+		delta[FieldTrace] = s
+	}
 	event("message_delta", delta)
-	event(FieldTools, map[string]any{"type": FieldTools, FieldTools: Listing(calls)})
 	event("message_stop", map[string]any{"type": "message_stop"})
 	if err != nil {
 		return nil, err
@@ -277,7 +277,7 @@ func (s *ChatStream) Frame(raw []byte) error {
 		s.id, s.created, s.model = frame["id"], frame["created"], frame["model"]
 		s.haveID = true
 	}
-	delete(frame, fieldTrace)
+	delete(frame, FieldTrace)
 	// F15a: a provider's own account of the calls and its citations.
 	stripProvided(frame)
 	if u, ok := frame["usage"]; ok {
@@ -500,8 +500,9 @@ func (s *ChatStream) EndRound() map[string]any {
 
 // Close ends a stream that answered (design v3 4.1.2): the caller's own tool
 // calls of the last round in one chunk (F3), the finish reason, the citations,
-// the usage chunk when asked for, the x_0g_tools chunk, then [DONE]. final is
-// the last round's EndRound with the loop's calls removed (dropLoopCalls).
+// then a chunk with no choices that carries the usage, when asked for, and
+// x_0g_trace, as the router's last chunk does, then [DONE]. final is the last
+// round's EndRound with the loop's calls removed (dropLoopCalls).
 func (s *ChatStream) Close(final map[string]any, calls []Call, annotations []any) error {
 	choices, _ := final["choices"].([]any)
 	var c0, msg map[string]any
@@ -543,17 +544,19 @@ func (s *ChatStream) Close(final map[string]any, calls []Call, annotations []any
 			return err
 		}
 	}
-	if u, ok := final["usage"]; ok && s.IncludeUsage {
-		chunk := head([]any{})
-		chunk["usage"] = u
-		if err := s.emit(chunk); err != nil {
+	last := head([]any{})
+	u, hasUsage := final["usage"]
+	if hasUsage = hasUsage && s.IncludeUsage; hasUsage {
+		last["usage"] = u
+	}
+	sum := Summary(calls)
+	if sum != nil {
+		last[FieldTrace] = sum
+	}
+	if hasUsage || sum != nil {
+		if err := s.emit(last); err != nil {
 			return err
 		}
-	}
-	tools := head([]any{})
-	tools[FieldTools] = Listing(calls)
-	if err := s.emit(tools); err != nil {
-		return err
 	}
 	return s.Emit([]byte("[DONE]"))
 }

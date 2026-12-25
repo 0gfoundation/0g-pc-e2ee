@@ -82,8 +82,8 @@ func TestToolLoopToolSignatureFetchPastItsTime(t *testing.T) {
 		t.Fatalf("%d %s", resp.StatusCode, raw)
 	}
 	body := decode(t, raw)
-	if got := toolsOf(body); got != "model/1 web-search/1 model/2" {
-		t.Errorf("x_0g_tools %q, want the cut call listed", got)
+	if got := chargesOf(body); got != "no billing" {
+		t.Errorf("x_0g_trace %q, want no billing: the cut call's cost is not known", got)
 	}
 	if !strings.Contains(chatText(body), "did not answer in time") {
 		t.Errorf("text %q", chatText(body))
@@ -123,7 +123,7 @@ func TestToolLoopRoundSignatureFetchPastTheDeadline(t *testing.T) {
 			}
 		}
 		e, _ := m["error"].(map[string]any)
-		if e["code"] != "tool_loop_timeout" || toolsOf(m) != "model/1" {
+		if e["code"] != "tool_loop_timeout" || chargesOf(m) != "no billing" {
 			t.Errorf("%s: %s", tc.body, raw)
 		}
 	}
@@ -146,7 +146,7 @@ func TestToolLoopToolBodyCutByADeadline(t *testing.T) {
 	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool))
 	restore()
 	body := decode(t, raw)
-	if resp.StatusCode != 200 || toolsOf(body) != "model/1 web-search/1 model/2" || !strings.Contains(chatText(body), "did not answer in time") {
+	if resp.StatusCode != 200 || chargesOf(body) != "no billing" || !strings.Contains(chatText(body), "did not answer in time") {
 		t.Errorf("L3: %d %s", resp.StatusCode, raw)
 	}
 
@@ -156,11 +156,10 @@ func TestToolLoopToolBodyCutByADeadline(t *testing.T) {
 	resp, raw = post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool))
 	body = decode(t, raw)
 	if e, _ := body["error"].(map[string]any); resp.StatusCode != http.StatusGatewayTimeout || e["code"] != "tool_loop_timeout" ||
-		toolsOf(body) != "model/1 web-search/1" || resp.Header.Get("X-Should-Retry") != "false" {
+		chargesOf(body) != "no billing" || resp.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("L1: %d %s", resp.StatusCode, raw)
-	} else if msg, _ := e["message"].(string); !strings.Contains(msg, "cut off included") {
-		// H1: the message says what is listed (S3): the cut call, whose 200
-		// came, is.
+	} else if msg, _ := e["message"].(string); !strings.Contains(msg, "x_0g_trace has what its calls cost, when that is known") {
+		// The message says where the cost is, and that it may not be known.
 		t.Errorf("L1: message %q", msg)
 	}
 }
@@ -183,7 +182,7 @@ func TestToolLoopToolCallIndexBound(t *testing.T) {
 		if n == 64 && (!done || e != nil || strings.Count(string(raw), `"name":"f`) != 64) {
 			t.Errorf("64 calls: %.400s", raw)
 		}
-		if n == 65 && (done || e["code"] != "invalid_sealed_response" || toolsOf(m) != "model/1") {
+		if n == 65 && (done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no billing") {
 			t.Errorf("65 calls: %v, [DONE] %v", m, done)
 		}
 	}
@@ -204,7 +203,7 @@ func TestToolLoopFirstFrameBound(t *testing.T) {
 		if n == 256 && (!done || e != nil) {
 			t.Errorf("256: %.300s", raw)
 		}
-		if n == 257 && (done || e["code"] != "invalid_sealed_response" || e["type"] != "api_error" || toolsOf(m) != "model/1" ||
+		if n == 257 && (done || e["code"] != "invalid_sealed_response" || e["type"] != "api_error" || chargesOf(m) != "no billing" ||
 			strings.Contains(string(raw), "first frame")) {
 			t.Errorf("257: %s", raw)
 		}
@@ -316,7 +315,7 @@ func TestToolLoopUnwrittenAnswer(t *testing.T) {
 	for _, extra := range []string{"", `,"stream":true`} {
 		gw, _, lines := loggedLoopGateway(t, loopOpts{}, func(h http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				h.ServeHTTP(&brokenWriter{ResponseWriter: w, on: []byte("x_0g_tools")}, r)
+				h.ServeHTTP(&brokenWriter{ResponseWriter: w, on: []byte("x_0g_trace")}, r)
 			})
 		})
 		before := completions(t)
@@ -398,7 +397,7 @@ func TestToolLoopOverAPlaintextFixture(t *testing.T) {
 	cfg.Plaintext = true
 	gw, _ := loopGateway(t, loopOpts{cfg: cfg})
 	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, "q"), searchTool))
-	if body := decode(t, raw); resp.StatusCode != 200 || toolsOf(body) != "model/1 web-search/1 model/2" ||
+	if body := decode(t, raw); resp.StatusCode != 200 || chargesOf(body) != "model*2 web-search*1" ||
 		!strings.Contains(chatText(body), "mock result") {
 		t.Errorf("%d %s", resp.StatusCode, raw)
 	}

@@ -162,7 +162,7 @@ func TestToolLoopWritesHaveTheWriteTimeout(t *testing.T) {
 		name, body, on string
 		fail, commit   bool
 	}{
-		{"buffered answer", chatBody(searchIn(1, "q"), searchTool), `"x_0g_tools"`, false, false},
+		{"buffered answer", chatBody(searchIn(1, "q"), searchTool), `"x_0g_trace"`, false, false},
 		{"error before commit", chatBody(searchIn(1, "q"), searchTool), `"error"`, true, false},
 		{"stream commit", chatBody(searchIn(1, "q"), searchTool+`,"stream":true`), "[DONE]", false, true},
 	} {
@@ -346,7 +346,7 @@ func (p *panickingFlusher) Unwrap() http.ResponseWriter { return p.ResponseWrite
 func TestToolLoopPanicAfterCommitIsAnErrorFrame(t *testing.T) {
 	gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ServeHTTP(&panickingFlusher{ResponseWriter: w, on: []byte(`"x_0g_tools"`)}, r)
+			h.ServeHTTP(&panickingFlusher{ResponseWriter: w, on: []byte(`"x_0g_trace"`)}, r)
 		})
 	}})
 	series := `tool_loop_results_total{failure="E18",format="chat",result="failed",round="2",stream="true"}`
@@ -357,7 +357,7 @@ func TestToolLoopPanicAfterCommitIsAnErrorFrame(t *testing.T) {
 	}
 	m, done := lastFrame(t, raw)
 	e, _ := m["error"].(map[string]any)
-	if done || e["type"] != "gateway_error" || e["message"] != "the request could not be completed" || toolsOf(m) != "model/1 web-search/1 model/2" {
+	if done || e["type"] != "gateway_error" || e["message"] != "the request could not be completed" || chargesOf(m) != "model*2 web-search*1" {
 		t.Errorf("last frame %v, [DONE] %v", m, done)
 	}
 	if d := scrape(t, series) - before; d != 1 {
@@ -382,7 +382,7 @@ func TestToolLoopBufferedReasoningDetailsAsWritten(t *testing.T) {
 	}
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
-	if toolsOf(m) != "model/1 web-search/1 model/2" {
-		t.Errorf("x_0g_tools %q", toolsOf(m))
+	if chargesOf(m) != "model*2 web-search*1" {
+		t.Errorf("x_0g_trace %q", chargesOf(m))
 	}
 }

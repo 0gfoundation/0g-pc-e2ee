@@ -162,12 +162,23 @@ a file part is served as it would be without the loop: `tool:file_parse` is not 
 build): each model round and each search
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`).
-The answer, and an error after a call was answered, list in `x_0g_tools` each call
-that was sent and answered, its last attempt only; one whose answer came and was then
-cut off by a time limit is listed too. A search result whose link is not an `http` or
+The answer, and an error after a call was answered, carry one `x_0g_trace` for the
+whole request, in the format of the router's own: the `request_id` of
+the last model round that was answered, the model rounds' `provider` and `provider_identity`, and in `billing` what the calls
+cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
+micro-USD). A search's fee is part of `input_cost` and `total_cost`, and
+`web_search_cost` says how much of them it is. `billing` is all or nothing: it is left
+out when nothing was charged, when any call's cost is not known (one sent and never
+answered, one that may have been charged, a model round the router gave no `billing`
+for), and when the calls were charged in two currencies. A search whose own trace has
+no `billing` cost nothing. The router's `total_cost_usd_micro` and its separate fees
+other than the search's are not in it. A whole answer has `x_0g_trace` at its top level; a chat
+stream, in its last chunk before `[DONE]`, whose `choices` is empty and which carries
+the `usage` too when asked for; a messages stream, in its `message_delta`. The calls are
+not listed one by one. A search result whose link is not an `http` or
 `https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
-dropped, or a time limit ran out before its status came) is not listed, but like one
-that may have been charged it makes a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for
+dropped, or a time limit ran out before its status came) may have been charged, and so makes
+a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for
 a caller that sent `X-0G-Encrypted-Transit: preferred` when no provider could be
 sealed to and nothing was sent,
 except when a candidate was skipped for having no address to pin later rounds to:
@@ -179,7 +190,7 @@ failure before the answer is committed is a status code, as the same failure of
 round 1 would be, with `X-Should-Retry: false` once anything may have been charged.
 A streamed answer is committed when round 1 is sent (messages) or its first frame
 comes (chat); a failure after that, a later round's included, ends the `200` stream
-with an error frame (the same `error` object, and `x_0g_tools`) and no `[DONE]`.
+with an error frame (the same `error` object, and `x_0g_trace`) and no `[DONE]`.
 A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls
 streamed: a streamed round counts the answer's opened content, a buffered one
 the sealed body as it comes from the router. Past either, it is
@@ -191,9 +202,9 @@ YYYY-MM-DD; a `sent_query` of more than 2000 characters; more than 100 `redactio
 or a type of more than 64 characters) is refused as one that cannot be used
 (`502 invalid_sealed_response`), never cut. A provider's own `x_0g_tools` and
 `annotations` are dropped from a loop's answer: only the gateway writes them there. The answer's `usage` is the last
-round's tokens; what each round and search cost is in `x_0g_tools`, whose
-`total_cost`, `currency` and `request_id` are the router's own report (its
-`x_0g_trace`), which the gateway cannot verify. A loop's answer carries no
+round's tokens; what all of them cost is in `x_0g_trace`, which adds up
+the router's own report of each call (its `x_0g_trace`), which the gateway cannot
+verify. A loop's answer carries no
 `X-Provider`, `ZG-Res-Key` or header the router passed on with a round's answer: after
 several calls they would describe one of them. A request
 that lists a tool not on is `501`; one that lists no 0G tool is served as before.
