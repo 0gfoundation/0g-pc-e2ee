@@ -1181,7 +1181,7 @@ func (r *Router) Resolve(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 	// its required (no downgrade). It never permits plaintext on its own: the
 	// router is untrusted, and only the caller's own header can (see
 	// core.WithPlaintextPermitted).
-	return &routeCandidates{router: r, providers: providers, upstreamURL: upstream, transit: transit}, nil
+	return &routeCandidates{router: r, providers: providers, upstreamURL: upstream, transit: transit, serviceType: ep.ServiceType}, nil
 }
 
 // EncryptedTransit implements core.TransitPolicyResolver: the router's
@@ -1235,6 +1235,8 @@ type routeCandidates struct {
 	// transit is the preview's encrypted_transit, so core can let the
 	// router's required veto a downgrade (core.TransitCandidates).
 	transit string
+	// serviceType is the request's, for ContextLengths.
+	serviceType string
 }
 
 func (c *routeCandidates) Len() int { return len(c.providers) }
@@ -1246,6 +1248,38 @@ func (c *routeCandidates) Len() int { return len(c.providers) }
 func (c *routeCandidates) Preview(i int) core.Provider {
 	prov := c.providers[i]
 	return core.Provider{Address: prov.Address, RouterProviderIdentity: prov.ProviderIdentity, Model: prov.CanonicalID}
+}
+
+// ContextLengths implements core.ContextSizer from the router's catalog: the
+// preview does not carry the windows. Rows are matched by address and model
+// only, as the catalog may name an identity where the preview gives none; of
+// several the smallest counts, and one without a window makes it unknown.
+func (c *routeCandidates) ContextLengths(ctx context.Context, i int) ([]int64, error) {
+	model := c.providers[i].CanonicalID
+	if model == "" {
+		return nil, fmt.Errorf("route preview candidate has no canonical_id")
+	}
+	list, err := c.router.listProviders(ctx, c.serviceType, model)
+	if err != nil {
+		return nil, err
+	}
+	windows := map[string]int64{}
+	for _, p := range list.Data {
+		if p.CanonicalID != model {
+			continue
+		}
+		addr := strings.ToLower(p.Address)
+		if w, seen := windows[addr]; !seen || p.ContextLength < w {
+			windows[addr] = p.ContextLength
+		}
+	}
+	out := make([]int64, len(c.providers))
+	for j, p := range c.providers {
+		if p.CanonicalID == model {
+			out[j] = windows[strings.ToLower(p.Address)]
+		}
+	}
+	return out, nil
 }
 
 // EncryptedTransit implements core.TransitCandidates: the preview's
