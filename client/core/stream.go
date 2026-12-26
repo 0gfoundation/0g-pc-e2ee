@@ -267,8 +267,12 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 	sse := newSSEReader(resp.Body)
 	var opener *wire.ResponseOpener
 	// committed flips once a frame reaches onFrame; from then a failure is terminal
-	// (the stream cannot be restarted on another provider), so retry = !committed.
+	// (the stream cannot be restarted on another provider).
 	committed := false
+	// restart is whether a broken stream may go to the next candidate: not once a
+	// frame is delivered, nor once one is held, which without wider would have been
+	// delivered. Only a length refusal moves on from there.
+	restart := !noRetry
 	sawFinal := false
 	var held []wire.Response // opened, not yet delivered (wider)
 	// If response verification is on, fold each sealed frame into a binder so the
@@ -301,7 +305,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			// crash / dropped connection) — not a complete answer.
 			if !sawFinal {
 				outcome = UpstreamBody
-				return !committed && !noRetry, unusable(fmt.Errorf("stream ended before the final frame (truncated)"))
+				return restart, unusable(fmt.Errorf("stream ended before the final frame (truncated)"))
 			}
 			if binder != nil {
 				if vo, verr := c.verifyStream(ctx, provider, resp.Header, binder); verr != nil {
@@ -322,17 +326,17 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 					return false, &Error{Stage: StageUpstream, Err: fmt.Errorf("stream aborted: %w", ctx.Err()), Unfinished: true}
 				}
 				outcome = UpstreamTimeout
-				return !committed && !noRetry, unusable(fmt.Errorf("stream aborted: %w", ctx.Err()))
+				return restart, unusable(fmt.Errorf("stream aborted: %w", ctx.Err()))
 			}
 			// ctx is not done, so this is the read itself failing; a transport-level
 			// deadline still reads as our bound, not as a truncated body.
 			outcome = upstreamFailureOutcome(parent, ctx, err, UpstreamBody)
-			return !committed && !noRetry, unusable(fmt.Errorf("read stream: %w", err))
+			return restart, unusable(fmt.Errorf("read stream: %w", err))
 		}
 		if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 			if !sawFinal {
 				outcome = UpstreamBody
-				return !committed && !noRetry, unusable(fmt.Errorf("stream reached [DONE] before the final frame (truncated)"))
+				return restart, unusable(fmt.Errorf("stream reached [DONE] before the final frame (truncated)"))
 			}
 			if binder != nil {
 				if vo, verr := c.verifyStream(ctx, provider, resp.Header, binder); verr != nil {
@@ -346,12 +350,12 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 		var frame wire.Response
 		if err := json.Unmarshal(data, &frame); err != nil {
 			outcome = UpstreamUndecodable
-			return !committed && !noRetry, unusable(fmt.Errorf("decode stream frame %d: %w", frameIdx, err))
+			return restart, unusable(fmt.Errorf("decode stream frame %d: %w", frameIdx, err))
 		}
 		fe, err := frame.E2EE()
 		if err != nil {
 			outcome = UpstreamUndecodable
-			return !committed && !noRetry, unusable(fmt.Errorf("read metadata of stream frame %d: %w", frameIdx, err))
+			return restart, unusable(fmt.Errorf("read metadata of stream frame %d: %w", frameIdx, err))
 		}
 		if opener == nil {
 			// The first frame carries enc; it sets up the shared HPKE context.
@@ -363,7 +367,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			if err != nil {
 				c.logOpenFailure(frameIdx, frame, err)
 				outcome = UpstreamUndecodable
-				return !committed && !noRetry, unusable(fmt.Errorf("stream setup on frame %d: %w", frameIdx, err))
+				return restart, unusable(fmt.Errorf("stream setup on frame %d: %w", frameIdx, err))
 			}
 		}
 		out, err := opener.OpenFrame(frame)
@@ -375,14 +379,14 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 				// (SPEC §7.6); every later frame is tied to it by the AEAD sequence.
 				err = openErr(c.bindsResponse(provider), err)
 			}
-			return !committed && !noRetry, unusable(fmt.Errorf("open stream frame %d: %w", frameIdx, err))
+			return restart, unusable(fmt.Errorf("open stream frame %d: %w", frameIdx, err))
 		}
 		// Bind the sealed frame (not the opened plaintext) for §8 verification, in
 		// delivery order. frame is unchanged by OpenFrame (which builds a new map).
 		if binder != nil {
 			if err := addStreamFrame(binder, frame); err != nil {
 				outcome = UpstreamUndecodable
-				return !committed && !noRetry, unusable(fmt.Errorf("bind stream frame %d: %w", frameIdx, err))
+				return restart, unusable(fmt.Errorf("bind stream frame %d: %w", frameIdx, err))
 			}
 		}
 		if wider != nil && !noRetry && !committed {
@@ -393,6 +397,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			}
 			if !fe.Final && opensTurn(out) && len(held) < maxHeldFrames {
 				held = append(held, out)
+				restart = false
 				frameIdx++
 				continue
 			}
@@ -400,7 +405,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 		// From here the caller receives bytes: the stream is committed to this
 		// provider and can no longer be retried on another.
 		if !committed {
-			committed = true
+			committed, restart = true, false
 			// The wait for the first token — what a streaming caller experiences as
 			// latency, and unrelated to how long the stream then runs, which is set by
 			// how much the model has to say.

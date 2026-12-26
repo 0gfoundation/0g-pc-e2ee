@@ -98,14 +98,15 @@ func refusalTokens(raw json.RawMessage) int64 {
 }
 
 // engineTooLong are the sglang messages for a request that does not fit, as the
-// router matches them on an HTTP error (0g-router pkg/inference/refusal.go).
+// router matches them on an HTTP error (0g-router pkg/inference/refusal.go),
+// with the capture group of each count (0 = absent); completion is max_tokens.
 // Anchored at the start: an error can quote the caller's own content.
 var engineTooLong = []struct {
-	re               *regexp.Regexp
-	requested, limit int
+	re                           *regexp.Regexp
+	requested, limit, completion int
 }{
-	{regexp.MustCompile(`^The input \((\d+) tokens\) is longer than the model's context length \((\d+) tokens\)`), 1, 2},
-	{regexp.MustCompile(`^Requested token count exceeds the model's maximum context length of (\d+) tokens\. You requested a total of (\d+) tokens`), 2, 1},
+	{regexp.MustCompile(`^The input \((\d+) tokens\) is longer than the model's context length \((\d+) tokens\)`), 1, 2, 0},
+	{regexp.MustCompile(`^Requested token count exceeds the model's maximum context length of (\d+) tokens\. You requested a total of (\d+) tokens(?:: \d+ tokens from the input messages and (\d+) tokens for the completion)?`), 2, 1, 3},
 }
 
 // frameRefusal reads an opened stream frame as a length refusal; the zero
@@ -119,11 +120,19 @@ func frameRefusal(frame wire.Response) Refusal {
 	}
 	for _, p := range engineTooLong {
 		if m := p.re.FindStringSubmatch(e.Message); m != nil {
-			return Refusal{
+			r := Refusal{
 				Reason:    RefusalContextLength,
 				Requested: refusalTokens(json.RawMessage(m[p.requested])),
 				Limit:     refusalTokens(json.RawMessage(m[p.limit])),
 			}
+			// max_tokens alone does not fit: not a length refusal, as the router
+			// has it. A count past int64 parses as its maximum, one not stated as 0.
+			if p.completion > 0 {
+				if n, _ := strconv.ParseInt(m[p.completion], 10, 64); n >= r.Limit {
+					return Refusal{}
+				}
+			}
+			return r
 		}
 	}
 	return Refusal{}
@@ -167,11 +176,10 @@ func (c *Client) wider(ctx context.Context, walk *candidateWalk, cands Candidate
 		if r.Reason != RefusalContextLength || r.Limit == 0 {
 			return false
 		}
-		start := time.Now()
+		// Runs inside the attempt, whose time the walk is charged for.
 		sctx, cancel := context.WithTimeout(ctx, contextSizeTimeout)
 		defer cancel()
 		sizes, err := sizer.ContextLengths(sctx, i)
-		walk.charge(time.Since(start))
 		if err != nil {
 			if c.debug != nil {
 				c.debug.Warn("context fallback: the candidates' context windows could not be read", "err", err)

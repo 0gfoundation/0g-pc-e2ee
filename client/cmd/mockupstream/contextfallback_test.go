@@ -44,6 +44,9 @@ type windowedRouter struct {
 	// windows is each provider's window in the catalog, by candidate; 0 is left
 	// out. Nil: the catalog answers 503.
 	windows []int
+	// second is the window of a second catalog row for the same address and
+	// model, by candidate.
+	second map[int]int
 	// refuse answers a sealed request sent to candidate i; false lets the
 	// enclave answer.
 	refuse func(w http.ResponseWriter, r *http.Request, i int) bool
@@ -76,7 +79,15 @@ func (wr *windowedRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if n > 0 {
 				row["context_length"] = n
 			}
-			data = append(data, row, map[string]any{"address": wr.s.providerAddrs[i], "canonical_id": "another-model", "context_length": 5000000})
+			// Another model at the same address; its window must not count.
+			data = append(data, row, map[string]any{"address": wr.s.providerAddrs[i], "canonical_id": "another-model", "context_length": 1000})
+			if n, ok := wr.second[i]; ok {
+				row := map[string]any{"address": wr.s.providerAddrs[i], "canonical_id": wr.s.cfg.Model}
+				if n > 0 {
+					row["context_length"] = n
+				}
+				data = append(data, row)
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 		return
@@ -216,6 +227,7 @@ func TestContextFallbackChoice(t *testing.T) {
 			status(400, `{"error":{"message":"no","metadata":{"refusal_reason":"unsupported_parameter"}}}`)}, 400, `no`, []int{0}},
 		{"a 400 that quotes the message", []int{smallWindow, largeWindow}, []func(http.ResponseWriter){
 			status(400, `{"error":{"message":"bad content: The input (700000 tokens) is longer than the model's context length (655360 tokens)."}}`)}, 400, "bad content", []int{0}},
+		{"a 422", []int{smallWindow, largeWindow}, []func(http.ResponseWriter){status(422, tooLongFor(smallWindow))}, 200, "xxxx", []int{0, 1}},
 		{"a 401", []int{smallWindow, largeWindow}, []func(http.ResponseWriter){status(401, tooLongFor(smallWindow))}, 401, "", []int{0}},
 		{"a 404", []int{smallWindow, largeWindow}, []func(http.ResponseWriter){status(404, tooLongFor(smallWindow))}, 404, "", []int{0}},
 		{"one candidate", []int{smallWindow}, []func(http.ResponseWriter){tooLong}, 400, "655360", []int{0}},
@@ -251,9 +263,25 @@ func TestContextFallbackChoice(t *testing.T) {
 	}
 }
 
+// An address the catalog lists twice for the model counts as its smallest
+// window, and as unknown when one row states none.
+func TestContextFallbackSecondUpstream(t *testing.T) {
+	for _, second := range []int{smallWindow, 0} {
+		gw, wr := windowedGateway(t, []int{smallWindow, largeWindow}, 2, true)
+		wr.second = map[int]int{1: second}
+		wr.refuse = refuseBy(status(http.StatusBadRequest, tooLongFor(smallWindow)))
+		sf := surfaces()[0]
+		resp, raw := post(t, gw, sf.path, sf.body)
+		if tried, _ := wr.take(); resp.StatusCode != http.StatusBadRequest || !slices.Equal(tried, []int{0}) {
+			t.Errorf("second row %d: %d, tried %v\n%s", second, resp.StatusCode, tried, raw)
+		}
+	}
+}
+
 // refuseInStream answers a sealed streaming /v1/messages request the way
 // sglang does: a 200, then message_start, error, message_stop, sealed and
-// signed by the broker. content, when set, comes before the error.
+// signed by the broker. content, when set, comes before the error; without a
+// msg the stream is cut there, unfinished and unsigned.
 func (wr *windowedRouter) refuseInStream(t *testing.T, w http.ResponseWriter, r *http.Request, errType, msg string, content bool) {
 	body, _ := io.ReadAll(r.Body)
 	var env wire.Request
@@ -284,11 +312,13 @@ func (wr *windowedRouter) refuseInStream(t *testing.T, w http.ResponseWriter, r 
 		frames = append(frames, wire.Response{"type": json.RawMessage(`"content_block_delta"`), "index": json.RawMessage(`0`),
 			"delta": json.RawMessage(`{"type":"text_delta","text":"partial"}`)})
 	}
-	frames = append(frames, wire.Response{"type": json.RawMessage(`"error"`), "error": text})
+	if msg != "" {
+		frames = append(frames, wire.Response{"type": json.RawMessage(`"error"`), "error": text})
+	}
 	binder := proof.NewStreamBinderFromReqHash(reqH)
 	var out bytes.Buffer
 	for i, f := range frames {
-		sealed, err := wr.s.sealAnthropicFrame(sealer, f, i == len(frames)-1)
+		sealed, err := wr.s.sealAnthropicFrame(sealer, f, msg != "" && i == len(frames)-1)
 		if err == nil {
 			err = binder.AddFrame(sealed)
 		}
@@ -299,12 +329,14 @@ func (wr *windowedRouter) refuseInStream(t *testing.T, w http.ResponseWriter, r 
 		b, _ := json.Marshal(sealed)
 		fmt.Fprintf(&out, "data: %s\n\n", b)
 	}
-	signed, err := binder.Text()
-	if err != nil {
-		t.Error(err)
-		return
+	if msg != "" {
+		signed, err := binder.Text()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		wr.s.sigs.put("chat-refused", wr.s.sign(signed))
 	}
-	wr.s.sigs.put("chat-refused", wr.s.sign(signed))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("ZG-Res-Key", "chat-refused")
 	_, _ = w.Write(out.Bytes())
@@ -316,6 +348,11 @@ func (wr *windowedRouter) refuseInStream(t *testing.T, w http.ResponseWriter, r 
 func TestContextFallbackInStream(t *testing.T) {
 	long := fmt.Sprintf("The input (%d tokens) is longer than the model's context length (%d tokens).", turnTokens, smallWindow)
 	total := fmt.Sprintf("Requested token count exceeds the model's maximum context length of %d tokens. You requested a total of %d tokens: 1 tokens from the input messages and 2 tokens for the completion.", smallWindow, turnTokens)
+	// 10 tokens of input: max_tokens alone fills the window, so the router would
+	// not call it a length refusal either.
+	maxTokens := func(n string) string {
+		return fmt.Sprintf("Requested token count exceeds the model's maximum context length of %d tokens. You requested a total of %d tokens: 10 tokens from the input messages and %s tokens for the completion.", smallWindow, turnTokens, n)
+	}
 	for _, tc := range []struct {
 		name    string
 		windows []int
@@ -327,6 +364,10 @@ func TestContextFallbackInStream(t *testing.T) {
 	}{
 		{"input too long", []int{smallWindow, largeWindow}, long, false, true, []int{0, 1}, ""},
 		{"input and max_tokens too long", []int{smallWindow, largeWindow}, total, false, true, []int{0, 1}, ""},
+		{"max_tokens just under the window", []int{smallWindow, largeWindow}, maxTokens("655359"), false, true, []int{0, 1}, ""},
+		{"max_tokens alone fills the window", []int{smallWindow, largeWindow}, maxTokens("655360"), false, true, []int{0}, "message_start error"},
+		{"max_tokens past any count", []int{smallWindow, largeWindow}, maxTokens("99999999999999999999"), false, true, []int{0}, "message_start error"},
+		{"an error that quotes the message", []int{smallWindow, largeWindow}, "bad content: " + long, false, true, []int{0}, "message_start error"},
 		{"off", []int{smallWindow, largeWindow}, long, false, false, []int{0}, "message_start error"},
 		{"one candidate", []int{smallWindow}, long, false, true, []int{0}, "message_start error"},
 		{"none larger", []int{smallWindow, smallWindow}, long, false, true, []int{0}, "message_start error"},
@@ -371,6 +412,28 @@ func TestContextFallbackInStream(t *testing.T) {
 	resp, raw := post(t, gw, endpoint.Anthropic.Path, `{"model":"mock-model","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("larger provider down: %d %s", resp.StatusCode, raw)
+	}
+}
+
+// A stream that breaks after its message_start, which may have been charged, is
+// not sent again: the switch adds the length refusal and nothing else.
+func TestContextFallbackBrokenStream(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		gw, wr := windowedGateway(t, []int{smallWindow, largeWindow}, 2, on)
+		wr.refuse = func(w http.ResponseWriter, r *http.Request, i int) bool {
+			if i == 0 {
+				wr.refuseInStream(t, w, r, "", "", false)
+			}
+			return i == 0
+		}
+		resp, raw := post(t, gw, endpoint.Anthropic.Path, `{"model":"mock-model","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		tried, catalog := wr.take()
+		if !slices.Equal(tried, []int{0}) || catalog != 0 || strings.Contains(string(raw), "message_stop") {
+			t.Errorf("on %v: %d, tried %v, %d catalog reads\n%s", on, resp.StatusCode, tried, catalog, raw)
+		}
+		if on && resp.StatusCode != http.StatusBadGateway {
+			t.Errorf("on: %d, want 502, as nothing was delivered\n%s", resp.StatusCode, raw)
+		}
 	}
 }
 
