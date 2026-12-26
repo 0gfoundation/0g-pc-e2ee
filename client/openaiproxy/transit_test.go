@@ -87,6 +87,9 @@ const (
 	transitChat   = `{"model":"glm-5","messages":[{"role":"user","content":"hi"}]}`
 	transitStream = `{"model":"glm-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	transitAsync  = `{"model":"z-image","prompt":"p"}`
+	// verify_tee is dropped only from a sealed request: the router acts on it in
+	// a plaintext one.
+	transitVerify = `{"model":"glm-5","verify_tee":true,"messages":[{"role":"user","content":"hi"}]}`
 	transitURL    = `{"model":"z-image","prompt":"p","response_format":"url"}`
 )
 
@@ -96,7 +99,7 @@ func TestTransit_CallerOffForwards(t *testing.T) {
 	for _, tc := range []struct {
 		ep   endpoint.Endpoint
 		body string
-	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}, {endpoint.AsyncImage, transitURL}, {endpoint.Image, transitURL}} {
+	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitVerify}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}, {endpoint.AsyncImage, transitURL}, {endpoint.Image, transitURL}} {
 		res := &transitResolver{transit: core.TransitRequired}
 		rec, ct := serveTransit(t, tc.ep, res, true, " Off ", tc.body)
 		if !ct.hit || ct.body != tc.body || res.resolved || res.previewed {
@@ -141,7 +144,7 @@ func TestTransit_CallerPreferredDowngrades(t *testing.T) {
 	for _, tc := range []struct {
 		ep   endpoint.Endpoint
 		body string
-	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}} {
+	}{{endpoint.Chat, transitChat}, {endpoint.Chat, transitVerify}, {endpoint.Chat, transitStream}, {endpoint.AsyncImage, transitAsync}} {
 		for _, routerSays := range []string{core.TransitPreferred, "", core.TransitOff} {
 			rec, ct := serveTransit(t, tc.ep, &transitResolver{transit: routerSays}, true, "preferred", tc.body)
 			if !ct.hit || ct.body != tc.body {
