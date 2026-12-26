@@ -457,6 +457,11 @@ services:
       # default is spelled out: an empty value stops the gateway at startup.
       # Memory: README "CVM shape".
       - "ZG_GATEWAY_AUTO_RETRY=${ZG_GATEWAY_AUTO_RETRY:-false}"
+      # "true" seals a request again to the next provider of the same model with a
+      # larger context window when the one it was sent to refused it as too long.
+      # Never in the clear, and never another model. Keep the key declared and
+      # change only its VALUE, as above.
+      - "ZG_GATEWAY_CONTEXT_FALLBACK=${ZG_GATEWAY_CONTEXT_FALLBACK:-false}"
       # A sealed surface's sub-resources and non-sealed methods — POST
       # /v1/messages/count_tokens, GET /v1/chat/completions and the like — are
       # forwarded to the router, marked X-0G-E2EE: none. There is no variable for it:

@@ -156,6 +156,14 @@ Backward compatible; sealed mode is opt-in ("privacy mode").
   router; it does not prove the upstream model behaved. Centralized = verifiable
   *routing/relay*, not verifiable *computation*.
 - **Streaming fallback:** pre-first-token only (see above).
+- **Context windows:** the router keeps a conversation on one provider and cannot see
+  that a sealed request has outgrown it. With `-context-fallback` (off by default) a
+  request refused as too long is sealed again to the next candidate whose window, per
+  `GET /v1/providers`, is larger than the limit in the refusal; with none, or when the
+  catalog cannot be read, the caller gets the refusal. No other 4xx moves on. The router
+  can invent a refusal, which gets it no more than a 503 does: another of its own
+  candidates, verified as any. Each turn past the limit is sent twice. In a stream,
+  an Anthropic `message_start` is held until the next frame tells.
 - **Replay:** the signed proof still lacks a server-side freshness field. Replay
   of a captured proof is defeated client-side by including a per-request nonce in
   the request body (its hash is already signed, so a stale proof fails the

@@ -134,6 +134,9 @@ services:
       # "true" turns on the "0g/auto" retry: what it does is in deploy/phala's
       # compose. Set it in .env, which is measured here, unlike there.
       - "ZG_GATEWAY_AUTO_RETRY=${ZG_GATEWAY_AUTO_RETRY:-false}"
+      # "true" sends a request too long for its provider to a larger one: see
+      # deploy/phala's compose.
+      - "ZG_GATEWAY_CONTEXT_FALLBACK=${ZG_GATEWAY_CONTEXT_FALLBACK:-false}"
       - "ZG_GATEWAY_ATTEST=true"
       - "ZG_GATEWAY_ATTEST_ENFORCE=true"
       - "ZG_GATEWAY_ONCHAIN=true"

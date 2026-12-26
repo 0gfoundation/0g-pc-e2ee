@@ -364,6 +364,8 @@ highest-signal ones:
   wrong, which is a router-side fix, not a gateway one. Split by `reason` before
   escalating — `upstream` is providers failing under load, `materialize` is
   candidates we cannot even prepare (quote, key or on-chain grounding).
+  `context_length` (only with `-context-fallback`) is neither: a conversation too long
+  for the provider it is kept on went to a larger one.
 - `sum(rate(zg_gateway_key_refreshes_total{outcome="unchanged"}[5m])) > 0.1` — a
   provider keeps rejecting requests for a stale enc key (409 `e2ee_key_mismatch`)
   while its own freshly verified quote still carries that key. The 409 comes through
