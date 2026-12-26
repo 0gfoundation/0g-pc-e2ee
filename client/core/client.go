@@ -258,6 +258,13 @@ func resolveErr(err error) error {
 	return &Error{Stage: StageUpstream, Err: fmt.Errorf("resolve provider: %w", err)}
 }
 
+// TeeRoutePolicy binds the expected public vendor to a sealed TeeTLS request.
+// Only async jobs need pins in the envelope because polling is stateless.
+type TeeRoutePolicy struct {
+	Vendor string   `json:"vendor"`
+	Pins   []string `json:"pins,omitempty"`
+}
+
 // Provider identifies the enclave the client seals to. In production EncPubKey
 // and SignerAddr are extracted from a verified attestation quote; here they are
 // supplied directly — attestation is a later step.
@@ -276,6 +283,7 @@ func resolveErr(err error) error {
 // RouterProviderIdentity completes that routing pin; see its own comment for why
 // an address alone no longer names one provider row.
 type Provider struct {
+	TeeRoute   *TeeRoutePolicy
 	URL        string           // OpenAI-shaped endpoint (router or broker) the sealed request POSTs to
 	EncPubKey  crypto.PublicKey // provider HPKE recipient key
 	SignerAddr string           // on-chain TEE signer; sealed into _e2ee.signer_addr, verifies responses
@@ -1386,6 +1394,30 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 	}
 	req = withStreamUsage(c.ep.Profile, req)
 	fields := c.sealedFieldsFor(req)
+	if provider.TeeRoute != nil {
+		const field = "_teetls_route"
+		policy := *provider.TeeRoute
+		if policy.Vendor == "" || (c.ep.Profile == wire.ProfileAsyncImage && len(policy.Pins) == 0) {
+			return nil, fmt.Errorf("missing TeeTLS route policy")
+		}
+		if _, exists := req[field]; exists {
+			return nil, fmt.Errorf("reserved TeeTLS route field")
+		}
+		if c.ep.Profile != wire.ProfileAsyncImage {
+			policy.Pins = nil
+		}
+		raw, err := json.Marshal(policy)
+		if err != nil {
+			return nil, err
+		}
+		copyReq := make(wire.Request, len(req)+1)
+		for k, v := range req {
+			copyReq[k] = v
+		}
+		copyReq[field] = raw
+		req = copyReq
+		fields = append(fields, field)
+	}
 	if c.bindsResponse(provider) {
 		var err error
 		if req, err = wire.AttachResponseBind(c.ep.Profile, req, ephPriv); err != nil {

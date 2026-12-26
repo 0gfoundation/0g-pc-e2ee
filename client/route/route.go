@@ -226,6 +226,8 @@ const (
 // Router resolves the provider for each request via the route-preview + pubkey
 // APIs. It is safe for concurrent use.
 type Router struct {
+	lines        *TeeLines
+	linePolicy   *teeLine
 	previewURL   string
 	base         string
 	providersURL string
@@ -326,11 +328,11 @@ type Router struct {
 	// router outage does not become a load multiplier against it and a slot-holding
 	// multiplier against us. See retryGate.
 	previewRetries retryGate
-	// warmState is the outcome of the most recent completed warmer sweep — how many
-	// providers it prepared end to end — read by a caller that needs to know whether
-	// this process can serve anything at all (see WarmState).
-	warmMu    sync.Mutex
-	warmState WarmState
+	// The two warmers run independently. A new sweep in one must not refresh
+	// the age or the ready count of the other.
+	warmMu       sync.Mutex
+	warmState    WarmState
+	teeWarmState WarmState
 }
 
 // Option customizes a Router.
@@ -1293,6 +1295,13 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 	if prov.CanonicalID == "" {
 		return core.Provider{}, upstream(0, fmt.Errorf("route preview candidate has no canonical_id"))
 	}
+	if isTeeLineAddress(prov.Address) {
+		line := prov.line
+		if !c.router.teeEnforced() || line == nil || !strings.EqualFold(prov.Address, line.Address) || line.Endpoint != prov.Endpoint || !validVendor(prov.ProviderIdentity) {
+			return core.Provider{}, upstream(0, fmt.Errorf("unverified TeeTLS candidate"))
+		}
+		return c.router.materializeLine(ctx, line, prov, c.upstreamURL, stale)
+	}
 	// Obtain the enc key + signer this candidate will be sealed to. With quote
 	// verification configured, they come from a DCAP-verified attestation quote
 	// (trustworthy even though the untrusted router chose the endpoint). Without
@@ -1664,17 +1673,18 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 	start := time.Now()
 	defer func() { metrics.QuoteVerification(err == nil, time.Since(start)) }()
 
-	raw, appCompose, reply, err := r.fetchQuote(ctx, quoteURL)
+	q, err := r.fetchQuote(ctx, quoteURL)
 	if err != nil {
 		return quoteResult{}, err
 	}
+	raw, appCompose, reply := q.raw, q.appCompose, q.body
 	verified, err := r.verifier.Verify(raw)
 	if err != nil {
 		return quoteResult{}, upstream(0, refusal(fmt.Errorf("provider quote: %w", err)))
 	}
 	// Where the registry decides hop 3 the verifier compares the allowlist in warn mode, so
 	// the line below would report the list's opinion as the decision; decideOS logs instead.
-	if !verified.MeasurementTrusted && !r.osDecides {
+	if !verified.MeasurementTrusted && !r.osDecides && r.linePolicy == nil {
 		metrics.MeasurementUntrusted()
 		// All three registers the allowlist compares, not MRTD alone: an operator
 		// reading this line is looking at the only place the observed boot chain
@@ -1690,6 +1700,12 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 			"signer_addr", verified.SignerAddr)
 	}
 	composeHash, haveHash := composeHashOf(raw, reply, verified, r.logger)
+	// Authenticate the whole reply against report_data before caching either key.
+	if r.linePolicy != nil {
+		if err := r.linePolicy.checkQuote(q, verified.SignerAddr, composeHash, haveHash, verified.Measurement.RTMR3); err != nil {
+			return quoteResult{}, upstream(0, refusal(err))
+		}
+	}
 	facts := quoteFacts{
 		measurement: r.measurementVerdict(verified),
 		// The verifier reports which audited image matched, so the record can name it
@@ -2051,43 +2067,38 @@ func (r *Router) onchainLookupFailed(providerAddr string, cause error) (groundin
 	return g, nil
 }
 
-// fetchQuote GETs and decodes a provider's /v1/quote reply.
-//
-// It returns the reply itself too, for the event log it carries (read only against the
-// verified quote's RTMR3, by evidence.ReadRuntimeState), and two decoded things with very
-// different standing. `raw` is the TDX quote the
-// caller is about to verify. `appCompose` is the app-compose text the same reply
-// carries in its unsigned `tcb_info` — worth nothing until it is hashed against
-// the verified quote's compose_hash (attest.AppComposeFromQuoteResponse says why),
-// which containersOf does and nothing else may skip.
-//
-// A reply carrying no app-compose is not an error: `appCompose` comes back nil and
-// the container list is simply absent. Only the quote is load-bearing here.
-func (r *Router) fetchQuote(ctx context.Context, quoteURL string) (raw, appCompose, reply []byte, err error) {
+type quoteReply struct {
+	raw, appCompose, body []byte
+	signature             string
+}
+
+// fetchQuote preserves the original response bytes for TeeTLS signature verification.
+// The manifest is optional for ordinary brokers. TeeTLS requires it in checkQuote.
+func (r *Router) fetchQuote(ctx context.Context, quoteURL string) (quoteReply, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, quoteURL, nil)
 	if err != nil {
-		return nil, nil, nil, upstream(0, err)
+		return quoteReply{}, upstream(0, err)
 	}
 	clientip.Stamp(httpReq) // router-bound: sign the client address; elsewhere: strip only
 	resp, err := r.http.Do(httpReq)
 	if err != nil {
-		return nil, nil, nil, upstream(0, fmt.Errorf("fetch provider quote: %w", err))
+		return quoteReply{}, upstream(0, fmt.Errorf("fetch provider quote: %w", err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBodyBytes))
 	if err != nil {
-		return nil, nil, nil, upstream(0, fmt.Errorf("read provider quote: %w", err))
+		return quoteReply{}, upstream(0, fmt.Errorf("read provider quote: %w", err))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, nil, upstreamBody(resp.StatusCode, body, fmt.Errorf("provider quote returned %d", resp.StatusCode))
+		return quoteReply{}, upstreamBody(resp.StatusCode, body, fmt.Errorf("provider quote returned %d", resp.StatusCode))
 	}
-	raw, err = attest.DecodeQuoteResponse(body)
+	raw, err := attest.DecodeQuoteResponse(body)
 	if err != nil {
-		return nil, nil, nil, upstream(0, err)
+		return quoteReply{}, upstream(0, err)
 	}
 	appCompose, acErr := attest.AppComposeFromQuoteResponse(body)
 	if acErr != nil {
-		// Never fatal: this half feeds a display, and the quote — the half that decides
+		// For traditional brokers this half feeds a display, and the quote — the half that decides
 		// whether we seal at all — parsed fine.
 		//
 		// Both branches log, at Debug, and the absent one is the reason why. A provider
@@ -2106,7 +2117,7 @@ func (r *Router) fetchQuote(ctx context.Context, quoteURL string) (raw, appCompo
 		}
 		appCompose = nil
 	}
-	return raw, appCompose, body, nil
+	return quoteReply{raw: raw, appCompose: appCompose, body: body, signature: resp.Header.Get("ZG-Quote-Signature")}, nil
 }
 
 // attemptTimeout and retryBudget read the pacing pair with the constants as
@@ -2179,7 +2190,11 @@ func (r previewResult) callOutcome() string {
 
 // previewProvider is one candidate in the route-preview reply.
 type previewProvider struct {
-	Address string `json:"address"`
+	// Snapshot at preview time. Refreshing an old candidate must never
+	// overwrite a newer discovery or fetch its proof from the new CVM.
+	line           *teeLine
+	TEEAsyncImages bool   `json:"tee_async_images"`
+	Address        string `json:"address"`
 	// ProviderIdentity names the upstream this provider forwards to — the other
 	// half of the routing pin, so two candidates in THIS list can share an address
 	// and differ only here. Treat it as opaque and pin back whatever it carries;
@@ -2195,11 +2210,14 @@ type previewProvider struct {
 	ModelID          string  `json:"model_id"`
 }
 
-// supplyLineAddressPrefix starts the address the router gives a supply line — a
-// new-api upstream it calls with a static token, not a broker: no enclave, no
-// quote, and an endpoint that is the router's own internal address. The rest of
-// the address is a hash of the line's name (0g-router pkg/supplyline).
+// Reserved prefixes classify candidates. TeeTLS still requires an approved
+// OS and an unscoped Kind 4 compose record. The address only pins the route.
 const supplyLineAddressPrefix = "0x00000000"
+const teeLineAddressPrefix = "0x00000001"
+
+func isTeeLineAddress(address string) bool {
+	return strings.HasPrefix(strings.ToLower(address), teeLineAddressPrefix)
+}
 
 // isSupplyLine reports whether address has the form of a supply line's. An on-chain
 // provider can have it too (dropSupplyLines), so it is no reason to let one past a check.

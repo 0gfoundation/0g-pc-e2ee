@@ -489,6 +489,32 @@ func TestEnvIntEmptyIsUnset(t *testing.T) {
 	}
 }
 
+func TestTeeDiscoveryRequiresTrust(t *testing.T) {
+	t.Setenv("ZG_TEST_TEETLS", "false")
+	f := RegisterFlags(flag.NewFlagSet("t", flag.ContinueOnError), "ZG_TEST", ":0", route.DefaultRouterURL)
+	if *f.teeDiscovery {
+		t.Fatal("unexpected default TeeTLS discovery")
+	}
+	const args = "-teetls -attest -warm -onchain -onchain-enforce -provider-registry staging -runtime-releases"
+	for _, tc := range []struct {
+		name, args string
+		ok         bool
+	}{
+		{"enforced", args + " -verify-responses -provider-enforce", true},
+		{"no registry gate", args + " -verify-responses", false},
+		{"no signatures", args + " -provider-enforce -verify-responses=false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildProviderEnforceRefusesUnsafeCombinations$")
+			cmd.Env = append(os.Environ(), "PROXYCLI_BUILD_ARGS="+tc.args)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.ok || err != nil && !strings.Contains(string(out), "-teetls requires") {
+				t.Fatalf("%v %s", err, out)
+			}
+		})
+	}
+}
+
 // The cleartext check judges from the warmer's records against a registry. Under
 // -provider-enforce it is a gate, so there it may not be left out in silence.
 func TestCleartextProviders(t *testing.T) {

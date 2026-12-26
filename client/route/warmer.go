@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
@@ -28,18 +29,20 @@ type EndpointResolver interface {
 }
 
 // providerListResponse is the subset of GET /v1/providers the warmer reads — the
-// provider on-chain addresses. Every other field is ignored.
+// addresses for chain providers and the public origin of each TeeTLS line.
 type providerListResponse struct {
 	Data []struct {
 		Address     string `json:"address"`
 		CanonicalID string `json:"canonical_id"`
+		Endpoint    string `json:"endpoint"`
+		ServiceType string `json:"service_type"`
+		TrustMode   string `json:"trust_mode"`
 	} `json:"data"`
 }
 
 // listProviderAddrs enumerates provider on-chain addresses from the router's
 // catalog (GET /v1/providers?service_type=…) for the Router's configured service
-// type. The addresses are the only thing taken from the router here; each
-// provider's endpoint is resolved from chain (see WarmOnce).
+// type. Ordinary providers always resolve their endpoint from chain.
 //
 // The catalog is per-(provider, model), so a provider serving several models
 // appears once per model — the same address (and endpoint) repeated. A quote is
@@ -101,6 +104,34 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 	return addrs, nil
 }
 
+// Public catalog requests never forward inference credentials or routing headers.
+func (r *Router) fetchProviderList(ctx context.Context, u string, limit int64) (providerListResponse, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return providerListResponse{}, err
+	}
+	resp, err := r.http.Do(httpReq)
+	if err != nil {
+		return providerListResponse{}, fmt.Errorf("list providers: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return providerListResponse{}, fmt.Errorf("read providers list: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return providerListResponse{}, fmt.Errorf("providers list returned %d", resp.StatusCode)
+	}
+	if int64(len(body)) > limit {
+		return providerListResponse{}, errors.New("provider list too large")
+	}
+	var pl providerListResponse
+	if err := json.Unmarshal(body, &pl); err != nil {
+		return providerListResponse{}, fmt.Errorf("decode providers list: %w", err)
+	}
+	return pl, nil
+}
+
 // listProviderAddrsFor lists serviceType's providers; with a canonicalID, only
 // those serving it: asked of the catalog (canonical_id=), and an entry whose
 // canonical_id is not that one, or is missing, is dropped here too, should the
@@ -110,25 +141,9 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType, canonica
 	if canonicalID != "" {
 		u += "&canonical_id=" + url.QueryEscape(canonicalID)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	pl, err := r.fetchProviderList(ctx, u, maxControlBodyBytes)
 	if err != nil {
 		return nil, err
-	}
-	resp, err := r.http.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("list providers: %w", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("read providers list: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("providers list returned %d", resp.StatusCode)
-	}
-	var pl providerListResponse
-	if err := json.Unmarshal(body, &pl); err != nil {
-		return nil, fmt.Errorf("decode providers list: %w", err)
 	}
 	addrs := make([]string, 0, len(pl.Data))
 	seen := make(map[string]bool, len(pl.Data))
@@ -137,6 +152,10 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType, canonica
 			continue
 		}
 		key := strings.ToLower(p.Address)
+		// TeeTLS lines have synthetic addresses, never resolve them on chain.
+		if r.lines != nil && isTeeLineAddress(key) && isAddress(key) {
+			continue
+		}
 		if seen[key] {
 			continue
 		}
@@ -223,13 +242,7 @@ func (r *Router) cachedSignerVerdict(ctx context.Context, providerAddr, quoteSig
 	return VerdictPass
 }
 
-// WarmState describes what the most recently completed warmer sweep found. It is
-// the process's answer to "could I serve a sealed request right now?", which is a
-// different question from "is my HTTP server up": a sweep that prepared nothing
-// means every candidate a request materializes would fail, whatever the cause —
-// the router catalog unreachable, provider quote endpoints down, or the chain RPC
-// unreadable. A deployment gate (the blue/green standby probe) wants exactly this,
-// so it never sends traffic to a side that cannot verify anybody.
+// WarmState describes one source's most recently completed warmer sweep.
 type WarmState struct {
 	// At is when the sweep finished. Zero means no sweep has completed yet — a
 	// just-started process, which a caller should treat as not-ready rather than as
@@ -243,56 +256,129 @@ type WarmState struct {
 	// process not-ready for taking too long to re-confirm what it is still happily
 	// serving from cache.
 	Started time.Time
-	// Ready counts providers the sweep prepared END TO END: endpoint resolved, quote
-	// verified and cached, and (when on-chain grounding is configured) the signer
-	// read from the chain. A provider counted here is one a request could actually
-	// be sealed to.
+	// Ready counts providers that passed all checks for their source, including
+	// signer grounding for chain providers or registry approval for TeeTLS.
 	Ready int
-	// Total is how many providers the router's catalog listed, so a caller can tell
+	// Total counts providers in the readiness sweep, so a caller can tell
 	// "nobody is ready" from "there is nobody".
 	Total int
 }
 
-// WarmState returns the outcome of the most recently completed sweep. Safe for
-// concurrent use; the zero value means no sweep has finished yet.
+// WarmState returns the chain sweep, or the TeeTLS sweep for standalone
+// callers without a chain verifier. Use ReadinessStates for Gateway cutover.
 func (r *Router) WarmState() WarmState {
 	r.warmMu.Lock()
 	defer r.warmMu.Unlock()
+	if r.verifier == nil && r.lines != nil {
+		return r.teeWarmState
+	}
 	return r.warmState
+}
+
+// ReadinessStates snapshots the Gateway's two sweeps together. A nil TeeTLS
+// result means discovery is disabled. A cold or empty source still counts
+// towards the cutover requirements.
+func (r *Router) ReadinessStates() (chain WarmState, tee *WarmState) {
+	r.warmMu.Lock()
+	defer r.warmMu.Unlock()
+	if r.lines == nil {
+		return r.warmState, nil
+	}
+	s := r.teeWarmState
+	return r.warmState, &s
 }
 
 // beginSweep stamps the start of a sweep, leaving the previous sweep's result in
 // place — that result stays the honest answer until this one produces a new one.
-func (r *Router) beginSweep(at time.Time) {
+func (r *Router) beginSweep(state *WarmState) {
 	r.warmMu.Lock()
-	r.warmState.Started = at
+	state.Started = time.Now()
 	r.warmMu.Unlock()
 }
 
 // finishSweep records what a completed sweep found, preserving Started.
-func (r *Router) finishSweep(ready, total int) {
+func (r *Router) finishSweep(state *WarmState, ready, total int) {
 	r.warmMu.Lock()
-	r.warmState.At = time.Now()
-	r.warmState.Ready = ready
-	r.warmState.Total = total
+	state.At = time.Now()
+	state.Ready = ready
+	state.Total = total
 	r.warmMu.Unlock()
 }
 
-// WarmOnce enumerates providers and (re)verifies each so the quote cache is hot,
-// cutting first-request latency. It is a no-op unless quote verification is
-// configured (WithQuoteVerification) and an EndpointResolver is supplied. Per
-// provider it enumerates the address from the router catalog, resolves the
-// serving endpoint from the on-chain registry, then runs the SAME verify+cache
-// path a request uses (so the cache keys align); a failure evicts any stale
-// entry. Individual failures are logged and skipped, never fatal to the sweep.
-//
-// It also records a WarmState for the sweep, so a caller can ask whether this
-// process is currently able to serve anything at all.
+// WarmOnce prepares each configured source once, using the same verification
+// and cache as request handling. Discovered lines never require an EndpointResolver.
 func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
-	if r.verifier == nil || endpoints == nil {
+	var wg sync.WaitGroup
+	chainEnabled := r.verifier != nil && endpoints != nil
+	if r.lines != nil {
+		wg.Go(func() { r.warmTeeLines(ctx, !chainEnabled) })
+	}
+	if chainEnabled {
+		r.warmChain(ctx, endpoints)
+	}
+	wg.Wait()
+}
+
+func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, lineOnly bool) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		r.warmTeeLines(ctx, lineOnly)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// In mixed mode the chain sweep owns the existing aggregate metrics.
+func (r *Router) warmTeeLines(ctx context.Context, lineOnly bool) {
+	r.beginSweep(&r.teeWarmState)
+	// Fetch the unfiltered public catalog independently of the chain sweep.
+	// This also works during startup, without any authenticated request.
+	if err := r.refreshTeeCatalog(ctx, true); err != nil && ctx.Err() == nil {
+		r.lines.logger.Warn("warmer: TeeTLS catalog unavailable", "err", err)
+	}
+	ready := 0
+	lines := r.lines.snapshot()
+	for addr, line := range lines {
+		if line == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		q, _, err := line.verifier.refreshQuote(ctx, line.Endpoint)
+		if err == nil {
+			err = r.approveLine(ctx, line, q.facts)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			metrics.WarmerProviderRefresh("verify_failed")
+			line.verifier.logger.Warn("warmer: TeeTLS quote verification failed", "line", addr, "err", err)
+			continue
+		}
+		metrics.WarmerProviderRefresh("ok")
+		ready++
+	}
+	if ctx.Err() != nil {
 		return
 	}
-	r.beginSweep(time.Now())
+	if lineOnly {
+		metrics.WarmerSweep("ok")
+		metrics.WarmerSweepSucceeded()
+		metrics.WarmerReadyProviders(ready)
+	}
+	r.finishSweep(&r.teeWarmState, ready, len(lines))
+}
+
+// warmChain enumerates provider addresses from the router catalog and
+// resolves their endpoints and acknowledged signers from the registry.
+func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
+	r.beginSweep(&r.warmState)
 	addrs, err := r.listProviderAddrs(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -311,7 +397,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 		// let the alert built on it stay green while /readyz reports not-ready, which
 		// is the one combination guaranteed to waste an operator's time.
 		metrics.WarmerReadyProviders(0)
-		r.finishSweep(0, 0)
+		r.finishSweep(&r.warmState, 0, 0)
 		return
 	}
 	ready := 0
@@ -347,7 +433,7 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	metrics.WarmerSweep("ok")
 	metrics.WarmerSweepSucceeded()
 	metrics.WarmerReadyProviders(ready)
-	r.finishSweep(ready, len(addrs))
+	r.finishSweep(&r.warmState, ready, len(addrs))
 
 	// Only now the extra lists' providers (WithExtraWarmModels): the sweep's
 	// result is published, so readiness never waits on them, and a shutdown
@@ -589,13 +675,22 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 // RunWarmer warms once immediately, then re-warms every interval until ctx is
 // cancelled. interval should sit a bit under the quote TTL (refresh-ahead) so
 // cached entries never expire between requests. It blocks; callers run it in a
-// goroutine tied to the server lifecycle. A no-op (returns immediately) when
-// verification is off, no resolver is given, or interval <= 0.
+// goroutine tied to the server lifecycle. Discovered TeeTLS lines run on their own
+// schedule, even without a chain resolver. Only chain sweeps signal cleartext checks.
 //
 // The cleartext check's sweep runs beside it, when that check is on, so a provider this
 // gateway never seals to cannot hold up the ones it does (runCleartext).
 func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoints EndpointResolver) {
-	if r.verifier == nil || endpoints == nil || interval <= 0 {
+	if interval <= 0 {
+		return
+	}
+	chainEnabled := r.verifier != nil && endpoints != nil
+	if r.lines != nil {
+		var local sync.WaitGroup
+		local.Go(func() { r.runTeeWarmer(ctx, interval, !chainEnabled) })
+		defer local.Wait()
+	}
+	if !chainEnabled {
 		return
 	}
 	warmed := make(chan struct{}, 1)
@@ -608,7 +703,7 @@ func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoint
 		defer func() { <-done }()
 	}
 	warm := func() {
-		r.WarmOnce(ctx, endpoints)
+		r.warmChain(ctx, endpoints)
 		select {
 		case warmed <- struct{}{}:
 		default:

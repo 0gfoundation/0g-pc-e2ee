@@ -115,7 +115,7 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 	if err != nil {
 		return nil, "", err
 	}
-	out, lines, spml := r.dropUnsealable(ctx, offered)
+	out, lines, spml := r.dropUnsealable(ctx, offered, &ep)
 	sawSPML := len(spml) > 0
 	for range maxMorePreviews {
 		more := notIn(spml, exclude)
@@ -144,7 +144,7 @@ func (r *Router) previewSealable(ctx context.Context, ep endpoint.Endpoint, req 
 			transit = t // a veto, whichever answer has it
 		}
 		var next []previewProvider
-		if next, lines, spml = r.dropUnsealable(ctx, offered); len(next) > 0 {
+		if next, lines, spml = r.dropUnsealable(ctx, offered, &ep); len(next) > 0 {
 			out = next
 		}
 		sawSPML = sawSPML || len(spml) > 0
@@ -184,7 +184,7 @@ func notIn(providers []previewProvider, list []string) (out []string) {
 // supply lines, and the ones the chain says run their GPU outside a TEE, which it counts and
 // remembers. One the chain could not be read for is kept. Without a registry there is
 // nothing to ask.
-func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider) (out, lines, spml []previewProvider) {
+func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider, ep *endpoint.Endpoint) (out, lines, spml []previewProvider) {
 	out = dropSupplyLines(providers)
 	if len(out) < len(providers) {
 		for _, p := range providers {
@@ -192,6 +192,24 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 				lines = append(lines, p)
 			}
 		}
+	}
+	// Check every preview, including retries. An address-only auto-routing
+	// probe cannot establish an endpoint or vendor mismatch; defer that
+	// decision to the full preview rather than permitting a downgrade.
+	if ep != nil {
+		kept := out[:0]
+		for _, p := range out {
+			if isTeeLineAddress(p.Address) {
+				p.line = r.previewTeeLine(ctx, *ep, p)
+				if p.line == nil {
+					lines = append(lines, p)
+					continue
+				}
+				p.Endpoint = p.line.Endpoint
+			}
+			kept = append(kept, p)
+		}
+		out = kept
 	}
 	if r.registry == nil || len(out) == 0 {
 		return out, lines, nil
@@ -201,7 +219,7 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 	outside := make([]bool, len(out))
 	var wg sync.WaitGroup
 	for i, p := range out {
-		if !isAddress(p.Address) {
+		if !isAddress(p.Address) || isTeeLineAddress(p.Address) {
 			continue
 		}
 		wg.Add(1)
@@ -225,14 +243,18 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 }
 
 // NoneSealable reports whether nothing can be sealed to any of the providers at addresses:
-// each is a supply line, or one the chain says runs its GPU outside a TEE. One the chain
-// could not be read for may be one that can be, and so may no address at all.
+// each is a Standard line, a disabled TeeTLS line, or one the chain says runs its GPU
+// outside a TEE. An enabled TeeTLS line needs the full preview to judge its vendor
+// and endpoint. An empty list or an unreadable chain remains inconclusive.
 func (r *Router) NoneSealable(ctx context.Context, addresses []string) bool {
-	providers := make([]previewProvider, len(addresses))
-	for i, a := range addresses {
-		providers[i].Address = a
+	providers := make([]previewProvider, 0, len(addresses))
+	for _, a := range addresses {
+		if isTeeLineAddress(a) && isAddress(strings.ToLower(a)) && !r.teeEnforced() {
+			continue
+		}
+		providers = append(providers, previewProvider{Address: a})
 	}
-	out, _, _ := r.dropUnsealable(ctx, providers)
+	out, _, _ := r.dropUnsealable(ctx, providers, nil)
 	return len(addresses) > 0 && len(out) == 0
 }
 

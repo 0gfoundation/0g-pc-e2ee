@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/clientip"
@@ -45,7 +46,8 @@ var validChatKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // and anchored to the on-chain signer, so a tampered or forged reply simply
 // fails verification fail-closed.
 type SignatureFetcher struct {
-	http *http.Client
+	lines *TeeLines
+	http  *http.Client
 }
 
 // NewSignatureFetcher builds a fetcher. A nil client gets a bounded-timeout
@@ -61,6 +63,12 @@ func NewSignatureFetcher(hc *http.Client) *SignatureFetcher {
 		}
 	}
 	return &SignatureFetcher{http: hc}
+}
+
+func (lines *TeeLines) SignatureFetcher() *SignatureFetcher {
+	f := NewSignatureFetcher(nil)
+	f.lines = lines
+	return f
 }
 
 var _ core.SignatureFetcher = (*SignatureFetcher)(nil)
@@ -98,6 +106,14 @@ func (f *SignatureFetcher) FetchSignature(ctx context.Context, provider core.Pro
 		return proof.ChatSignature{}, err
 	}
 
+	isLine := isTeeLineAddress(provider.Address)
+	if isLine {
+		if f.lines == nil || !teeOrigin.MatchString(provider.Endpoint) || !isAddress(strings.ToLower(provider.Address)) || provider.TeeRoute == nil || !isAddress(provider.SignerAddr) {
+			return proof.ChatSignature{}, errors.New("TeeTLS proof destination or signer mismatch")
+		}
+		// Use the request's verified origin even after the next preview cuts over.
+		u = provider.Endpoint + "/v1/signature/" + chatKey
+	}
 	var lastErr error
 	for attempt := 0; attempt < sigFetchAttempts; attempt++ {
 		if attempt > 0 {
@@ -108,13 +124,15 @@ func (f *SignatureFetcher) FetchSignature(ctx context.Context, provider core.Pro
 			case <-time.After(sigFetchBackoff << (attempt - 1)):
 			}
 		}
-		sig, retryable, err := f.fetchOnce(ctx, u)
-		if err == nil {
+		sig, retryable, err := f.fetchOnce(ctx, u, isLine, provider)
+		// A TeeTLS routing mismatch is discovered after retrieval. Report
+		// transport success and let core count the verification failure.
+		if err == nil || errors.Is(err, core.ErrInvalidRoutingProof) {
 			outcome = "ok"
 			if attempt > 0 {
 				outcome = "ok_retried"
 			}
-			return sig, nil
+			return sig, err
 		}
 		lastErr = err
 		// Only a RETRYABLE failure may be re-attributed. fetchOnce's other conclusions
@@ -149,13 +167,17 @@ var errRequestBuild = errors.New("build signature request")
 // worth another attempt — a transport error, a 404 (the broker caches the
 // signature at end-of-response, so a just-finished response can momentarily miss),
 // or a 5xx — and false for a definitive one (other 4xx, decode error).
-func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string) (proof.ChatSignature, bool, error) {
+func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string, isLine bool, p core.Provider) (proof.ChatSignature, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return proof.ChatSignature{}, false, fmt.Errorf("%w: %w", errRequestBuild, err)
 	}
 	clientip.Stamp(req) // router-bound: sign the client address; elsewhere: strip only
-	resp, err := f.http.Do(req)
+	hc := f.http
+	if isLine {
+		hc = f.lines.client
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return proof.ChatSignature{}, true, fmt.Errorf("get signature: %w", err)
 	}
@@ -163,6 +185,17 @@ func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string) (proof.Cha
 	if resp.StatusCode != http.StatusOK {
 		retryable := resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 500 && resp.StatusCode <= 599)
 		return proof.ChatSignature{}, retryable, fmt.Errorf("signature endpoint %s returned %d", url, resp.StatusCode)
+	}
+	if isLine {
+		b, e := io.ReadAll(io.LimitReader(resp.Body, maxSignatureBytes+1))
+		if e != nil || len(b) > maxSignatureBytes {
+			return proof.ChatSignature{}, false, errors.New("cannot read TeeTLS proof")
+		}
+		main, e := decodeTeeProof(b, p)
+		if e != nil {
+			return proof.ChatSignature{}, false, fmt.Errorf("%w: %w", core.ErrInvalidRoutingProof, e)
+		}
+		return main, false, nil
 	}
 	var sig proof.ChatSignature
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSignatureBytes)).Decode(&sig); err != nil {

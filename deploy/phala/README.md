@@ -6,6 +6,8 @@ server-run, 0G-operated, cloud-TEE form of the client core — see
 [`docs/design/cloud-gateway.md`](../../docs/design/cloud-gateway.md) for the trust
 model (tier 2.5: confidential by default, cheating publicly detectable).
 
+See [TeeTLS staging](teetls-staging.md) for the optional off-chain trust policy and model list. It is disabled by default.
+
 ## How it works
 
 One CVM, one measured compose file, five containers — the two on the request path

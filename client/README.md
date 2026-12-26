@@ -414,3 +414,6 @@ External:
 |------|------|
 | `0g-serving-broker` | provider-side broker (server) |
 | `Private Computer` | L7 aggregating router (product: Private Computer) |
+### TeeTLS supply lines
+
+For the Gateway's opt-in encrypted inference paths, see [TeeTLS line policy](route/TEETLS.md).

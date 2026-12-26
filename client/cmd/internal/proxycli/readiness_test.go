@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
+	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
 )
 
@@ -40,8 +41,51 @@ func TestReadiness_WiredWithWarmer(t *testing.T) {
 	}
 	// No sweep has run against this router, so it must report not-ready rather than
 	// defaulting to ready.
-	if err := ready(); err == nil {
-		t.Error("want not-ready before any sweep has completed")
+	if err := ready(); err == nil || err.Error() != "no warmer sweep has completed yet" {
+		t.Errorf("expected unchanged chain-only cold start error, got %v", err)
+	}
+}
+
+func TestReadinessRequiresBothSweepsWhenTeeTLSEnabled(t *testing.T) {
+	const interval = time.Minute
+	now := time.Now()
+	ready := route.WarmState{At: now, Ready: 1, Total: 7}
+	failed := route.WarmState{At: now, Total: 3}
+	stale := route.WarmState{At: now.Add(-4 * interval), Ready: 1, Total: 1}
+	empty := route.WarmState{At: now}
+	for _, tc := range []struct {
+		name  string
+		chain route.WarmState
+		tee   *route.WarmState
+		want  string
+	}{
+		{"disabled", ready, nil, ""},
+		{"disabled preserves error", failed, nil, "no provider is usable: 0 of 3"},
+		{"one ready in each", ready, &ready, ""},
+		{"chain cold", route.WarmState{}, &ready, "on-chain providers: no warmer sweep"},
+		{"chain failed", failed, &ready, "on-chain providers: no provider is usable: 0 of 3"},
+		{"chain stale", stale, &ready, "on-chain providers: no warmer sweep has finished"},
+		{"TeeTLS cold", ready, &route.WarmState{}, "TeeTLS: no warmer sweep"},
+		{"TeeTLS empty catalog", ready, &empty, "TeeTLS: no provider is usable: 0 of 0"},
+		{"TeeTLS failed", ready, &failed, "TeeTLS: no provider is usable: 0 of 3"},
+		{"TeeTLS stale", ready, &stale, "TeeTLS: no warmer sweep has finished"},
+		{"both failed", failed, &failed, "on-chain providers:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := readinessFromSweeps(tc.chain, tc.tee, interval)
+			if (err == nil) != (tc.want == "") || err != nil && !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadinessTeeTLSColdStart(t *testing.T) {
+	lines := route.NewTeeLines(dcap.Config{}, testLogger())
+	b := &Built{router: route.New("http://router.unused", route.WithTeeLines(lines)), warmInterval: time.Minute}
+	ready := b.Readiness()
+	if err := ready(); err == nil || !strings.Contains(err.Error(), "on-chain providers") {
+		t.Fatalf("TeeTLS enabled before either sweep started: %v", err)
 	}
 }
 

@@ -253,3 +253,28 @@ func framesAsMaps(frames []wire.Response) []map[string]json.RawMessage {
 	}
 	return out
 }
+
+func TestRoutingProofFailureClassification(t *testing.T) {
+	req, resp, pub := sealReqResp(t)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{{ErrInvalidRoutingProof, UpstreamUnverified}, {context.DeadlineExceeded, UpstreamUnverifiable}} {
+		c := New(Provider{}, WithResponseVerification(&fakeFetcher{err: tc.err}, sig.Recover))
+		if got, err := c.verifyNonStream(t.Context(), Provider{}, headerWith("abc"), req, resp); err == nil || got != tc.want {
+			t.Fatalf("non-stream: %s %v", got, err)
+		}
+		b, err := proof.NewStreamBinder(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range sealStream(t, pub, 2) {
+			if err := b.AddFrame(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := c.verifyStream(t.Context(), Provider{}, headerWith("abc"), b); err == nil || got != tc.want {
+			t.Fatalf("stream: %s %v", got, err)
+		}
+	}
+}

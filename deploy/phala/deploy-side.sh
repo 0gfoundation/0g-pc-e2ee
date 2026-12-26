@@ -553,6 +553,11 @@ write_env() { # path
   emit DOMAIN "$DOMAIN"
   emit DELEGATION_ZONE "${SIDE}.${DELEGATION_ZONE}"
   emit DNS_SETUP_MODE print
+  if [ "${TEETLS_STAGING:-0}" = 1 ]; then
+    emit ZG_GATEWAY_TEETLS true
+  else
+    emit ZG_GATEWAY_TEETLS false
+  fi
   emit CLOUDFLARE_API_TOKEN "$CLOUDFLARE_API_TOKEN"
   emit ZG_PROM_ENV "$ZG_PROM_ENV"
   emit ZG_PROM_REMOTE_WRITE_URL "$ZG_PROM_REMOTE_WRITE_URL"
@@ -785,6 +790,18 @@ if grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway[@:]' "$COMPOSE"
 fi
 grep -qE '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway@sha256:' "$COMPOSE" \
   || die "${COMPOSE} has no digest-pinned gateway image; is it the gateway compose?"
+# The release is shared. The opt-in, additional model names are staging-only.
+case "${TEETLS_STAGING:-0}" in
+  0) ;;
+  1)
+    [ "$REGISTRY_ENV" = staging ] || die "TeeTLS is restricted to staging"
+    if [ -z "${TEETLS_SEAL_MODELS:-}" ] || [ -z "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ]; then
+      die "missing staging seal lists"
+    fi
+    CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
+    ;;
+  *) die "TEETLS_STAGING must be 0 or 1" ;;
+esac
 COMPOSE_SHA="$(sha256sum "$COMPOSE" | cut -d' ' -f1)"
 
 resolve_ns

@@ -208,6 +208,7 @@ type Flags struct {
 	pccsURL         *string
 	runtimeReleases *bool
 	providerEnforce *bool
+	teeDiscovery    *bool
 	providerReg     *string
 	providerRegRPC  *string
 	respBind        *bool
@@ -276,6 +277,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 			fmt.Sprintf("with -attest, judge the broker build each provider's CVM runs now (its RTMR3 runtime records) against the broker's signed release provenance (client/provenance/policy.json), fetching it from ghcr.io and Sigstore's trust root from tuf-repo-cdn.sigstore.dev in the background; observed and logged, and a gate only under -provider-enforce. false for a host with no egress to those (env %s)", env("RUNTIME_RELEASES"))),
 		providerEnforce: fs.Bool("provider-enforce", envBool(env("PROVIDER_ENFORCE"), false),
 			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. In the gateway it covers requests that are not sealed too: the router is told not to send them to a TEE provider that does not pass, which also requires -warm. Turn it on only once every TEE provider has a record and is on a release, those of unsealed models included (env %s)", env("PROVIDER_ENFORCE"))),
+		teeDiscovery: fs.Bool("teetls", envBool(env("TEETLS"), false), "discover TeeTLS through the public provider catalog (requires provider enforcement and response verification)"),
 		providerReg: fs.String("provider-registry", envOr(env("PROVIDER_REGISTRY"), ""),
 			fmt.Sprintf("with -attest, judge each provider's compose against the PROVIDER_COMPOSE records of this environment's 0G Private Computer registry: an environment (%s), or a gateway domain pinned to one (%s), so the registry follows the domain the gateway's certificate is for. A domain pinned to none leaves the check off. Observed and logged, and a gate only under -provider-enforce. Empty: off (env %s)", strings.Join(registryEnvironments(), ", "), strings.Join(certcheck.PinnedDomains(), ", "), env("PROVIDER_REGISTRY"))),
 		providerRegRPC: fs.String("provider-registry-rpc-url", envOr(env("PROVIDER_REGISTRY_RPC_URL"), ""),
@@ -292,7 +294,7 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 // (nil/zero otherwise): router is the resolver whose cache is warmed, and
 // resolver is the CONCRETE on-chain registry (not the caching SignerRegistry
 // wrapper), because the warmer needs its ServiceInfo method to resolve each
-// provider's endpoint from chain. Callers pass the whole struct to StartWarmer;
+// chain provider's endpoint. Callers pass the whole struct to StartWarmer;
 // only Clients is needed to serve requests.
 type Built struct {
 	// Clients is one *core.Client per served surface, keyed by the row's Path. A
@@ -558,9 +560,6 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		logger.Error("-verify-responses requires -attest (the signer must come from a verified quote)")
 		os.Exit(1)
 	}
-	// The warmer pre-verifies quotes (needs -attest) and resolves each provider's
-	// endpoint from the on-chain registry (needs -onchain, which builds it). Fail
-	// loud rather than start a warmer that would silently no-op.
 	if *f.warmOn && (!*f.attestOn || !*f.onchainOn) {
 		logger.Error("-warm requires -attest and -onchain")
 		os.Exit(1)
@@ -617,6 +616,15 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// withheld set tied to the row by construction, which is the only form that
 	// stays correct as rows are added.
 	var routeOpts []route.Option
+	var lines *route.TeeLines
+	if *f.teeDiscovery {
+		if !*f.providerEnforce || !*f.verifyResponses {
+			logger.Error("-teetls requires -provider-enforce and -verify-responses")
+			os.Exit(1)
+		}
+		lines = route.NewTeeLines(dcap.Config{PCCSBaseURL: *f.pccsURL, CollateralTTL: defaultCollateralTTL}, logger)
+		routeOpts = append(routeOpts, route.WithTeeLines(lines))
+	}
 	checksProviders := false
 	if *f.attestOn {
 		// Hop 3 — which OS images a provider may boot — is decided by the registry where
@@ -630,6 +638,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			records = providerRecords(label, regEnv, *f.providerRegRPC, *f.providerEnforce, logger)
 		}
 		osDecides := records != nil && records.Deployed()
+		if lines != nil && !osDecides {
+			logger.Error("TeeTLS enforcement requires a deployed provider registry")
+			os.Exit(1)
+		}
 		routeOpts = append(routeOpts, route.WithQuoteVerification(
 			newVerifier(label, *f.attestEnforce && !osDecides, *f.pccsURL, defaultCollateralTTL, logger), logger))
 		if *f.runtimeReleases {
@@ -689,7 +701,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		// resolver-grounded signer via the shared proof contract. The same fetcher
 		// works in direct-broker mode — it already talks to Provider.Endpoint, which
 		// the direct resolver sets to the provider URL.
-		coreOpts = append(coreOpts, core.WithResponseVerification(route.NewSignatureFetcher(nil), sig.Recover))
+		coreOpts = append(coreOpts, core.WithResponseVerification(lines.SignatureFetcher(), sig.Recover))
 		logger.Info("response signature verification enabled", "label", label, "direct", directMode, "onchain_grounded", *f.onchainOn)
 	}
 
@@ -738,7 +750,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		// as their model).
 		routerOpts = append(routerOpts, route.WithExtraWarmModels(ep.ServiceType, ep.Tool))
 	}
-	if *f.warmOn && *f.respBind {
+	if *f.warmOn && resolver != nil && *f.respBind {
 		routerOpts = append(routerOpts, route.WithResponseBinding())
 		logger.Info("response binding enabled for providers that advertise it", "label", label)
 	}
@@ -773,20 +785,12 @@ const warmStateMaxAge = 3
 // nothing to assert — no warmer configured, so no sweep data exists — and callers
 // treat a nil func as "always ready".
 //
-// The signal is the last warmer sweep: at least one provider prepared end to end
-// (endpoint resolved, quote verified, on-chain signer read — and in agreement, under
-// -onchain-enforce) and the sweep recent enough to believe. That covers, in one
-// predicate, every reason a freshly started side would fail every request — router
-// catalog unreachable, provider quote endpoints down, chain RPC unreadable — without
-// probing anything itself, so the check costs a mutex and stays safe to call on every
-// poll.
+// Blue/green cutover requires a recent chain sweep with at least one prepared
+// provider. When TeeTLS discovery is enabled its own sweep must also have
+// prepared at least one line. Polling reads both snapshots under one lock.
 //
-// Under -onchain-enforce that last reason is sharper than it reads: a freshly started
-// side has no cached signer readings, so the registry cache's grace window has nothing
-// to fall back on and a chain-RPC outage leaves this predicate false for the outage's
-// duration. Correct — a side that can ground nothing should not be cut over to — but it
-// makes the chain RPC a cutover dependency, not only a request-path one
-// (deploy/phala/blue-green.md).
+// Under -onchain-enforce a freshly started side has no cached signer readings.
+// A chain RPC outage therefore prevents cutover until the chain sweep succeeds.
 //
 // It exists for the blue/green standby probe: with on-chain grounding enforced, a
 // side that cannot read the chain serves nothing, and the deploy must not point
@@ -794,11 +798,27 @@ const warmStateMaxAge = 3
 // deliberately NOT what the container healthcheck asks — see the /healthz vs
 // /readyz split in cmd/gateway.
 func (b *Built) Readiness() func() error {
-	if b.warmInterval <= 0 || b.resolver == nil || b.router == nil {
+	if b.warmInterval <= 0 || b.router == nil {
 		return nil
 	}
 	router, interval := b.router, b.warmInterval
-	return func() error { return readinessFromWarmState(router.WarmState(), interval) }
+	return func() error {
+		chain, tee := router.ReadinessStates()
+		return readinessFromSweeps(chain, tee, interval)
+	}
+}
+
+func readinessFromSweeps(chain route.WarmState, tee *route.WarmState, interval time.Duration) error {
+	if tee == nil {
+		return readinessFromWarmState(chain, interval)
+	}
+	if err := readinessFromWarmState(chain, interval); err != nil {
+		return fmt.Errorf("on-chain providers: %w", err)
+	}
+	if err := readinessFromWarmState(*tee, interval); err != nil {
+		return fmt.Errorf("TeeTLS: %w", err)
+	}
+	return nil
 }
 
 // readinessFromWarmState is the decision Readiness makes, split from the plumbing
@@ -839,7 +859,7 @@ func readinessFromWarmState(s route.WarmState, interval time.Duration) error {
 // requests hit a warm cache; a per-provider failure is logged and skipped, and
 // shutdown (stop) cancels the loop without evicting still-good entries.
 func (b *Built) StartWarmer(logger *slog.Logger) (stop func()) {
-	if b.warmInterval <= 0 || b.resolver == nil || b.router == nil {
+	if b.warmInterval <= 0 || b.router == nil {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())

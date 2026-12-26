@@ -3,7 +3,8 @@ package route
 // providerrecord.go judges what a provider's CVM booted against the 0G Private Computer
 // registry (PCRegistry, 0g-pc-trust): is there a PROVIDER_COMPOSE record for this compose,
 // run by this provider address, in force now. It is the comparison pcverify -provider
-// makes, made here for every provider this process verifies.
+// makes for registered providers. TeeTLS uses a separate, unscoped
+// PROVIDER_TEETLS_COMPOSE record for the forwarder.
 //
 // WHY. Hop 3 pins the guest OS and says nothing about the containers inside it. The
 // compose hash in the quote pins WHICH manifest booted; a record says that manifest was
@@ -84,7 +85,13 @@ const (
 	recordGrace = time.Hour
 )
 
+// A provider-only checker cannot authorize TeeTLS.
+type teeTLSRecordChecker interface {
+	CheckTeeTLSCompose(context.Context, [32]byte) registry.Verdict
+}
+
 type recordKey struct {
+	teeTLS   bool
 	provider [20]byte
 	hash     [32]byte
 }
@@ -94,6 +101,15 @@ func newRecordJudge(c ProviderRecordChecker, logger *slog.Logger) *judge[recordK
 	ask := func(k recordKey) registry.Verdict {
 		ctx, cancel := context.WithTimeout(context.Background(), recordCheckTimeout)
 		defer cancel()
+		if k.teeTLS {
+			checker, ok := c.(teeTLSRecordChecker)
+			if !ok {
+				return registry.Verdict{Outcome: registry.Unknown, Detail: "TeeTLS compose checker unavailable"}
+			}
+			v := checker.CheckTeeTLSCompose(ctx, k.hash)
+			logger.Debug("TeeTLS compose read from the registry", "compose_hash", hex.EncodeToString(k.hash[:]), "outcome", v.Outcome, "detail", v.Detail)
+			return v
+		}
 		v := c.CheckProvider(ctx, k.hash, k.provider)
 		logger.Debug("provider compose read from the registry", "provider", "0x"+hex.EncodeToString(k.provider[:]),
 			"compose_hash", hex.EncodeToString(k.hash[:]), "outcome", v.Outcome, "detail", v.Detail)
@@ -114,6 +130,8 @@ func newRecordJudge(c ProviderRecordChecker, logger *slog.Logger) *judge[recordK
 // recordFacts is what one quote verification established for the record check, kept with
 // the other quote facts so a record — and a cache hit — can be judged again later.
 type recordFacts struct {
+	// Selected by the TeeTLS verification path, never inferred from an address.
+	teeTLS bool
 	// hash is the compose hash the verified quote binds; have is false when its
 	// mr_config_id exposes none.
 	hash [32]byte
@@ -199,8 +217,14 @@ func (r *Router) judgeRecord(address string, f recordFacts, start bool) recordVe
 	if err != nil {
 		return recordVerdict{verdict: VerdictUnavailable, why: []string{err.Error()}}
 	}
-	k := recordKey{provider: provider, hash: f.hash}
-	id := registry.RecordID(registry.KindProviderCompose, registry.PlatformDstack, f.hash, registry.ProviderScope(provider))
+	k := recordKey{hash: f.hash, teeTLS: f.teeTLS}
+	var id [32]byte
+	if f.teeTLS {
+		id = registry.RecordID(registry.KindProviderTeeTLSCompose, registry.PlatformDstack, f.hash, nil)
+	} else {
+		k.provider = provider
+		id = registry.RecordID(registry.KindProviderCompose, registry.PlatformDstack, f.hash, registry.ProviderScope(provider))
+	}
 	v := recordVerdict{recordID: "0x" + hex.EncodeToString(id[:]), key: k}
 	got, ok := r.records.held(k, start)
 	switch {
