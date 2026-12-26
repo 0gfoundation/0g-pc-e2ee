@@ -308,7 +308,9 @@ var mustStayCleartextInResponse = []string{"usage", "model"}
 // the router can substitute the served model back to the alias the client asked
 // for, and the resulting un-authenticated `model` is a known, documented
 // trade-off (see DefaultUnboundFields' TODO(model-binding)). `usage` has no such
-// justification — nothing downstream needs to rewrite it.
+// justification — nothing downstream needs to rewrite it. The tool profile has no
+// `model`; it names the tool in `tool` and binds that through profileSpec.bound
+// (SPEC §7.8).
 var mustStayBoundInResponse = []string{"usage"}
 
 // validateResponseUnboundFields rejects an unbound set that would strip the
@@ -370,8 +372,8 @@ func validateResponseUnboundFieldsFor(p Profile, unbound []string) error {
 	}
 	// The profile's bound scalar fields (see profileSpec.bound).
 	for _, f := range spec.bound {
-		if slices.Contains(unbound, f) {
-			return fmt.Errorf("%q must stay bound for the %s profile: the receiver keys a check off it, so an unbound one could be rewritten in transit with Open still succeeding", f, p)
+		if slices.Contains(unbound, f.name) {
+			return fmt.Errorf("%q must stay bound for the %s profile: the receiver keys a check off it, so an unbound one could be rewritten in transit with Open still succeeding", f.name, p)
 		}
 	}
 	// And the fields a required quantity is LOCATED in, which is the same trap
@@ -390,6 +392,14 @@ func validateResponseUnboundFieldsFor(p Profile, unbound []string) error {
 		for _, loc := range q.locators {
 			if slices.Contains(unbound, loc.field) {
 				return fmt.Errorf("%q must stay bound for the %s profile: it locates %s, and an unbound field is outside the AAD, so a router could restate the billed quantity with the client's Open and the §8 verification both still passing", loc.field, p, q.what)
+			}
+		}
+	}
+	// Last, so a field with a reason of its own is refused with that reason.
+	if spec.unboundAllowed != nil {
+		for _, f := range unbound {
+			if !slices.Contains(spec.unboundAllowed, f) {
+				return fmt.Errorf("%s-profile frame declares %q unbound; only %s may be", p, f, quotedList(spec.unboundAllowed))
 			}
 		}
 	}
@@ -545,6 +555,11 @@ func validateResponseSealedFieldsForFrame(p Profile, frame Response, fields []st
 	if err != nil {
 		return err
 	}
+	if spec.exactNames {
+		if err := validateResponseNamesExact(p, spec, "response frame", frame); err != nil {
+			return err
+		}
+	}
 	// The profile's protected fields, first and for every profile: they are a
 	// property of the field, not of the shape or of whether the profile is
 	// frame-typed at all.
@@ -570,10 +585,17 @@ func validateResponseSealedFieldsForFrame(p Profile, frame Response, fields []st
 		return err
 	}
 	// The profile's bound scalar fields stay cleartext too: sealed, they would
-	// vanish from the half the receiver compares.
+	// vanish from the half the receiver compares. A required one must also be
+	// there to compare — on every frame, so the check does not hang on `final`,
+	// which the sealer chooses.
 	for _, f := range spec.bound {
-		if slices.Contains(fields, f) {
-			return fmt.Errorf("%s-profile frames must keep %q cleartext: the receiver keys a check off it", p, f)
+		if slices.Contains(fields, f.name) {
+			return fmt.Errorf("%s-profile frames must keep %q cleartext: the receiver keys a check off it", p, f.name)
+		}
+		if f.required {
+			if _, err := cleartextString(p, frame, f.name); err != nil {
+				return err
+			}
 		}
 	}
 	rule := spec.responseFrames
@@ -1029,6 +1051,13 @@ func (rs *ResponseSealer) SealFrame(frame Response, sealedFields []string, final
 	if err := setResponseE2EE(out, e2ee); err != nil {
 		return nil, err
 	}
+	// Before the AAD and before Seal advances the sequence, so a refused frame
+	// leaves the sealer usable. The bound counts nothing of the ciphertext.
+	if spec, err := rs.profile.spec(); err == nil && spec.exactNames {
+		if err := validateToolCleartextSize(rs.profile, "response frame", out, fieldTrace); err != nil {
+			return nil, err
+		}
+	}
 
 	aad, err := aadFromEnvelope(out)
 	if err != nil {
@@ -1075,6 +1104,25 @@ func NewResponseOpenerFor(profile Profile, clientEphPriv crypto.PrivateKey, firs
 	return newResponseOpener(profile, clientEphPriv, firstFrame, nil)
 }
 
+// checkResponseFrameFirst runs, on a profile with exactNames (tool), the checks
+// that bound a response frame and its `_e2ee` member names, before anything
+// decodes `_e2ee`: decoded first, a frame carrying millions of entries in a
+// list such as `sealed_fields` costs tens of times its size before the bound
+// refuses it. Every opener entry point runs it first.
+func checkResponseFrameFirst(p Profile, frame Response) error {
+	spec, err := p.spec()
+	if err != nil {
+		return err
+	}
+	if !spec.exactNames {
+		return nil
+	}
+	if err := validateToolCleartextSize(p, "response frame", frame, fieldTrace); err != nil {
+		return err
+	}
+	return validateE2EEKeysExact(frame)
+}
+
 // newResponseOpener sets up the receive context in base mode, or in mode_psk
 // keyed by psk when psk is non-nil (the response binding, §7.6).
 func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFrame Response, psk []byte) (*ResponseOpener, error) {
@@ -1086,6 +1134,9 @@ func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFr
 	// opener would accept a result anyone holding client_eph_pub sealed.
 	if psk == nil && spec.requiresBind() {
 		return nil, fmt.Errorf("%s-profile responses are always bound (§7.6): open with the request's binding value", profile)
+	}
+	if err := checkResponseFrameFirst(profile, firstFrame); err != nil {
+		return nil, err
 	}
 	e2ee, err := firstFrame.E2EE()
 	if err != nil {
@@ -1117,6 +1168,9 @@ func newResponseOpener(profile Profile, clientEphPriv crypto.PrivateKey, firstFr
 // decrypted). Frames MUST be opened in seal order — the underlying AEAD sequence
 // increments per frame, so an out-of-order or missing frame fails.
 func (ro *ResponseOpener) OpenFrame(frame Response) (Response, error) {
+	if err := checkResponseFrameFirst(ro.profile, frame); err != nil {
+		return nil, err
+	}
 	e2ee, err := frame.E2EE()
 	if err != nil {
 		return nil, err
@@ -1186,6 +1240,14 @@ func (ro *ResponseOpener) OpenFrame(frame Response) (Response, error) {
 		}
 		out[k] = v
 	}
+	// Again on the opened frame: a sealed field is visible only now.
+	if spec, err := ro.profile.spec(); err != nil {
+		return nil, err
+	} else if spec.exactNames {
+		if err := validateResponseNamesExact(ro.profile, spec, "opened response", out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
@@ -1229,6 +1291,9 @@ func OpenResponse(clientEphPriv crypto.PrivateKey, resp Response) (Response, err
 // is not a lesser response; it is a stream fragment presented as a whole
 // response, which is a truncation whether or not it was meant as one.
 func OpenResponseFor(profile Profile, clientEphPriv crypto.PrivateKey, resp Response) (Response, error) {
+	if err := checkResponseFrameFirst(profile, resp); err != nil {
+		return nil, err
+	}
 	e2ee, err := resp.E2EE()
 	if err != nil {
 		return nil, err

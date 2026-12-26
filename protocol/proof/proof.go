@@ -68,7 +68,15 @@ func BindingHash(aad, ct []byte) [32]byte {
 // signing time: the broker replaces the sealed request with its plaintext before
 // forwarding, so it must compute reqH here at unseal time and stash the 32 bytes,
 // then combine it with the response hash later via SignedTextE2EEFromHashes /
-// NewStreamBinderFromReqHash.
+// NewStreamBinderFromReqHash. wire.OpenRequestForWithBinding returns the same
+// hash from the open itself, reusing its AAD and ciphertext rather than
+// decoding the envelope again.
+//
+// It computes the AAD and does not know the profile, so it applies no size
+// bound: on the tool profile, call it only on a message that has passed a
+// bounded check — after wire.OpenRequestFor at unseal time, after the response
+// opener, wire.CheckToolRequest or wire.MatchToolResponse, or on a message this
+// party sealed itself (SPEC §7.8).
 func FrameBindingHash(env map[string]json.RawMessage) ([32]byte, error) {
 	aad, ct, err := wire.FrameBinding(env)
 	if err != nil {
@@ -83,6 +91,8 @@ func FrameBindingHash(env map[string]json.RawMessage) ([32]byte, error) {
 // both envelopes at verify time) uses this; a signer that no longer holds the
 // request envelope uses SignedTextE2EEFromHashes instead. Both funnel through the
 // same assembly, so the signed bytes cannot diverge.
+//
+// It computes both AADs: on the tool profile, see the package doc (SPEC §7.8).
 func SignedTextE2EE(reqEnv, respEnv map[string]json.RawMessage) (string, error) {
 	reqH, err := FrameBindingHash(reqEnv)
 	if err != nil {

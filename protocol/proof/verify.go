@@ -23,6 +23,9 @@ type RecoverFunc func(text string, sig []byte) (addr string, err error)
 //
 // reqEnv is the sealed request envelope the client sent; respEnv is the sealed
 // response frame it received.
+//
+// It computes both AADs: on the tool profile, call it only after the bounded
+// checks (wire.MatchToolResponse at a router; see the package doc, SPEC §7.8).
 func (sig ChatSignature) VerifyE2EE(reqEnv, respEnv map[string]json.RawMessage, expectedSigner string, recover RecoverFunc) error {
 	want, err := SignedTextE2EE(reqEnv, respEnv)
 	if err != nil {

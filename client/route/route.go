@@ -239,6 +239,9 @@ type Router struct {
 	// object's caches, transport and verifier against one host while still
 	// getting the upstream path wrong, which is exactly what it did.
 	warmServiceTypes []string
+	// extraWarm are warmed too, but are not what readiness is about
+	// (WithExtraWarmModels).
+	extraWarm []extraWarmList
 	// extraSensitiveFields are fields the operator adds to the withheld set, on
 	// top of whatever the request's service type already withholds. See
 	// WithSensitiveFields for why it adds rather than replaces.
@@ -368,6 +371,40 @@ func WithWarmServiceTypes(types ...string) Option {
 		}
 		if len(out) > 0 {
 			r.warmServiceTypes = out
+		}
+	}
+}
+
+// extraWarmList is one catalog listing the warmer reads besides its service
+// types: the providers of serviceType serving canonicalID.
+type extraWarmList struct {
+	serviceType string
+	canonicalID string
+}
+
+// WithExtraWarmModels adds, under serviceType, the providers of each of
+// canonicalIDs (the catalog's canonical_id; a tool's is its name), which the
+// warmer prepares as it does the others but leaves out of what it reports: a
+// provider found only under them counts in neither WarmState (so not in
+// readiness) nor the warmer's own counters and ready-providers gauge (the
+// quote, provider-record and on-chain metrics still count it, as any
+// provider's), and a failure to list them does not fail a sweep. They are
+// listed and prepared only after the sweep has published its result (WarmState
+// and the ready-providers gauge), so readiness never waits on them, and a
+// shutdown while they are prepared leaves that result standing. Only entries
+// whose canonical_id is the one asked for are taken, whatever else the catalog
+// returns. The gateway's server tools are
+// such: a gateway whose chat providers are all down is not ready because a
+// tool's provider is fine, and readiness is what it was without them. Only the
+// ids named are warmed, not every provider of serviceType. Empty values are
+// ignored; calls add to each other, each list once.
+func WithExtraWarmModels(serviceType string, canonicalIDs ...string) Option {
+	return func(r *Router) {
+		for _, id := range canonicalIDs {
+			l := extraWarmList{serviceType: serviceType, canonicalID: id}
+			if serviceType != "" && id != "" && !slices.Contains(r.extraWarm, l) {
+				r.extraWarm = append(r.extraWarm, l)
+			}
 		}
 	}
 }
@@ -1203,6 +1240,15 @@ type routeCandidates struct {
 }
 
 func (c *routeCandidates) Len() int { return len(c.providers) }
+
+// Preview implements core.CandidatePreviewer: candidate i as the route preview
+// gave it, nothing fetched, so core.WithCandidateFilter's filter can refuse it
+// before its key or quote is. Address, RouterProviderIdentity and Model are
+// what materialize puts in the same fields.
+func (c *routeCandidates) Preview(i int) core.Provider {
+	prov := c.providers[i]
+	return core.Provider{Address: prov.Address, RouterProviderIdentity: prov.ProviderIdentity, Model: prov.CanonicalID}
+}
 
 // EncryptedTransit implements core.TransitCandidates: the preview's
 // encrypted_transit ("" when the router sent none).
@@ -2276,6 +2322,14 @@ func previewPayload(withheld map[string]struct{}, ep endpoint.Endpoint, req wire
 	// of its own, and the router needs it to route.
 	serviceTypeJSON, _ := json.Marshal(ep.ServiceType)
 	payload["service_type"] = serviceTypeJSON
+	// A tool row names its tool to the preview as the model, which is how the
+	// router ranks a tool's providers (its model_id is the tool's name). Only
+	// here: the sealed request names it in `tool` and carries no `model`
+	// (contract v2 §3.1), so a caller's `model` is never what this says.
+	if ep.Tool != "" {
+		toolJSON, _ := json.Marshal(ep.Tool)
+		payload["model"] = toolJSON
+	}
 	// api_format selects the SURFACE within that service type, for the one service
 	// type that has two: `chatbot` answers /v1/chat/completions and /v1/messages,
 	// and only this field tells the router which pool to rank. Without it an

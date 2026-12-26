@@ -269,6 +269,7 @@ func TestProfileDefaults(t *testing.T) {
 		// mandatory field optional.
 		wire.ProfileEmbedding: {request: []string{"input", "user"}, response: []string{"data"}},
 		wire.ProfileDecisions: {request: []string{"state", "questions"}, response: []string{"answers"}},
+		wire.ProfileTool:      {request: []string{"input"}, response: []string{"output"}},
 	}
 
 	profiles := wire.Profiles()

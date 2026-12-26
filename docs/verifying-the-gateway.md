@@ -471,8 +471,9 @@ the verified quote — against the broker's signed release provenance, and
 `running_broker` / `running_release` name it. `not_checked` there (no runtime record)
 means the broker is the image `containers` lists, which only the registry record judges.
 A gateway run with `-provider-enforce` seals only to providers both verdicts pass (a
-runtime `not_checked` counts only beside a `provider_record` `pass`); the deployed one
-does not, so a `no_match` in either did not stop it from sealing to that provider.
+runtime `not_checked` counts only beside a `provider_record` `pass`). The staging gateway
+does. The mainnet one does not, so a `no_match` in either did not stop it from sealing to
+that provider.
 Alongside them, `pcverify` reports what would still have to change in a manifest
 (unpinned images, `privileged`, host mounts) precisely because admitting a compose is not
 endorsing every line of it.

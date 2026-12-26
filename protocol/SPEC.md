@@ -10,7 +10,8 @@ MUST agree on it. Keywords MUST / SHOULD / MAY per RFC 2119.
 > attestation binding, **field-level request sealing (E2E confidentiality of the
 > sensitive fields)**, **response sealing**, and **response-signature
 > verification**, for the **chat**, **image**, **anthropic**, **speech**,
-> **embedding**, **decisions** and **async-image** request profiles (§5.1).
+> **embedding**, **decisions**, **tool** and **async-image** request profiles
+> (§5.1).
 > Candidate scoring is the router's own internal concern
 > (surfaced through its candidate API), not part of this protocol.
 >
@@ -274,7 +275,12 @@ signed-text format.)
 | `speech` | `/v1/audio/transcriptions` (JSON-ified, §5.3) | `file_base64`, **and `filename` / `language` / `prompt` whenever present** | `response_format` ∈ {`json`, `verbose_json`} (§5.3.2); `stream` = `false` **when present** (§5.3.3) | `file_base64`, `filename`, `language`, `prompt` | `text`, **and `segments` / `words` / `language` whenever present** (§7.3) |
 | `embedding` | `/v1/embeddings` | `input` | — | `input`; *not yet required:* `user` | `data` (§7.4) |
 | `decisions` | `/v1/decisions` | `state`, `questions` | — | `state`, `questions` | `answers` (§7.7) |
+| `tool` | `/v1/tools/run` | `input` | —¹ | `input` | `output` (§7.8) |
 | `async-image` | `/v1/async/images/generations` (result returned by `GET /v1/async/jobs/{id}`) | `prompt` **and `_bind`** | `response_format` = `b64_json` (§7.1) | `prompt`, `_bind`; *not yet required:* `user` | `data`, `_bind` (§7.5) |
+
+¹ Nothing is pinned, but the request's `tool` must be present, cleartext and
+bound (§7.8): a required field with no fixed value, which is not what "pinned"
+means here.
 
 A **pinned cleartext field** is one that stays readable but may hold only a
 **permitted value** in a sealed request — one value, or a small set of them
@@ -416,6 +422,7 @@ to the §8.2 corollary:
 | the top-level field CONTAINING a billable value, when a profile nests one — Anthropic's `message` (§7.2 rule 4) | no — the router bills on what is inside it | **no** — same reason as `usage`, one level down |
 | **any field a profile's required cleartext quantity is LOCATED in** — speech's `usage` *and* its top-level `duration` (§7.3) | **no** — refused explicitly, because with ALTERNATIVE locators it is not otherwise fail-closed: a frame may seal `duration` and still satisfy §7.3 through a cleartext `usage.seconds`, leaving the sealed value invisible and the agreement rule uncheckable by the receiver (see below) | **no** — same reason as `usage`, one level UP. The `usage` row above is a NAME, so it says nothing about a quantity that is not nested in it |
 | `model` | no — the router attributes on it | yes — the router rewrites the alias back; the resulting value is *not* authenticated (a known trade-off, see §9 and `DefaultUnboundFields`) |
+| `tool` (tool profile, request and response) | no — the router routes and attributes on it | **no** — it says which tool runs and which ran, and the receiver checks the two match (§7.8) |
 | `x_0g_trace` | n/a — router-injected | yes — nothing may trust it (§8.2) |
 
 **The rows above are field NAMES, and that is a trap for a profile that nests.**
@@ -820,7 +827,7 @@ The response is **field-level, symmetric with the request**: the enclave seals
 only the sensitive fields (chat profile: **`choices`** — the generated content
 and per-choice `finish_reason`; image profile: **`data`** — the generated
 images; embedding profile: **`data`** — the vectors, §7.4; decisions profile:
-**`answers`**, §7.7; speech profile:
+**`answers`**, §7.7; tool profile: **`output`**, §7.8; speech profile:
 **`text`** and its conditional siblings, §7.3; anthropic profile: **a field per
 event shape** — §7.2), and leaves the rest cleartext so the router can bill
 on them. Cleartext response fields (`usage`, `model`, `id`, `created`,
@@ -974,7 +981,7 @@ every event payload:
 | `ping` | — | `type` | |
 | `error` | `error` | `type` | **yes** |
 
-† `model` is cleartext but **`unbound`**, like every other profile — the router
+† `model` is cleartext but **`unbound`**, as on every profile but `tool`, which defines none (§7.8) — the router
 rewrites the served model back to the alias the caller asked for, and the
 resulting value is not authenticated (§5.2, `DefaultUnboundFields`). Do not bind
 it: a broker that did would fail the client's `Open` on every response the router
@@ -1354,7 +1361,7 @@ envelope's own fields are inside the AAD:
   enclave at completion. It lives inside `_e2ee`, which is bound, so nothing can
   extend it later; the router injects `x_0g_trace` on completed polls, so a frame
   without it fails to open on the first traced poll. `model` is unbound as on
-  every sealed response (§5.2). A receiver MUST refuse a frame that declares any
+  every sealed response but `tool`'s, which has none (§5.2, §7.8). A receiver MUST refuse a frame that declares any
   other field unbound: `jobId` and `status` are what its checks key off.
 - **Which job.** The receiver MUST require `status == "completed"` and `jobId`
   equal to the broker-assigned id it is polling. Both are bound, so the AEAD
@@ -1442,7 +1449,7 @@ sequence); it replaces the whole stream, starting at the first frame.
 
 The response binding closes this. It applies to every profile: optional, per
 request, on the synchronous ones (chat, anthropic, image, speech, embedding,
-decisions), and
+decisions, tool), and
 mandatory on async-image, whose stateless sender has nothing else to tie a
 result to its request (§7.5.1).
 
@@ -1529,6 +1536,195 @@ envelope: it would bill the ciphertext's size rather than the input's.
 **What stays visible**: `model`, and through `usage.input_tokens` the length of
 the state and questions together — the same floor every profile has.
 
+### 7.8 Tool responses
+
+A tool request (`POST /v1/tools/run`) has an enclave run a server-side tool, such
+as a web search. One profile covers every tool: `tool` names the tool, `input`
+is its arguments and `output` its result, both JSON whose shape the tool defines
+and this protocol does not read. The profile defines no `model` field, and this
+library neither requires nor refuses one. A sender SHOULD seal a tool request
+with an empty unbound set rather than `DefaultUnboundFields`: every cleartext
+field is then bound, so an intermediary that adds one (a `model`, say) makes the
+enclave's `Open` fail instead of handing it a request the caller never sent.
+
+```json
+{ "tool": "web-search", "input": { "query": "…" } }
+```
+
+`input` is the whole request payload and is always sealed. Nothing is pinned.
+
+**The request's `tool` MUST be present, cleartext and bound.** It is a non-empty
+string, never sealed (the router routes on it) and never listed in
+`unbound_fields`. The sender refuses to seal a request that breaks this, and the
+enclave refuses to open one (`OpenRequestFor`). Being inside the AAD, it cannot
+be changed in transit: a router that sends the sealed input to a different tool
+makes the enclave's `Open` fail. The router MUST NOT rewrite it.
+
+There is no streaming shape: the response is one frame, marked `final`, with
+`output` sealed whole, signed under `zg-sig-v1/e2ee-ct` (§8.1):
+
+```json
+{
+  "tool": "web-search",
+  "usage": { "units": 1 },
+  "_e2ee": { "v": 1, "enc": "…", "sealed_fields": ["output"],
+             "unbound_fields": ["x_0g_trace"], "final": true, "ciphertext": "…" }
+}
+```
+
+**The response's `tool` MUST be present, cleartext and bound**, under the same
+rule: every frame carries it as a non-empty string, never sealed, never listed in
+`unbound_fields`. The enclave writes the name of the tool it ran. An intermediary
+MUST NOT rewrite it.
+
+**The receiver MUST compare the response's `tool` with the request's, and refuse
+the response if they differ.** With the request's `tool` bound, a router can no
+longer redirect a request; the comparison is the backstop against an enclave that
+answers as a different tool, or a caller that matches a response to the wrong
+request. A frame opener is not told what was requested, so the comparison is the
+caller's: the reference library offers it as `MatchToolResponse`, which needs no
+key and takes either message sealed or opened. On a sealed message it also runs
+every key-free check listed below, so a router can call it before billing; it
+does not verify the §8 signature.
+
+**Names are exact.** A party handling a tool-profile message MUST refuse one
+carrying a name that differs from one of these only in case:
+- an `_e2ee` member of either a request or a response (`v`, `kem_id`, `key_id`,
+  `signer_addr`, `client_eph_pub`, `enc`, `sealed_fields`, `unbound_fields`,
+  `final`, `ciphertext`): `Unbound_fields`, and also `FINAL` on a request;
+- a top-level field, sealed or not: `tool`, `input`, `_bind` and `_e2ee` on the
+  request, `tool`, `output`, `usage`, `x_0g_trace` and `_e2ee` on the response;
+- `units` inside `usage` (`Units`).
+
+The checks read names exactly, and so does the AAD; a decoder that matches names
+case-insensitively, as Go's struct decoding does, may read the other spelling.
+With `unbound_fields` and `Unbound_fields` both in `_e2ee`, a frame could free
+`tool` and `usage` from the AAD while its checks see only `x_0g_trace`; with
+`units` and `Units` both in a signed `usage`, a router decoding into a struct
+would bill on a number no check saw. A name this section does not define is not
+affected. The other profiles have the same gap and do not yet refuse it.
+
+**`_e2ee` repeats no member.** A party handling a tool-profile message MUST
+refuse one whose `_e2ee` carries a member name more than once, defined here or
+not, whatever the values. Decoders differ on what a repeated member means: some
+decode the second over what the first left, where a `null` entry in a list, or a
+`null` for a string, changes nothing. With
+`"unbound_fields":["x_0g_trace"]` followed by `"unbound_fields":[null]`, the
+checks could see the trace as unbound, and leave it out of the bound below,
+while the AAD covers it. The other profiles do not refuse it.
+
+**Cleartext is bounded.** A sealed tool request or response frame MUST carry at
+most 16 KiB outside its `ciphertext`: every top-level name and its value as
+parsed, and `_e2ee` without its ciphertext. A response's `x_0g_trace` is left
+out of the count only when the frame's `unbound_fields` lists it; a bound trace
+is in the AAD and counts like any other field. A conforming message has well
+under 1 KiB there. Every party enforces it — sender, enclave, client and
+router — before it computes the AAD, because the AAD's canonical form takes
+time that grows faster than linearly with the members of an object, and a
+router runs the checks on the caller's input. The §8 binding hash computes the
+AAD as well and is the same for every profile, so it does not apply the bound:
+on the tool profile a party MUST NOT compute a request's or frame's binding
+hash (or verify a signature over it) before that message has passed a bounded
+check run by that same party: for a message it built itself, its sealer
+(`SealRequestFor`, `ResponseSealer.SealFrame`); for a message it received, its
+own check — `OpenRequestFor` at the enclave (or `OpenRequestForWithBinding`,
+which returns the request's binding hash from that open), `OpenResponseFor` or
+`ResponseOpener.OpenFrame` at the client, `CheckToolRequest` and
+`MatchToolResponse` at a router. A receiver never counts another party's
+sealer: it cannot know one ran. The count is over the bytes of each value as received (whitespace
+included), so a party that re-serializes a message may count differently near
+the bound; conforming messages are far from it.
+
+**Members are bounded before decoding.** A party that receives a sealed tool
+request or response frame as bytes MUST, before it decodes them, refuse a message
+that is not a JSON object or that has more than 16384 top-level members,
+counted on the bytes (`CheckToolMembers`). A repeated name counts each time it
+appears. The cleartext bound above is counted after decoding, where a repeated
+name is kept once: without this count, a message repeating one name thousands of
+times passes that bound at one party and fails at another that counts the bytes,
+and decoding millions of small members costs many times the message's size
+before any bound runs. A message without repeated names is not affected: each
+member it keeps counts at least one byte toward the 16 KiB and at most one name
+is empty, so more than 16384 distinct members never pass the cleartext bound.
+`CheckToolRequest`, `MatchToolResponse` and `OpenRequestFor` take a decoded
+message and cannot apply this count; a party runs it on the bytes it decoded
+from.
+
+A router that checks a frame and then adds `x_0g_trace` SHOULD add it only when
+the frame's `unbound_fields` lists it: added to a frame that binds it, the trace
+changes the AAD and the client refuses the frame. A router also knows the
+provider a request is routed to, and can compare the request's `key_id` and
+`signer_addr` with that provider's attested key and signer; `CheckToolRequest`
+is not told them and does not.
+
+**Parse once, last key wins.** A message may repeat a top-level name. The
+reference library reads a message into a map, where the last occurrence wins, and
+every check and the AAD then see that one. A party that routes or bills on the
+raw bytes MUST read them the same way, or it can act on a `tool` the checks never
+saw. Inside a bound value, `usage` included, a repeated name has no canonical
+form, so the AAD cannot be computed and the message is refused.
+
+**A ciphertext must be long enough to open.** The opened plaintext is a JSON
+object whose names are exactly `sealed_fields`, so it is at least as long as
+that object with one-byte values (`{"input":0}` is 11 bytes). A ciphertext
+shorter than that plus the 16-byte AEAD tag opens under no key, and the
+key-free checks refuse it. Each name is counted at its shortest JSON string:
+U+FFFD at one byte (a decoder that replaces invalid UTF-8 makes it of a single
+byte), `"`, `\` and U+0008, U+0009, U+000A, U+000C and U+000D (`\b \t \n \f
+\r`) at two, the rest of U+0000–U+001F at six (`\u00XX`), and every other
+character, U+007F and above included, at its UTF-8 bytes, plus the two
+quotes. The floor is then exactly the shortest plaintext that opens.
+
+**A request must be answerable.** The sender MUST NOT seal, and the enclave MUST refuse, before it runs the
+tool, a request whose `key_id` is not base64url of 8 bytes, whose `signer_addr`
+is not `0x` and 40 hex digits, or whose `client_eph_pub` is not an X25519 key a
+response can be sealed to (32 bytes, not a low-order point). It could open such a
+request but never answer it, and the caller's mistake would surface as the
+provider's failure.
+
+**`unbound_fields` may name `x_0g_trace` and nothing else.** An enclave behind a
+router that adds a trace MUST declare it, or the first traced response fails to
+open. A receiver MUST refuse a frame that declares any other field unbound.
+
+**`usage.units` is the billable count and MUST be a cleartext non-negative whole
+number on the final frame**, under §7.1's rules: absent, null, negative or
+fractional is refused. The enclave writes it. No party may estimate a missing
+one: a router sees neither the input nor the output, so it has nothing to
+estimate from. **Zero is valid**, and means the tool ran and there is nothing to
+charge for. What a unit is, and the most one call may report, are each tool's own
+rules; this protocol sets no upper limit.
+
+**An intermediary can check the request without a key**, before it forwards
+it: the reference library's `CheckToolRequest` refuses every request the
+enclave's `OpenRequestFor` would refuse for its form and that can be told without
+the enclave's private key — names, a repeated `_e2ee` member, `_e2ee` member types, `v`, `kem_id`, the `enc`
+and `ciphertext` encodings, an `enc` no key could set up with, a ciphertext
+too short to open (above), an unanswerable request (above), the sealed
+set, a cleartext `input` or `_bind`, a missing, empty or unbound `tool`, a sealed
+field also in cleartext, and an AAD that cannot be computed. What only the
+enclave can tell — decryption, the decrypted fields, whether `key_id` and
+`signer_addr` name it — is left to it.
+
+**An intermediary can check the response without a key.** §8 hashes only what is on
+the wire, so a router holding the request it sent and the response it received can
+check the frame, verify the signature, and then read `tool` and `usage.units` and
+act on them. The signature vouches for a field only while that field is bound,
+and says nothing about whether the frame follows this section. The intermediary
+MUST therefore check, first — before it computes the signature's hashes (the
+size rule above) and before acting on either value — what the client's opener
+checks before it decrypts: `_e2ee` member names (none repeated) and types, `v` is 1, `enc` is a key the opener
+can set up with, `ciphertext` is unpadded base64url and not too short to open,
+the AAD can be computed, `unbound_fields` names
+nothing but `x_0g_trace`, `sealed_fields` includes `output` and neither `tool`
+nor `usage`, no sealed field is also in the cleartext, `final` is true, names are
+exact as above, `tool` equals the request's, and `usage.units` is valid as above.
+`MatchToolResponse` runs all of these, and `CheckToolRequest` on the request. Otherwise it could charge for a
+frame the client then refuses. `x_0g_trace` itself is never authenticated (§8.2).
+
+**What stays visible**: `tool`, i.e. which tool was called, `usage.units`, and
+the sizes of the two ciphertexts. For `web-search` the units also tell a router
+whether the search found anything.
+
 ## 8. Response signature
 
 Each response carries a TEE signature that authenticates it as the enclave's
@@ -1602,7 +1798,10 @@ NOT be `unbound` — a router-injected `x_0g_trace` is unauthenticated by
 construction. Note that **response billing does not rely on this signature**: fee
 settlement uses a separate on-chain-verified TEE signature over the fee tuple
 (`0g-serving-broker` settlement path), so §8 exists for response authenticity and
-the client/auditor's content check, not for the router to bill on.
+the client/auditor's content check, not for the router to bill on. The `tool`
+profile is the exception on the router's side: what the router charges the
+caller for a tool call rests on `usage.units`, so it verifies this signature
+before charging — after `MatchToolResponse` has passed (§7.8). On-chain settlement with the provider is unchanged.
 
 Verification MUST be fail-closed. The signed-text format and binding are defined
 once, byte-for-byte, in the shared `protocol/proof` package (imported by both the
@@ -1659,6 +1858,12 @@ self-consistent. (An initial recovery KAT against a broker go-ethereum signature
 is already in `client/sig`; the full shared fixture is tracked with
 `0g-serving-broker` #615.)
 
+The `tool` profile MUST have a signature KAT of its own, because its response
+declares a different unbound set from the other profiles' (§7.8): the fixture
+declares `["x_0g_trace"]` alone and the request's `tool` is bound, so changing
+the request's `tool`, the response's `tool` or `usage.units` changes the signed
+text, and adding `x_0g_trace` does not.
+
 ## 11. Replay & out of scope
 
 **Replay (client-side, per the design doc):** the client SHOULD include a
@@ -1711,6 +1916,15 @@ other, that party's column is the load-bearing one.
 | final frame carries the profile's billable cleartext — speech: `usage.seconds` OR top-level `duration`, written by the enclave even when the upstream omitted it (§7.3) | yes | **yes — client**, and more load-bearing than the image row. A router with no usage block on this endpoint estimates from the transcript text, which sealing makes empty, so it falls through to a flat constant: the omission does not under-bill quietly, it bills a fabricated number nothing downstream can distinguish from a real one |
 | final frame carries the profile's billable cleartext — embedding: `usage.prompt_tokens`, written by the enclave even when the upstream omitted it (§7.4) | yes | **yes — client**. Same shape as the speech row and for the same reason, one step worse: a router with no usage block here has nothing in the RESPONSE to estimate from (no text is echoed back), so it estimates from the request's `input` — which this profile seals — and floors to a constant. The enclave meanwhile holds the decrypted input and bills the provider accurately, so the two sides transact the same request at different prices. The sender's column is not sufficient on its own for the reason every row in this table exists: a third-party enclave that skips it produces a frame only the client can refuse |
 | final frame carries the profile's billable cleartext — decisions: `usage.input_tokens`, written by the enclave even when the upstream omitted it (§7.7) | yes | **yes — client**. The embedding row's reason, the other way round: a router with no usage here estimates from the raw request body, which is the sealed envelope, so it bills the ciphertext's size rather than the input's |
+| final frame carries the profile's billable cleartext — tool: `usage.units`, zero included (§7.8) | yes | **yes — client**, and a router that bills on it. Nothing may estimate a missing count: neither the input nor the output is visible outside the enclave |
+| tool: every request carries `tool`, neither sealed nor unbound (§7.8) | yes | **yes — enclave** (`OpenRequestFor`). Unbound, a router could send the sealed input to another tool and `Open` would still succeed |
+| tool: every response frame carries `tool`, neither sealed nor unbound, and frees nothing but `x_0g_trace` (§7.8) | yes | **yes — client**, and a router that acts on `tool` or `usage.units`. Presence is a rule of its own: an absent field is neither sealed nor unbound, so those two rules pass without it |
+| tool: the response's `tool` equals the request's (§7.8) | enclave writes the tool it ran | **yes — client and router** (`MatchToolResponse`), the router before it bills. A frame opener does not know what was requested |
+| tool: `_e2ee` member names, top-level field names and `usage.units` are exact, no case variants, and `_e2ee` repeats no member (§7.8) | yes | **yes — enclave, client and router** (`OpenRequestFor`, the response opener, `CheckToolRequest`, `MatchToolResponse`). Otherwise the checks and the AAD, or the checks and a router's decoder, can read different values |
+| tool: a request the enclave would refuse for its form, without needing its key (§7.8) | yes | **router** (`CheckToolRequest`) before it forwards; the enclave refuses it anyway |
+| tool: a request is answerable — `key_id`, `signer_addr` and `client_eph_pub` well formed (§7.8) | yes | **yes — enclave** (`OpenRequestFor`), before running the tool; the router too (`CheckToolRequest`) |
+| tool: at most 16 KiB of a sealed message outside its ciphertext (and an unbound trace) (§7.8) | yes | **yes — every party** (both sealers, both openers, `CheckToolRequest`, `MatchToolResponse`), before the AAD is computed |
+| tool: a sealed message received as bytes is a JSON object with at most 16384 top-level members, repeated names counted (§7.8) | yes (a sealer repeats no name) | **yes — every receiver** (`CheckToolMembers`), before it decodes the message |
 | where a billable cleartext has ALTERNATIVE locators, a frame carrying both states the same value — speech (§7.3) | **yes — sealer**, the only side that can compare both against the audio it measured | client (it can detect the disagreement, but not which locator is honest). The sealer's column is load-bearing because the two readers differ: a client opening one locator while a router bills the other would silently transact on different numbers for one response |
 | a conditionally sealed RESPONSE field is sealed when the frame carries it — speech: `segments` / `words` / `language` (§7.3) | yes | **yes — client**. A field still in the received cleartext was never sealed, and that is the receiver's only evidence: a router forwards such a frame unremarkably and the transcript rides through it in the clear. Same shape as the request side's conditional payload field, direction reversed |
 | a required quantity's LOCATOR field is neither sealed nor `unbound` — speech's `duration` as well as its `usage` (§5.2 table) | yes | **yes — client**, on every frame. The floor list is the name `usage`, so nothing else in this document reaches a top-level `duration`: derive the rule from the profile's locators rather than from names. The SEALED half is not redundant with the presence check once a quantity has alternatives — see §5.2 |

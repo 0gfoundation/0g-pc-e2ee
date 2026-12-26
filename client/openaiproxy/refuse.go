@@ -1,6 +1,10 @@
 package openaiproxy
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+)
 
 // RefuseUnread writes a gateway-origin error (WriteError) for a request whose
 // body the handler is not going to read, and closes the connection when that
@@ -29,8 +33,31 @@ import "net/http"
 // of routes it does not serve. Pinned by TestRefuseUnread_* and
 // TestLimitInFlight_ShedDoesNotWaitForTheBody.
 func RefuseUnread(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	closeUnread(w, r)
+	WriteError(w, status, "gateway", msg)
+}
+
+// closeUnread is RefuseUnread's first half, for a refusal with a body of its
+// own (RefuseToolsPath).
+func closeUnread(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 {
 		w.Header().Set("Connection", "close")
 	}
-	WriteError(w, status, "gateway", msg)
+}
+
+// RefuseToolsPath answers a request in the tools namespace that is not the
+// catalog (GET or HEAD of exactly endpoint.ToolsPath, forwarded): 404, without
+// reading the body or echoing the path (contract v2 §4.3). A tool is not called
+// directly; the message says only that, so that it holds whichever requests
+// run tools. The body has WriteError's shape, an error object with a type, a
+// code and a message, here invalid_request_error and not_found, and is tagged
+// _0g.source "gateway".
+func RefuseToolsPath(w http.ResponseWriter, r *http.Request) {
+	closeUnread(w, r)
+	writeErrorObject(w, http.StatusNotFound, map[string]any{
+		"error": map[string]any{"type": "invalid_request_error", "code": "not_found",
+			"message": "Not found: this gateway serves nothing under " + endpoint.ToolsPath + " but GET and HEAD " +
+				endpoint.ToolsPath + ", the tool catalog, which it forwards to the router. A tool is not called directly."},
+		"_0g": map[string]any{"source": "gateway"},
+	})
 }

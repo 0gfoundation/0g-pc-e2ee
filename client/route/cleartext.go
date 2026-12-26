@@ -259,7 +259,7 @@ func (r *Router) verifyCleartext(ctx context.Context, providers []*cleartextProv
 		wg.Add(1)
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			r.warmProvider(ctx, p.address, p.service)
+			r.warmProvider(ctx, p.address, p.service, true)
 		}()
 	}
 	wg.Wait()

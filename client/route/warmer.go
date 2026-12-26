@@ -33,6 +33,7 @@ type EndpointResolver interface {
 type providerListResponse struct {
 	Data []struct {
 		Address     string `json:"address"`
+		CanonicalID string `json:"canonical_id"`
 		Endpoint    string `json:"endpoint"`
 		ServiceType string `json:"service_type"`
 		TrustMode   string `json:"trust_mode"`
@@ -71,7 +72,7 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 	)
 	seen := make(map[string]struct{})
 	for _, st := range r.warmServiceTypes {
-		got, err := r.listProviderAddrsFor(ctx, st)
+		got, err := r.listProviderAddrsFor(ctx, st, "")
 		if err != nil {
 			// A cancelled context is our own shutdown, not a catalog fault: stop
 			// immediately and let WarmOnce's ctx.Err() branch leave the counters alone,
@@ -131,8 +132,15 @@ func (r *Router) fetchProviderList(ctx context.Context, u string, limit int64) (
 	return pl, nil
 }
 
-func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) ([]string, error) {
+// listProviderAddrsFor lists serviceType's providers; with a canonicalID, only
+// those serving it: asked of the catalog (canonical_id=), and an entry whose
+// canonical_id is not that one, or is missing, is dropped here too, should the
+// catalog not filter on it.
+func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType, canonicalID string) ([]string, error) {
 	u := r.providersURL + "?service_type=" + url.QueryEscape(serviceType)
+	if canonicalID != "" {
+		u += "&canonical_id=" + url.QueryEscape(canonicalID)
+	}
 	pl, err := r.fetchProviderList(ctx, u, maxControlBodyBytes)
 	if err != nil {
 		return nil, err
@@ -140,7 +148,7 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType string) (
 	addrs := make([]string, 0, len(pl.Data))
 	seen := make(map[string]bool, len(pl.Data))
 	for _, p := range pl.Data {
-		if p.Address == "" {
+		if p.Address == "" || (canonicalID != "" && p.CanonicalID != canonicalID) {
 			continue
 		}
 		key := strings.ToLower(p.Address)
@@ -406,7 +414,7 @@ func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
 			r.logger.Warn("warmer: resolve endpoint failed", "provider", addr, "err", err)
 			continue
 		}
-		if r.warmProvider(ctx, addr, info) {
+		if r.warmProvider(ctx, addr, info, true) {
 			ready++
 		}
 	}
@@ -426,14 +434,73 @@ func (r *Router) warmChain(ctx context.Context, endpoints EndpointResolver) {
 	metrics.WarmerSweepSucceeded()
 	metrics.WarmerReadyProviders(ready)
 	r.finishSweep(&r.warmState, ready, len(addrs))
+
+	// Only now the extra lists' providers (WithExtraWarmModels): the sweep's
+	// result is published, so readiness never waits on them, and a shutdown
+	// while they are warmed leaves that result as it is.
+	for _, addr := range r.listExtraAddrs(ctx, addrs) {
+		if ctx.Err() != nil {
+			return
+		}
+		info, err := endpoints.ServiceInfo(ctx, addr)
+		if err != nil {
+			r.logger.Warn("warmer: resolve endpoint failed", "provider", addr, "err", err)
+			continue
+		}
+		r.warmProvider(ctx, addr, info, false)
+	}
+}
+
+// listExtraAddrs is the providers of the extra warm lists not already in
+// have, de-duplicated as listProviderAddrs does. A list that cannot be read
+// is logged and skipped: it decides nothing about the sweep.
+func (r *Router) listExtraAddrs(ctx context.Context, have []string) []string {
+	seen := make(map[string]bool, len(have))
+	for _, a := range have {
+		seen[strings.ToLower(a)] = true
+	}
+	var out []string
+	for _, l := range r.extraWarm {
+		got, err := r.listProviderAddrsFor(ctx, l.serviceType, l.canonicalID)
+		if err != nil {
+			if ctx.Err() == nil {
+				r.logger.Warn("warmer: an extra warm list could not be enumerated", "service_type", l.serviceType,
+					"canonical_id", l.canonicalID, "err", err)
+			}
+			continue
+		}
+		for _, a := range got {
+			if k := strings.ToLower(a); !seen[k] {
+				seen[k] = true
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 // warmProvider verifies one provider at the endpoint its on-chain service names, and
 // reports whether a request could be sealed to it now. Both sweeps run it: WarmOnce, and
 // the cleartext check's (cleartext.go).
-func (r *Router) warmProvider(ctx context.Context, addr string, info chain.ServiceInfo) (prepared bool) {
+//
+// counts is false for a provider found only under an extra warm list
+// (WithExtraWarmModels): it then moves none of the warmer's own counters (provider
+// and signer refreshes). What its preparation records elsewhere it records as any
+// provider's would: the quote verification, provider-record and on-chain metrics
+// count it.
+func (r *Router) warmProvider(ctx context.Context, addr string, info chain.ServiceInfo, counts bool) (prepared bool) {
+	providerRefresh := func(outcome string) {
+		if counts {
+			metrics.WarmerProviderRefresh(outcome)
+		}
+	}
+	signerRefresh := func(outcome string) {
+		if counts {
+			metrics.WarmerSignerRefresh(outcome)
+		}
+	}
 	if info.URL == "" {
-		metrics.WarmerProviderRefresh("endpoint_failed")
+		providerRefresh("endpoint_failed")
 		r.logger.Warn("warmer: no endpoint on chain", "provider", addr)
 		return false
 	}
@@ -441,7 +508,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 		// Nothing is ever sealed to it (groundSignerOnChain), so there is nothing to
 		// warm. And nothing to publish: its broker's quote would pass every check a
 		// panel shows, and say nothing about the GPU that reads the prompt.
-		metrics.WarmerProviderRefresh("gpu_outside_tee")
+		providerRefresh("gpu_outside_tee")
 		r.spml.add(addr)
 		if quoteURL, err := deriveQuoteURL(info.URL); err == nil {
 			r.forgetWarmedProviderIdentity(addr, quoteURL)
@@ -458,11 +525,11 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 	// (with the verdict that failed it) exactly as the request path records one.
 	quoteVerified := err == nil
 	if err != nil {
-		metrics.WarmerProviderRefresh("verify_failed")
+		providerRefresh("verify_failed")
 		r.logger.Warn("warmer: verify failed", "provider", addr, "endpoint", info.URL, "err", err)
 		prepared = false
 	} else {
-		metrics.WarmerProviderRefresh("ok")
+		providerRefresh("ok")
 	}
 	quoteSigner := verified.signer
 	// The on-chain verdict for the record, in the same vocabulary the request path
@@ -489,7 +556,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 		got, err := r.registry.RefreshSigner(ctx, addr)
 		switch {
 		case err != nil:
-			metrics.WarmerSignerRefresh("failed")
+			signerRefresh("failed")
 			r.logger.Warn("warmer: signer refresh failed", "provider", addr, "err", err)
 			// Never a finding: OUR chain RPC having a bad minute must not reach a panel as
 			// an accusation against the provider (see onchainVerdictOf on why
@@ -516,7 +583,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 			// reachable only with a quote signer in hand, so an unacknowledged provider
 			// whose quote refresh had also failed was counted "ok" — hiding the second,
 			// independent reason that provider can never become ready behind the first.
-			metrics.WarmerSignerRefresh("mismatch")
+			signerRefresh("mismatch")
 			r.logger.Warn("warmer: on-chain signer does not vouch for the quote-bound signer",
 				"provider", addr, "quote_signer", quoteSigner,
 				"onchain_signer", got.Address, "acknowledged", got.Acknowledged)
@@ -533,7 +600,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 			// "ok": nothing was actually checked, and "ok" is the series an operator
 			// reads as "agreement confirmed". prepared is already false from
 			// verify_failed, which is the metric that says why.
-			metrics.WarmerSignerRefresh("unchecked")
+			signerRefresh("unchecked")
 			// Unavailable for the same reason this is its own metric bucket: the
 			// comparison did not happen. Not left at not_checked, which would claim this
 			// deployment does not run the check when in fact it ran and could not
@@ -543,7 +610,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 			// a comparison that had nothing to compare.
 			onchain = r.cachedSignerVerdict(ctx, addr, quoteSigner)
 		default:
-			metrics.WarmerSignerRefresh("ok")
+			signerRefresh("ok")
 			onchain = VerdictPass
 		}
 	}

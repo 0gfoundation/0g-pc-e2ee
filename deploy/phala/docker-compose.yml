@@ -437,6 +437,16 @@ services:
       # both. Matching is also EXACT, so the separate canonical model
       # 0gm-1.0-35b-a3b-sia is deliberately NOT included; add it by name if it
       # gains E2EE support.
+      #
+      # Server tools are turned on HERE and nowhere else, by name: the entry
+      # tool:web_search, beside the chat models it is for, runs Web Search in the
+      # gateway's tool loop for sealed chat and messages requests. It is the only
+      # tool this build can run: tool:web_fetch, tool:file_parse and tool:* (all
+      # three) fail startup until theirs is in it (design v3 K1a), as do a
+      # tool: entry naming no tool and one beside no chat or messages model
+      # (cloud-gateway.md §5.5). "*" turns on no tool, nor does any other setting
+      # (the ZG_GATEWAY_TOOL_LOOP_* and ZG_GATEWAY_FILE_CACHE_* below only size
+      # the loop).
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
       # "true" sends an "0g/auto" request its model refused (too long, or a
       # parameter it does not take) once more, to another model: also one that is
@@ -552,6 +562,21 @@ services:
       # quiet: README "CVM shape — and the one setting that depends on it".
       - "GOMEMLIMIT=${GOMEMLIMIT:-24GiB}"
       - "ZG_GATEWAY_MAX_INFLIGHT=${ZG_GATEWAY_MAX_INFLIGHT:-}"
+      # The server-tool loop's sizing (docs/design/cloud-gateway.md §5.5): how many
+      # sealed requests may run it at once (0: no cap beyond the one above), how
+      # many of those one API key may have (0: no cap), how many may parse a PDF at
+      # once (0: no cap), and how long and how much parsed PDF text it keeps in
+      # memory (either at 0 turns the cache off; it counts against GOMEMLIMIT
+      # above). They decide availability and memory only, like
+      # the two above, so they take a value; a negative one fails startup. The
+      # defaults are the binary's own, spelled out (a test keeps them equal). They
+      # turn no tool on and do nothing until a tool: entry of
+      # ZG_GATEWAY_SEAL_MODELS does. deploy/tapp's compose passes the same set.
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-64}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER=${ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER:-16}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT:-4}"
+      - "ZG_GATEWAY_FILE_CACHE_TTL=${ZG_GATEWAY_FILE_CACHE_TTL:-1h0m0s}"
+      - "ZG_GATEWAY_FILE_CACHE_BYTES=${ZG_GATEWAY_FILE_CACHE_BYTES:-268435456}"
       # Read this CVM's identity from the file cvm-identity wrote, NOT the
       # guest-agent socket. The empty ZG_GATEWAY_DSTACK_SOCKET is load-bearing: unset
       # it and the binary's default would reinstate the socket path as a fallback,
@@ -622,15 +647,21 @@ services:
       #
       # Seal only to a provider whose compose the registry admits and whose running
       # broker build is an accepted release — provider_record and runtime_release as a
-      # gate, fail-closed. OFF: no provider's compose is admitted yet, so it would refuse
-      # the whole fleet. Needs ZG_GATEWAY_ONCHAIN_ENFORCE (above), which binds the address
-      # the record is keyed by. README "Provider identity" says when to turn it on.
+      # gate, fail-closed. Needs ZG_GATEWAY_ONCHAIN_ENFORCE (above), which binds the
+      # address the record is keyed by. README "Provider identity" says when to turn it on.
+      #
+      # Off unless the deployment sets it: env/staging.env does. env/mainnet.env must not
+      # until mainnet's registry is deployed and holds a record for every provider, or it
+      # refuses the whole fleet. Where it is set, the value is in the encrypted env, so
+      # this text does not say whether the gate is on. Where it is not, the key is absent
+      # from allowed_envs as well, and the gate is off. Once every environment has it on,
+      # write "true" here instead, so that it is measured like the gates above.
       #
       # It covers requests this gateway does NOT seal too (a model outside
       # ZG_GATEWAY_SEAL_MODELS): the router is told not to send them to a TEE provider that
       # does not pass. So those models' providers need a record as well before this is on;
       # until then their responses are counted by verdict.
-      # - "ZG_GATEWAY_PROVIDER_ENFORCE=true"
+      - "ZG_GATEWAY_PROVIDER_ENFORCE=${ZG_GATEWAY_PROVIDER_ENFORCE:-false}"
     volumes:
       # Identity in, read-only, as a plain JSON file — deliberately not the
       # guest-agent socket, which also derives keys and issues quotes.

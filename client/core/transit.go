@@ -161,11 +161,12 @@ type TransitCandidates interface {
 // downgradeUnsent reports whether a walk that ended without a success may be
 // handed back as ErrNoEncryptedProvider: nothing was sent (attempted false), the
 // walk was not cut short by its budget, no candidate was refused by
-// verification (ErrProviderRefused), the caller is still there, the caller
+// verification (ErrProviderRefused), the walk is not sealed-only (a tool row's,
+// or one WithCandidateFilter's filter narrowed), the caller is still there, the caller
 // permitted plaintext (WithPlaintextPermitted), and the router does not veto it
 // by saying required. The router's value can only veto; it never grants.
 func downgradeUnsent(ctx context.Context, cands Candidates, walk *candidateWalk, attempted bool) bool {
-	if attempted || walk.exhausted() || walk.refused || canceledBy(ctx) || !PlaintextPermittedFrom(ctx) {
+	if attempted || walk.exhausted() || walk.refused || walk.sealedOnly || canceledBy(ctx) || !PlaintextPermittedFrom(ctx) {
 		return false
 	}
 	if t, ok := cands.(TransitCandidates); ok && t.EncryptedTransit() == TransitRequired {
@@ -192,4 +193,75 @@ func (c *Client) EncryptedTransit(ctx context.Context, req wire.Request) (string
 		return "", nil
 	}
 	return r.EncryptedTransit(ctx, c.ep, req)
+}
+
+// Sealable reports, sending nothing, whether req could be sealed now: it
+// resolves req's candidates as Complete does and walks them until one can be
+// prepared to seal to. nil means one could. ErrNoEncryptedProvider means no
+// candidate could, none was refused (by verification or by the filter below),
+// the walk was not cut short, the row is not a tool's, and the caller permits
+// plaintext (WithPlaintextPermitted), so the request may go out in the clear as
+// it is; any other error is what Complete would have ended on without sending.
+// It reads WithCandidateFilter as Complete does: a candidate the filter
+// refuses is not one that could be sealed to, a walk where it refused one never
+// ends in ErrNoEncryptedProvider, and its error matches ErrCandidatesFiltered
+// (alone when the filter refused every candidate), whatever else it says.
+//
+// For a front end that would otherwise spend something sealed (a file the
+// tool loop parses) before learning that its request goes out in the clear.
+// It costs a resolve, which Complete then makes again. nil says only that a
+// candidate could be prepared: whether the seal, the send or the answer then
+// succeed is Complete's to find out.
+func (c *Client) Sealable(ctx context.Context, req wire.Request) error {
+	req, err := c.toolRequest(req)
+	if err != nil {
+		return err
+	}
+	cands, err := c.resolver.Resolve(ctx, c.ep, req)
+	if err != nil {
+		return resolveErr(err)
+	}
+	var fail walkErr
+	walk := candidateWalk{budget: c.resolveBudgetTO, sealedOnly: c.ep.Tool != ""}
+	otherTools := 0
+	unwanted := 0 // candidates WithCandidateFilter's filter refused
+	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
+	for i := 0; i < cands.Len(); i++ {
+		if c.otherToolUnprepared(cands, i) {
+			otherTools++
+			continue
+		}
+		if refusedUnprepared(keep, cands, i) {
+			unwanted++
+			walk.sealedOnly = true
+			continue
+		}
+		provider, err := walk.provider(ctx, cands, i)
+		if err != nil {
+			if canceledBy(ctx) {
+				fail.record(tierMaterialize, resolveErr(err))
+				break
+			}
+			if walk.exhausted() {
+				fail.record(tierBudget, budgetErr(walk.limit(), err))
+				break
+			}
+			fail.record(tierMaterialize, resolveErr(err))
+			continue
+		}
+		if c.ep.Tool != "" && provider.Model != c.ep.Tool {
+			otherTools++
+			continue
+		}
+		if keep != nil && !keep(provider) {
+			unwanted++
+			walk.sealedOnly = true
+			continue
+		}
+		return nil
+	}
+	if otherTools > 0 && otherTools == cands.Len() {
+		return &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoToolProvider}
+	}
+	return filteredEnd(unwanted, otherTools, false, cands.Len(), walkEnd(ctx, cands, &walk, false, fail))
 }

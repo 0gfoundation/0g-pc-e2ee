@@ -11,6 +11,12 @@
 // code to recompute and verify. secp256k1/keccak recovery is injected via
 // RecoverFunc, keeping this package dependency-light and portable.
 //
+// Every builder and verifier here computes the AAD of the envelopes it is
+// given, and applies no profile's rules. On the tool profile, whose size bound
+// keeps that computation cheap, pass only messages that have passed a bounded
+// check run by the caller: its own sealer, wire.OpenRequestFor, the response
+// opener, wire.CheckToolRequest or wire.MatchToolResponse (SPEC §7.8).
+//
 // Scope: E2EE (ciphertext-bound) only. The plaintext scheme tag is defined for
 // contract completeness but its verifier lives with the out-of-band auditor, not
 // here (the plaintext-direct flow never traverses the E2EE client) — see

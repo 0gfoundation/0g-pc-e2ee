@@ -35,6 +35,34 @@ func TestHasFilePart(t *testing.T) {
 	}
 }
 
+// A list with an element or part that is not an object holds no file part for
+// HasFilePart, as on main (it decides sealing outside the loop); the loop's
+// trigger reads it as the router and the file processor do, skipping it.
+func TestHasFilePartLenient(t *testing.T) {
+	for _, body := range []string{
+		`{"messages":["not an object",{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]}]}`,
+		`{"messages":[{"role":"user","content":["hi",{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","content":[1,{"type":"document","source":{}}]}]}]}`,
+		`{"input":[{"type":"function_call_output","output":["x",{"type":"input_file"}]}]}`,
+		`{"input":[{"type":"custom_tool_call_output","output":[1,{"type":"input_file"}]}]}`,
+		// The object first, the non-object after it: main gives up on the
+		// whole list all the same.
+		`{"messages":[{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]},5]}`,
+		`{"messages":[{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}},5]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"document","source":{}},"x"]}]}]}`,
+		`{"input":[{"type":"function_call_output","output":[{"type":"input_file"}]},5]}`,
+		`{"input":[{"type":"function_call_output","output":[{"type":"input_file"},1]}]}`,
+	} {
+		var req wire.Request
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if HasFilePart(req) || !hasFilePart(req, true) {
+			t.Errorf("%s: strict %v, lenient %v", body, HasFilePart(req), hasFilePart(req, true))
+		}
+	}
+}
+
 const (
 	pdfChat = `{"model":"0gm-1.0-35b-a3b","messages":[{"role":"user","content":[` +
 		`{"type":"text","text":"summarize"},` +

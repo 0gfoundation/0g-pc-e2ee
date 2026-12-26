@@ -788,7 +788,7 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    `prepare`), which creates nothing and answers with the app-compose the CVM would
    boot with and its SHA-256, the compose hash. That app-compose depends only on the
    compose, the env keys and their order (not their values) and the platform's
-   pre-launch script and KMS — not on the app_id, the name or the node — so the same
+   scripts (pre-launch and init) and KMS — not on the app_id, the name or the node — so the same
    release and key list give the same hash every time, dry run or not.
    That the answer hashes to its own compose hash proves nothing about what is in
    it (both come from the same response), and it is the file a record is made from.
@@ -797,10 +797,10 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    keys in this order; the settings `prepare` sent (logs, sysinfo, tcbinfo public,
    no secure time, 443 with PROXY protocol); Phala's KMS (`kms_enabled`,
    `key_provider: kms`, no local key provider, a `key_provider_id`); docker compose
-   with the dstack gateway; no `init_script` or `bash_script`; and either no
-   pre-launch script or one listed in `KNOWN_PRE_LAUNCH_SCRIPTS` by its SHA-256.
-   The deploy log prints the one it found (`pre-launch  : v0.0.21 (sha256 …)`), and
-   so does the record job's summary;
+   with the dstack gateway; no `bash_script`; and no pre-launch or init script but
+   those listed in `KNOWN_PRE_LAUNCH_SCRIPTS` and `KNOWN_INIT_SCRIPTS` by their
+   SHA-256. The deploy log prints the ones it found (`pre-launch  : v1.0.0 (sha256 …)`,
+   `init script : …`), and the record job's summary the pre-launch script;
 2. `pcverify record -environment <REGISTRY_ENV> <app-compose.json>` reads the
    registry at its finalized block, and its `state` decides, before `--replace`
    deletes anything:
@@ -858,10 +858,10 @@ A release's record, then, is made from a **dry run**:
 4. **Phala deploy** for real. Its plan job finds the record in force and
    `deploy-side.sh` creates the CVM.
 
-**When Phala changes its pre-launch script**, every provision is refused with
-`pre_launch_script is one this deploy does not know (sha256 …, says v…)`, dry runs
-included, until someone has read the new one. The CVM runs it as root before the
-compose, so it is gateway code like the compose. The refused app-compose is kept
+**When Phala changes its pre-launch script**, or an init script, every provision is
+refused with `pre_launch_script is one this deploy does not know (sha256 …, says v…)`
+or `init_script holds one this deploy does not know (sha256 …)`, dry runs included,
+until someone has read the new one. The CVM runs both as root before the compose, so it is gateway code like the compose. The refused app-compose is kept
 for that: the run's artifact `app-compose-refused-<target>`, or locally
 `<out>.refused.json` beside `deploy-side.sh --app-compose-out <out>.json`. Diff its
 script against the last known one:
@@ -870,9 +870,11 @@ script against the last known one:
 diff <(jq -j .pre_launch_script <last GATEWAY record in 0g-pc-trust>) \
      <(jq -j .pre_launch_script app-compose.refused.json)
 jq -j .pre_launch_script app-compose.refused.json | sha256sum
+jq -j '.init_script[0]' app-compose.refused.json              # and [1], … if there are more
+jq -j '.init_script[0]' app-compose.refused.json | sha256sum
 ```
 
-and add that hash to `KNOWN_PRE_LAUNCH_SCRIPTS` in a pull request that says what
+and add that hash to `KNOWN_PRE_LAUNCH_SCRIPTS` or `KNOWN_INIT_SCRIPTS` in a pull request that says what
 changed. Nothing else in a refused file is ever taken as is: any other reason means
 the platform built something other than what was asked for.
 

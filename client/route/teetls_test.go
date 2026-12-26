@@ -504,6 +504,38 @@ func TestTeeWarmerSchedulesWithoutChain(t *testing.T) {
 	}
 }
 
+func TestTeeWarmerExtraToolsStayOutOfReadiness(t *testing.T) {
+	lines, line := registryLine(t)
+	var hits, status int32
+	tool := warmerServer(t, &hits, nil, &status)
+	res := &countingResolver{addrResolver: addrResolver{"0xT": tool.URL}, hits: map[string]int{}}
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		if q.Get("service_type") == "tool" {
+			if q.Get("canonical_id") != "web-search" {
+				t.Error("missing tool filter")
+			}
+			// The catalog may return other rows even with the filter set.
+			fmt.Fprintf(w, `{"data":[{"address":"0xT","canonical_id":"web-search"},{"address":"0xF","canonical_id":"web-fetch"},{"address":%q,"canonical_id":"web-search"}]}`, line.Address)
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"address":"0xA"},{"address":%q}]}`, line.Address)
+	}))
+	defer catalog.Close()
+	reg := &countingRegistry{signer: qvSignerStr, ack: true}
+	r := New(catalog.URL, WithQuoteVerification(qvVerifier(t), discardLogger()),
+		WithOnChainVerification(reg, true, discardLogger()), WithTeeLines(lines),
+		WithWarmServiceTypes(DefaultServiceType), WithExtraWarmModels("tool", "web-search"))
+	// Only the tool resolves. It must not cover a failed chain sweep or a cold TeeTLS sweep.
+	r.warmChain(t.Context(), res)
+	if atomic.LoadInt32(&hits) != 1 || res.count("0xT") != 1 || res.count("0xF") != 0 || res.count(line.Address) != 0 {
+		t.Fatalf("unexpected tool warmup: quotes=%d lookups=%v", hits, res.hits)
+	}
+	if chain, tee := r.ReadinessStates(); chain.Total != 1 || chain.Ready != 0 || tee == nil || !tee.At.IsZero() {
+		t.Fatalf("tool warmup affected readiness: chain=%+v tee=%+v", chain, tee)
+	}
+}
+
 func TestTeeWarmerMixedSources(t *testing.T) {
 	var chainHits, status int32
 	l := testLine(t)

@@ -108,6 +108,15 @@ func noteUpstreamError(ctx context.Context, err error) {
 	}
 }
 
+// noteNotRetriable records a failure that is not for another model to retry
+// (Body answers "", true): a tool-loop request, whose calls already sent may
+// not be run again, nor in the clear (design v3 E22).
+func noteNotRetriable(ctx context.Context) {
+	if rec, _ := ctx.Value(upstreamErrorKey{}).(*UpstreamError); rec != nil {
+		rec.set, rec.body = true, ""
+	}
+}
+
 // SaveRequestLog returns a function that puts this request's access-log record
 // back as it is now, undoing what the handlers note after it — for an attempt
 // whose answer is thrown away. A no-op outside LogRequests.

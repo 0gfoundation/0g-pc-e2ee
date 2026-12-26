@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -65,8 +66,12 @@ const (
 	// watchdog, which times only the provider read). The router ends a stream
 	// whose upstream sends nothing for router.stream_idle_timeout_seconds (540s);
 	// past that it is the router, not the provider, that has gone quiet.
-	streamIdleTimeout = 10*time.Minute + 30*time.Second
+	defaultStreamIdleTimeout = 10*time.Minute + 30*time.Second
 )
+
+// streamIdleTimeout is defaultStreamIdleTimeout, a variable only so a test can
+// shorten it.
+var streamIdleTimeout = defaultStreamIdleTimeout
 
 // DefaultProviderURL is where a sealed request is POSTed when Provider.URL is
 // empty: the 0G router's OpenAI chat-completions endpoint. (Provider discovery —
@@ -76,7 +81,8 @@ const DefaultProviderURL = "https://router-api.0g.ai/v1/chat/completions"
 // maxUpstreamErrorBytes bounds a non-2xx provider response body read (it is
 // surfaced as Error.Body / passed through), so a broken or hostile upstream
 // cannot force an unbounded read. A 2xx sealed response is read unbounded — a
-// completion can legitimately be large.
+// completion can legitimately be large — except on a tool row, which reads at
+// most its endpoint.Endpoint.MaxResponseBytes.
 const maxUpstreamErrorBytes = 1 << 20 // 1 MiB
 
 // Stage names where a Complete call failed, so callers (the sidecar) can map it
@@ -107,12 +113,37 @@ type Error struct {
 	// stream.
 	Answer bool
 	// Header is the upstream (router) response header block for a reply built from
-	// a real upstream response — non-2xx or a malformed 2xx. Nil for a transport
-	// failure that never produced a response. Like the success-path
+	// a real upstream response — non-2xx; a stream's 200 that is not an event
+	// stream; or, on a tool row, any 200 it could not use (Unusable). Nil for a
+	// transport failure that never produced a response. Like the success-path
 	// ResponseMeta.Header it is carried verbatim; a front end surfaces only a
 	// curated, non-sensitive subset (e.g. Retry-After and the rate-limit counters
 	// on a 429), never the whole block.
 	Header http.Header
+	// Unusable says the call got a 200 it could not use. Complete: the body was
+	// cut off, past a tool row's read cap, does not decode or open, or its
+	// signature did not verify or could not be had. CompleteStream: the 200 was
+	// not an event stream, or after it the stream dropped, stalled, ended
+	// without its final frame, carried a frame that does not decode or open
+	// (an error frame among them), or did not verify. Header is the 200's own
+	// only on a tool row, and where it always was (a 200 that is not an event
+	// stream); ResponseMeta.AnswerHeader has it on every row.
+	Unusable bool
+	// Unfinished says the call got a 200 but the caller's context (its
+	// deadline, or the caller gone) ended it before the answer was complete.
+	// Complete sets it when that context cuts the body being read, or the §8
+	// signature being fetched; CompleteStream when it cuts the frames being
+	// read, or the stream's §8 signature being fetched.
+	// It is no answer to judge (the call may have been charged; design v3
+	// T2): a caller that tells a deadline from a bad answer reads it before
+	// Unusable, which a verification cut so also sets, as it always did.
+	Unfinished bool
+
+	// answerHeader is the response header of the attempt this error is the
+	// answer of, nil when it got none (ResponseMeta.AnswerHeader). Unlike
+	// Header it is never surfaced by a front end: only a caller holding a
+	// ResponseMeta sees it.
+	answerHeader http.Header
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
@@ -130,7 +161,49 @@ func (e *Error) Source() string {
 	return "gateway"
 }
 
+// ErrNoToolProvider: on a tool row, the route preview offered no candidate of
+// that tool, only of others. Nothing was sent.
+var ErrNoToolProvider = errors.New("the route preview offered no provider of this tool")
+
+// ErrToolResponseMembers: on a tool row, a 200 whose body has more top-level
+// members than the tool profile allows (wire.CheckToolMembers), refused before
+// it was decoded and not tried on another provider. It comes as an Error with
+// Unusable set: the router answered, and charges a tool row before its 200.
+var ErrToolResponseMembers = errors.New("the tool response has too many top-level members")
+
 func stageErr(stage string, err error) error { return &Error{Stage: stage, Err: err} }
+
+// unusableErr is a StageUpstream failure of a 200, with Error.Unusable set. On
+// a tool row it keeps the 200's header, so a caller the router may have charged
+// can still name the request; other rows carry none in Header, as before (a
+// front end passes Header on), and the 200's header only in answerHeader.
+func (c *Client) unusableErr(h http.Header, err error) error {
+	e := &Error{Stage: StageUpstream, Err: err, Unusable: true, answerHeader: h.Clone()}
+	if c.ep.Tool != "" {
+		e.Header = h.Clone()
+	}
+	return e
+}
+
+// unfinishedIf is err, an *Error, marked Unfinished when cut is true: a
+// verification the caller's context ended before it concluded (verifyOutcome's
+// UpstreamCanceled).
+func unfinishedIf(cut bool, err error) error {
+	var e *Error
+	if cut && errors.As(err, &e) {
+		e.Unfinished = true
+	}
+	return err
+}
+
+// answerHeaderOf is the answerHeader of the *Error in err's chain, if any.
+func answerHeaderOf(err error) http.Header {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.answerHeader
+	}
+	return nil
+}
 
 // Tiers of walk failure, ordered by how much they tell the caller. A flat
 // "anything already held wins" rule — which is what this started as — cannot tell a
@@ -281,6 +354,8 @@ type Client struct {
 	resolver      Resolver
 	sealFields    []string
 	unboundFields []string
+	// unboundFieldsSet: WithUnboundFields was given, so a tool row keeps it.
+	unboundFieldsSet bool
 	// ep is the surface this client serves — one row of endpoint.All; see
 	// WithEndpoint. Its Profile fixes which field carries the payload and which
 	// the response must seal (SPEC §5.1), so a chat client cannot silently accept
@@ -602,10 +677,12 @@ func WithEndpoint(ep endpoint.Endpoint) Option {
 // The set must satisfy wire.ValidateUnboundFields (no duplicates, no reserved
 // _e2ee key, disjoint from the sealed set). It is not validated here: SealRequest
 // enforces it per request. Pass an empty (non-nil) slice to bind every cleartext
-// field. Defaults to wire.DefaultUnboundFields when unset.
+// field. Unset, a row's default applies: wire.DefaultUnboundFields, or none on a
+// tool row (NewWithResolver). Setting it overrides that on every row, tool rows
+// included, so do not pass the default "to be explicit".
 func WithUnboundFields(fields []string) Option {
 	// Clone so a later mutation of the caller's slice cannot alter this config.
-	return func(c *Client) { c.unboundFields = slices.Clone(fields) }
+	return func(c *Client) { c.unboundFields, c.unboundFieldsSet = slices.Clone(fields), true }
 }
 
 // WithDebugLogger enables redaction-safe diagnostics for response open (AEAD)
@@ -710,6 +787,12 @@ func NewWithResolver(r Resolver, opts ...Option) *Client {
 	if !c.sealFieldsSet {
 		c.sealFields = wire.DefaultSealedFieldsFor(c.ep.Profile)
 	}
+	// A tool row frees nothing by default: its request carries no `model` to
+	// free (contract v2 §3.1), and with nothing unbound a field the router added
+	// in transit fails Open rather than reaching the tool.
+	if !c.unboundFieldsSet && c.ep.Tool != "" {
+		c.unboundFields = []string{}
+	}
 	return c
 }
 
@@ -725,7 +808,25 @@ func NewWithResolver(r Resolver, opts ...Option) *Client {
 // key out of an attestation quote (§4) and the TEE response signature (§8; the
 // "verify response signature" step in doc.go) is a later step. Until then this
 // provides confidentiality but NOT response authenticity.
+//
+// A caller holding a ResponseMeta also gets the response header of the attempt
+// whose result this is (ResponseMeta.AnswerHeader), and its x_0g_trace
+// (ResponseMeta.Trace).
 func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response, error) {
+	resetAnswer(ctx)
+	out, err := c.complete(ctx, req)
+	if err != nil {
+		// The answer the error is (walkErr chose it), not the last attempt's.
+		recordAnswerHeader(ctx, answerHeaderOf(err))
+	}
+	return out, err
+}
+
+func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response, error) {
+	req, err := c.toolRequest(req)
+	if err != nil {
+		return nil, err
+	}
 	// Pick the candidates to seal to, best first. A static resolver returns one
 	// fixed provider; the route resolver consults the router and returns the
 	// fallback chain — a control-plane call bounded by the resolver's own HTTP
@@ -754,9 +855,27 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 	// recent — a provider's own reply outranks a budget cut, which outranks our
 	// bookkeeping about a candidate we could not prepare (see walkErr).
 	var fail walkErr
-	walk := candidateWalk{budget: c.resolveBudgetTO}
+	walk := candidateWalk{budget: c.resolveBudgetTO, sealedOnly: c.ep.Tool != ""}
 	attempted := false // a sealed request was sent (or a seal tried); see downgradeUnsent
+	otherTools := 0    // tool row: candidates skipped as another tool's
+	unwanted := 0      // candidates WithCandidateFilter's filter refused
+	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
 	for i := 0; i < cands.Len(); i++ {
+		// On a tool row, one the preview names under another tool is skipped
+		// before it is prepared (see otherToolUnprepared, and the same skip
+		// after preparing below).
+		if c.otherToolUnprepared(cands, i) {
+			otherTools++
+			continue
+		}
+		// One the caller's filter refuses on what the preview says of it is
+		// skipped before it is prepared: no key or quote fetched for it, and
+		// refused even if that fetch would have failed.
+		if refusedUnprepared(keep, cands, i) {
+			unwanted++
+			walk.sealedOnly = true
+			continue
+		}
 		provider, err := walk.provider(ctx, cands, i)
 		if err != nil {
 			// A caller that went away ends the walk. It is not a fallback and says
@@ -779,6 +898,23 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 			}
 			fail.record(tierMaterialize, resolveErr(err))
 			c.metricFallback(FallbackMaterialize, i, cands.Len())
+			continue
+		}
+
+		// A tool row skips, unsent, a prepared candidate whose Model is not its
+		// tool, an empty one included, as otherToolUnprepared does on the
+		// preview: it does not serve the tool the request's bound `tool` names,
+		// so sending would only spend an attempt on a refusal. Not recorded:
+		// it is the answer only when every candidate was skipped (below), and any
+		// other candidate's failure says more.
+		if c.ep.Tool != "" && provider.Model != c.ep.Tool {
+			otherTools++
+			continue
+		}
+		// So is one the caller's filter refuses, nothing sealed to it.
+		if keep != nil && !keep(provider) {
+			unwanted++
+			walk.sealedOnly = true
 			continue
 		}
 
@@ -816,8 +952,106 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 
 	// The chain was exhausted without a success. A chain that never got as far as
 	// sending may go out in the clear instead, when the caller permitted it.
-	return nil, walkEnd(ctx, cands, &walk, attempted, fail)
+	if otherTools > 0 && otherTools == cands.Len() {
+		return nil, &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoToolProvider}
+	}
+	return nil, filteredEnd(unwanted, otherTools, attempted, cands.Len(), walkEnd(ctx, cands, &walk, attempted, fail))
 }
+
+// filteredEnd is how a walk that ended without a success ends once
+// WithCandidateFilter's filter refused unwanted candidates (and a tool row
+// skipped otherTools as another tool's). attempted is the walk's: some
+// candidate got as far as a seal being tried (and then, perhaps, a POST). A
+// walk with attempted set, or whose filter refused none, ends on err as it
+// is: the error is that attempt's, or the walk's choice among its attempts.
+// Otherwise ErrCandidatesFiltered stands alone when the filter and the skip
+// took every candidate, and is joined to the walk's own end (err) when the
+// rest could not be prepared, so a caller that asks errors.Is(err,
+// ErrCandidatesFiltered) learns that the filter took some whatever else went
+// wrong.
+func filteredEnd(unwanted, otherTools int, attempted bool, n int, err error) error {
+	switch {
+	case unwanted == 0 || attempted:
+		return err
+	case unwanted+otherTools == n:
+		return &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrCandidatesFiltered}
+	}
+	return errors.Join(ErrCandidatesFiltered, err)
+}
+
+type candidateFilterKey struct{}
+
+// CandidatePreviewer is implemented by Candidates that can say, fetching
+// nothing, what the route preview gave for candidate i: a Provider with
+// Address, RouterProviderIdentity and Model set and the rest zero.
+// WithCandidateFilter's filter is asked of that before the candidate is
+// prepared (refusedUnprepared), and a tool row skips one whose Model is not
+// its tool (otherToolUnprepared).
+type CandidatePreviewer interface {
+	Preview(i int) Provider
+}
+
+// refusedUnprepared reports whether keep refuses candidate i on what the
+// preview says of it (CandidatePreviewer): such a candidate is skipped before
+// its key or quote is fetched, so it costs nothing and counts as refused even
+// when that fetch would have failed. False without a filter, or when cands
+// cannot say; the filter is then asked of the prepared candidate.
+func refusedUnprepared(keep func(Provider) bool, cands Candidates, i int) bool {
+	if keep == nil {
+		return false
+	}
+	p, ok := cands.(CandidatePreviewer)
+	return ok && !keep(p.Preview(i))
+}
+
+// otherToolUnprepared reports whether, on a tool row, the preview names
+// candidate i under another tool (CandidatePreviewer): its Model is not this
+// row's Tool, an empty one included, since a tool's provider is listed under
+// its tool's name. Such a candidate is skipped before its key or quote is
+// fetched, and counts toward ErrNoToolProvider. False on every other row, and
+// when cands cannot say; a candidate whose Model is not this row's Tool, an
+// empty one included, is then skipped once prepared, the same rule.
+func (c *Client) otherToolUnprepared(cands Candidates, i int) bool {
+	if c.ep.Tool == "" {
+		return false
+	}
+	p, ok := cands.(CandidatePreviewer)
+	return ok && p.Preview(i).Model != c.ep.Tool
+}
+
+// WithCandidateFilter returns ctx carrying keep, which Complete,
+// CompleteStream and Sealable under it ask of each candidate before sealing to
+// it: one it refuses is skipped, sent nothing.
+//
+// What keep is shown: when the Candidates can say what the preview gave
+// (CandidatePreviewer, as the route resolver's can), it is asked of that
+// before the candidate is prepared, and sees only what the preview carries,
+// Address, RouterProviderIdentity and Model, all the router's claim and none
+// of it checked yet, with every other field zero (no key, no quote, no
+// BindResponse). It is asked again of the prepared candidate, every field set;
+// without a preview, only then. keep must give the same answer both times for
+// the same Address, RouterProviderIdentity and Model.
+//
+// The filter holds for every Complete, CompleteStream and Sealable under ctx,
+// so give it the ctx of one call; WithCandidateFilter(ctx, nil) clears it.
+//
+// When it refuses every candidate the preview offered (bar a tool row's of
+// other tools), the call fails with ErrCandidatesFiltered. When it refused
+// some, the call's error also matches ErrCandidatesFiltered (errors.Is) only
+// if no other candidate got as far as being attempted: the rest failed to be
+// prepared (its key, its quote) before any seal was tried. Once one was
+// attempted — sealed, or sealed and POSTed — the error is that attempt's, as
+// without a filter: the filter refusing A and B's seal or POST then failing
+// ends on B's error alone. Unset, every candidate is tried, as before.
+func WithCandidateFilter(ctx context.Context, keep func(Provider) bool) context.Context {
+	return context.WithValue(ctx, candidateFilterKey{}, keep)
+}
+
+// ErrCandidatesFiltered: WithCandidateFilter's filter refused a candidate the
+// preview offered, and no other candidate was attempted: alone when it refused
+// every one, joined to the walk's own failure when it refused some and the
+// rest could not be prepared.
+var ErrCandidatesFiltered = errors.New("the route preview offered no provider the request may go to")
 
 // completeOnce runs one non-streaming attempt against a single provider under
 // its own per-attempt deadline (bufferedTimeout), so each candidate gets a full
@@ -828,7 +1062,9 @@ func (c *Client) Complete(ctx context.Context, req wire.Request) (wire.Response,
 //     every candidate, so it recurs).
 //   - true (fall back): a transient status (429 / 5xx), a response whose body
 //     dropped mid-read, or a 2xx whose sealed body will not decode/open — all
-//     provider-side failures with nothing yet returned to the caller.
+//     provider-side failures with nothing yet returned to the caller. Except on
+//     a tool row, and under WithoutRetryAfterAnswer (the tool loop's model
+//     rounds), where anything after a 200 is terminal (see retry below).
 func (c *Client) completeOnce(parent context.Context, provider Provider, req wire.Request, ephPub []byte, ephPriv crypto.PrivateKey) (wire.Response, bool, error) {
 	ctx, cancel := context.WithTimeout(parent, bufferedTimeout)
 	defer cancel()
@@ -840,6 +1076,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// Deliberately unmetered as an upstream attempt: nothing went upstream.
 		return nil, false, stageErr(StageRequest, fmt.Errorf("seal request: %w", err))
 	}
+	notifySending(ctx, provider)
 
 	// Meter the upstream call from here — after the seal, which is local work — to
 	// whichever return follows. The outcome is set at each failure site and reported
@@ -865,29 +1102,93 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// Error.Body). Read it BOUNDED: an error body should be small, and it is now
 		// surfaced to the caller (Body / passthrough), so a broken or hostile
 		// upstream must not force an unbounded read. (The 2xx sealed body below is
-		// intentionally unbounded — a completion can legitimately be large.) Fall
-		// back only on a transient status (429 / 5xx).
+		// intentionally unbounded — a completion can legitimately be large — but on
+		// a tool row, and for a caller that bounds it, WithResponseLimit.) Fall
+		// back only on a transient status (429 / 5xx), and on a tool row or under
+		// WithoutRetryAfterAnswer only on one that cannot have been charged.
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamErrorBytes))
 		outcome = upstreamStatusOutcome(resp.StatusCode)
-		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Answer: true, Header: resp.Header.Clone()}
-		return nil, retryableStatus(resp.StatusCode), e
+		e := &Error{Stage: StageUpstream, Status: resp.StatusCode, Err: fmt.Errorf("provider returned %d", resp.StatusCode), Body: string(body), Answer: true, Header: resp.Header.Clone(),
+			answerHeader: resp.Header.Clone()}
+		retry := retryableStatus(resp.StatusCode)
+		switch {
+		case c.ep.Tool != "":
+			retry = retry && toolRowMayFallBack(resp.StatusCode, body)
+		case noRetryAfterAnswer(parent):
+			retry = retry && modelRowMayFallBack(resp.StatusCode, body)
+		}
+		return nil, retry, e
 	}
 
-	respBody, err := io.ReadAll(resp.Body)
+	// From here on there is a 200, and a tool call that got one is not tried on
+	// another candidate: the router charges for a tool run before it answers, so a
+	// second run could be a second charge. Of its error statuses above, only those
+	// the router answered as its own (toolRowMayFallBack) fall back. A caller can ask
+	// the same of any row (WithoutRetryAfterAnswer).
+	retry := c.ep.Tool == "" && !noRetryAfterAnswer(parent)
+	if noRetryAfterAnswer(parent) {
+		// That 200 is the answer whatever follows, so its provider is known
+		// now, as a stream's is (Header and ResKey still wait for success).
+		recordProvider(ctx, provider)
+	}
+	var respBody []byte
+	if c.ep.Tool != "" {
+		// A tool's answer has a size it cannot honestly exceed (endpoint.
+		// Endpoint.MaxResponseBytes): read no more than that, and refuse one
+		// past it as a 200 that cannot be used. Every other row reads its 200
+		// whole, as before (a completion can be large), unless the caller
+		// bounds it (WithResponseLimit).
+		respBody, err = io.ReadAll(io.LimitReader(resp.Body, c.ep.MaxResponseBytes+1))
+		if err == nil && int64(len(respBody)) > c.ep.MaxResponseBytes {
+			outcome = UpstreamBody
+			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("tool response is larger than %d bytes", c.ep.MaxResponseBytes))
+		}
+	} else if limit := responseLimit(parent); limit > 0 {
+		// The caller bounds what it holds (WithResponseLimit): a 200 past it
+		// is one it cannot use.
+		respBody, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err == nil && int64(len(respBody)) > limit {
+			outcome = UpstreamBody
+			// Not tried again, with or without WithoutRetryAfterAnswer: the
+			// router may have charged for this 200, and another provider's
+			// would be charged too.
+			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("provider response is larger than %d bytes", limit))
+		}
+	} else {
+		respBody, err = io.ReadAll(resp.Body)
+	}
 	if err != nil {
 		// A response began but the body dropped mid-read: a provider-side failure
-		// with nothing delivered to the caller — fall back to the next candidate.
+		// with nothing delivered to the caller — fall back to the next candidate
+		// (not on a tool row: retry). Unless the caller left mid-read: then the
+		// 200 is not one that could not be used, as on a stream (the walk ends
+		// on canceledBy either way).
 		outcome = upstreamFailureOutcome(parent, ctx, err, UpstreamBody)
-		return nil, true, stageErr(StageUpstream, fmt.Errorf("read provider response: %w", err))
+		if canceledBy(parent) {
+			return nil, retry, &Error{Stage: StageUpstream, Err: fmt.Errorf("read provider response: %w", err), Unfinished: true, answerHeader: resp.Header.Clone()}
+		}
+		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("read provider response: %w", err))
 	}
 
+	if c.ep.Tool != "" {
+		// A tool's answer comes from a provider, which is not trusted: count its
+		// top-level members on the bytes before decoding them (wire.CheckToolMembers,
+		// design v3 L5a), since decoding many small members costs many times the
+		// body's size. A body that is not a JSON object at all is left to the
+		// decode below, as on every row. Either refusal is final on a tool row
+		// (retry is false there): the 200 was charged.
+		if err := wire.CheckToolMembers(respBody); err != nil && !errors.Is(err, wire.ErrNotJSONObject) {
+			outcome = UpstreamUndecodable
+			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("%w: %w", ErrToolResponseMembers, err))
+		}
+	}
 	var sealedResp wire.Response
 	if err := json.Unmarshal(respBody, &sealedResp); err != nil {
 		// A 2xx whose body will not decode/open is a provider fault with nothing
 		// yet returned to the caller — fall back (as the streaming path does before
-		// its first frame).
+		// its first frame; not on a tool row: retry).
 		outcome = UpstreamUndecodable
-		return nil, true, stageErr(StageUpstream, fmt.Errorf("decode sealed response: %w", err))
+		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("decode sealed response: %w", err))
 	}
 	var out wire.Response
 	if c.bindsResponse(provider) {
@@ -898,7 +1199,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	if err != nil {
 		c.logOpenFailure(0, sealedResp, err)
 		outcome = UpstreamUndecodable
-		return nil, true, stageErr(StageUpstream, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
+		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
 	}
 	// Response-signature verification (hop 11), fail-closed. A response that
 	// opened but fails the §8 signature is an integrity/authenticity failure of
@@ -907,7 +1208,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	if c.verifyEnabled() {
 		if vo, err := c.verifyNonStream(ctx, provider, resp.Header, sealed, sealedResp); err != nil {
 			outcome = verifyOutcome(parent, ctx, vo)
-			return nil, false, stageErr(StageUpstream, err)
+			return nil, false, unfinishedIf(outcome == UpstreamCanceled, c.unusableErr(resp.Header, err))
 		}
 	}
 	// Surface this response's ZG-Res-Key handle (and header block) to a caller that
@@ -916,7 +1217,50 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	// only here, on the success path, so a discarded fallback attempt never leaves
 	// stale metadata behind.
 	recordMeta(ctx, provider, resp.Header)
+	recordTrace(ctx, out)
 	return out, false, nil
+}
+
+// toolRowMayFallBack reports whether a tool row's error status may fall back. The
+// router answers its own errors as {"error":{…,"code":…}}, and charges for none
+// of them (00-contract §7). A 5xx without a code may come from something between
+// the gateway and the router, after the router charged and the tool ran; running
+// it again on another candidate could charge twice, so it is the answer. A 429
+// falls back whoever wrote it: a rate limit is refused before anything runs.
+//
+// billing_error is the router's own and still does not: the tool ran and the
+// router could not book the charge. It does not try another provider itself, and
+// one would run the tool again to meet the same ledger.
+func toolRowMayFallBack(status int, body []byte) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error.Code != "" && e.Error.Code != "billing_error"
+}
+
+// modelRowMayFallBack reports whether a model row's error status may fall back
+// under WithoutRetryAfterAnswer, for a non-streaming request. The router answers
+// such a request by writing its 200 and only then charging, and answers its own
+// errors, and the provider's it relays, as a JSON body with an "error" object;
+// neither is charged. A 5xx with any other body (empty, not JSON, no "error"
+// object, or cut at maxUpstreamErrorBytes) did not come from the router's error
+// path: it can be an instance gone after the router charged, answered by Cloud
+// Run or the load balancer, and sending again to another candidate could charge
+// twice. A 429 falls back whoever wrote it. Without WithoutRetryAfterAnswer every
+// 429 and 5xx falls back, as before (retryableStatus).
+func modelRowMayFallBack(status int, body []byte) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	var e struct {
+		Error map[string]json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error != nil
 }
 
 // retryableStatus reports whether a provider (data-plane) HTTP status is worth
@@ -1039,8 +1383,15 @@ func (c *Client) doRequest(ctx context.Context, provider Provider, env wire.Requ
 // For a provider that binds its response (Provider.BindResponse) it also attaches
 // the sealed `_bind` (SPEC §7.6); the opener on the response side must then be
 // the bound one — see bindsResponse.
+//
+// A tool row writes no "model": its request names the tool in `tool` (set by
+// toolRequest), and carries no `model` (contract v2 §3.1). Complete and
+// Sealable have already skipped a candidate whose Model is not the row's tool,
+// an empty one included, on the preview or once prepared.
 func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.PrivateKey, ephPub []byte) (wire.Request, error) {
-	req = withModel(req, provider.Model)
+	if c.ep.Tool == "" {
+		req = withModel(req, provider.Model)
+	}
 	req = withStreamUsage(c.ep.Profile, req)
 	fields := c.sealedFieldsFor(req)
 	if provider.TeeRoute != nil {
@@ -1175,6 +1526,37 @@ func withModel(req wire.Request, model string) wire.Request {
 	}
 	out["model"] = m
 	return out
+}
+
+// toolRequest is req as a tool row sends it: its `tool` is the row's Tool,
+// set when req has none. A req whose `tool` names another tool, or is not a
+// non-empty string, is refused (StageRequest) before anything is resolved or
+// sent: the row's candidates serve its own tool only. On every other row req
+// is returned as it is.
+func (c *Client) toolRequest(req wire.Request) (wire.Request, error) {
+	if c.ep.Tool == "" {
+		return req, nil
+	}
+	if _, ok := req["tool"]; ok {
+		name, err := wire.ToolName(req)
+		if err != nil {
+			return nil, stageErr(StageRequest, fmt.Errorf("tool request: %w", err))
+		}
+		if name != c.ep.Tool {
+			return nil, stageErr(StageRequest, fmt.Errorf("tool request names %q, but this client runs %q", name, c.ep.Tool))
+		}
+		return req, nil
+	}
+	name, err := json.Marshal(c.ep.Tool)
+	if err != nil {
+		return nil, stageErr(StageInternal, fmt.Errorf("encode tool name: %w", err))
+	}
+	out := maps.Clone(req)
+	if out == nil {
+		out = wire.Request{}
+	}
+	out["tool"] = name
+	return out, nil
 }
 
 // sealedFieldsFor picks the configured sealed fields that are actually present

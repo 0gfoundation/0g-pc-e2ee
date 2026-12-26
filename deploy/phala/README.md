@@ -101,7 +101,9 @@ arrives from the pre-launch script rather than the encrypted env, so it needs no
 
 Worth knowing: the pre-launch script reads the value from `/dstack/user_config`,
 which is **not measured**, so a hostile host could change which gateway this CVM's
-CNAME names. Routing only — TLS terminates in this CVM and the gateway passes SNI
+CNAME names. Since December 2026 Phala's init script keeps only a `user_config` that
+Phala signed for this app_id, and replaces any other with `{}`; a CVM created before
+that takes whatever the host gives. Routing only — TLS terminates in this CVM and the gateway passes SNI
 through at L4 — and a host bent on denying service can simply not run the CVM.
 
 **Check the published record after the first deploy**, against the cluster the
@@ -1131,7 +1133,7 @@ it can say:
 | `ZG_GATEWAY_ONCHAIN_ENFORCE` | on (as deployed), a provider the registry does not vouch for is skipped — but **unlike the boot-chain check above it still gets a record**, carrying the `no_match` that rejected it, because a stale earlier `pass` standing for the rest of its TTL while the gateway refuses that provider is the worse failure. So `verdicts.onchain_signer: "no_match"` stays readable under enforce, and a survey of hop 5 does not have to be taken from a warn-mode gateway the way a measurement survey does. |
 | `ZG_GATEWAY_RUNTIME_RELEASES` | on by default with `ZG_GATEWAY_ATTEST`: `verdicts.runtime_release` judges the broker build the provider's CVM runs now (below). Needs egress to `ghcr.io` and `tuf-repo-cdn.sigstore.dev`; set `false` for a CVM without it, which then reports `not_checked`. On its own it changes nothing about which provider is sealed to. A commented-out line in the compose. |
 | `ZG_GATEWAY_PROVIDER_REGISTRY` | `${DOMAIN}` (as deployed): which 0G Private Computer registry `verdicts.provider_record` reads (below) — an environment (`mainnet`, `staging`), or a domain pinned to one in `client/certcheck` (`router-api.0g.ai` → mainnet, `router-api-staging.0g.ai` → staging). Taken from the domain so the registry follows the certificate: a host cannot point a mainnet CVM at the staging registry without it serving the staging domain. A domain pinned to no environment leaves the check off, with a warning at startup; `provider_record` then reads `not_checked`. Reads the registry chain's public JSON-RPC (`evmrpc.0g.ai`, `evmrpc-testnet.0g.ai`) unless `ZG_GATEWAY_PROVIDER_REGISTRY_RPC_URL` names another. |
-| `ZG_GATEWAY_PROVIDER_ENFORCE` | **off** (as deployed). On, `runtime_release` and `provider_record` become a gate together (below): a candidate is sealed to only when both pass, and is skipped otherwise — including `no_baseline` and `unavailable`, fail-closed like `ZG_GATEWAY_ONCHAIN_ENFORCE`. Requires `ZG_GATEWAY_ATTEST`, `ZG_GATEWAY_ONCHAIN_ENFORCE` (the record is keyed by the router-supplied address, which only on-chain enforce binds to the enclave), `ZG_GATEWAY_RUNTIME_RELEASES`, `ZG_GATEWAY_WARM` and a registry (`ZG_GATEWAY_PROVIDER_REGISTRY` resolving to an environment); the gateway refuses to start otherwise. A refused provider still has a record, with the verdicts that refused it. It covers requests that are not sealed too (below). |
+| `ZG_GATEWAY_PROVIDER_ENFORCE` | **on in staging, off in mainnet**: `CVM_ENV_ZG_GATEWAY_PROVIDER_ENFORCE` in `env/<target>.env`, off where that is not set. On, `runtime_release` and `provider_record` become a gate together (below): a candidate is sealed to only when both pass, and is skipped otherwise — including `no_baseline` and `unavailable`, fail-closed like `ZG_GATEWAY_ONCHAIN_ENFORCE`. Requires `ZG_GATEWAY_ATTEST`, `ZG_GATEWAY_ONCHAIN_ENFORCE` (the record is keyed by the router-supplied address, which only on-chain enforce binds to the enclave), `ZG_GATEWAY_RUNTIME_RELEASES`, `ZG_GATEWAY_WARM` and a registry (`ZG_GATEWAY_PROVIDER_REGISTRY` resolving to an environment); the gateway refuses to start otherwise. A refused provider still has a record, with the verdicts that refused it. It covers requests that are not sealed too (below). |
 
 **This endpoint does report verdicts, unlike the self-description above — and that is
 the intended difference.** There the gateway describes *itself*, so a verdict would be
@@ -1190,8 +1192,8 @@ not replay; `unavailable` is a check that did not run — no event log, records 
 does not know, or provenance not fetched yet (it is fetched in the background, so a
 provider's first record usually reads `unavailable` for a few seconds); `not_checked`
 means no runtime image record, so the broker is the image `containers` lists, which this
-check does not judge — `provider_record` below does. **A `no_match` here did not stop the
-gateway from sealing to that provider.** Each verification is counted in
+check does not judge — `provider_record` below does. **Without provider enforce, a `no_match`
+here did not stop the gateway from sealing to that provider.** Each verification is counted in
 `zg_gateway_runtime_release_checks_total{verdict}`, and a `no_match` is logged at warn with
 the build and the reason. The same check runs in the sidecar
 (`ZG_SIDECAR_RUNTIME_RELEASES`), where it is only logged.
@@ -1267,12 +1269,17 @@ are judged once for the life of the process, so the wait is paid once per build,
 warmer pays it before any request does. Refusals are counted in
 `zg_gateway_provider_enforce_refusals_total{check}` and logged at warn; under enforce a
 provider that would be refused is not counted ready by the warmer either, so it holds
-back a blue/green cutover as an on-chain refusal does. **It stays off on this
-deployment**: no provider's compose is admitted in either registry yet, and the mainnet
-registry is not deployed, so enforcing would refuse the whole fleet. Turn it on once
-`zg_gateway_runtime_release_checks_total` and `zg_gateway_provider_record_checks_total`
-show `pass` for every provider being routed to, read off a gateway with it off, the way
-on-chain enforce was decided, and the cleartext series below are clean.
+back a blue/green cutover as an on-chain refusal does.
+
+**It is on in staging** (`env/staging.env`), and **off in mainnet**, whose registry is not
+deployed: enforcing there would refuse the whole fleet. Turn it on there once
+`zg_gateway_provider_record_checks_total` shows `pass` for every provider being routed to
+and `zg_gateway_runtime_release_checks_total` shows `pass` or `not_checked`, read off a
+gateway with it off, the way on-chain enforce was decided, and the cleartext series below
+are clean. The value comes from the encrypted environment, so where the key is set the
+measured compose does not say whether the gate is on. Changing it takes a redeploy, and
+adding or removing the key changes the app-compose, which then needs a `GATEWAY` record of
+its own. That includes an older release deployed with the present `env/staging.env`.
 
 **It covers the requests that are not sealed as well.**
 A model outside `ZG_GATEWAY_SEAL_MODELS` goes to the router as it is and the router picks
@@ -1320,7 +1327,9 @@ a provider that claims no TEE stays one.
 `X-Provider` is its word. That is the trust a request that is not sealed already places in
 it; a prompt that must reach only a verified provider has to be sealed. **Before turning
 the switch on**, the `no_record`, `refuted` and `unverified` series must stay at zero, which
-takes a record for every TEE provider, those of unsealed models included.
+takes a record for every TEE provider, those of unsealed models included. Any that is left
+is out of routing from then on, and a model it alone serves answers 403. Staging was turned
+on with one such model, `qwen3.7-text-embedding`, whose only provider has no record.
 
 Smoke-test after deploying — `scripts/smoke-gateway.sh` runs this check, along with
 health, auth, sealed and streamed chat, passthrough and session stickiness, in one go
@@ -1887,8 +1896,14 @@ and warmer liveness).
      shipped in a new gateway build. With `ZG_GATEWAY_ATTEST_ENFORCE` on, a broker that
      boots an unapproved release is refused outright, so this step is a prerequisite of
      the rollout rather than a note about it.
-  2. **Keep the on-chain acknowledgement close to the roll** — the gap between the
+  2. **Admit the new compose before the rollout, wherever provider enforce is on**
+     (staging). A broker upgrade changes `compose_hash`, so it needs a `PROVIDER_COMPOSE`
+     record of its own, published from 0g-pc-trust's `registry/<environment>/provider/`
+     and in force (past its timelock). Without one the provider is refused, for sealed
+     and unsealed requests, however well the rest of the upgrade went. Staging's
+     providers are mainnet's, so this holds for an upgrade done for mainnet too.
+  3. **Keep the on-chain acknowledgement close to the roll** — the gap between the
      two is the window.
-  3. **Expect the provider to be skipped during it.** With several providers
+  4. **Expect the provider to be skipped during it.** With several providers
      registered, candidate fallback covers it; **a single-provider deployment has
      no fallback**, so there the window is user-visible and wants scheduling.

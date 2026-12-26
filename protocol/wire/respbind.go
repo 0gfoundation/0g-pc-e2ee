@@ -192,6 +192,9 @@ func NewBoundResponseOpenerFor(profile Profile, clientEphPriv crypto.PrivateKey,
 // AttachResponseBind: a complete non-streaming (single-frame) response, opened
 // in mode_psk (§7.6).
 func OpenBoundResponseFor(profile Profile, clientEphPriv crypto.PrivateKey, resp Response) (Response, error) {
+	if err := checkResponseFrameFirst(profile, resp); err != nil {
+		return nil, err
+	}
 	e2ee, err := resp.E2EE()
 	if err != nil {
 		return nil, err

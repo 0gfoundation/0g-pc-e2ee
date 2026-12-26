@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +35,9 @@ var b64 = base64.RawURLEncoding
 // config is the fixture's simulated-provider shape. See main.go for the flag and
 // env-var spelling of each field.
 type config struct {
+	// Plaintext answers an unsealed request on the router's paths in the clear
+	// (scripted.go) instead of refusing it.
+	Plaintext      bool
 	TTFT           time.Duration
 	ChunkInterval  time.Duration
 	Chunks         int
@@ -59,9 +61,9 @@ type server struct {
 
 	// The provider enclave's HPKE identity. Generated fresh per process: nothing
 	// here is attested, and nothing depends on it being stable across restarts
-	// (the gateway re-fetches it, and its pubkey cache TTL is minutes).
-	encPriv crypto.PrivateKey
-	encPub  crypto.PublicKey
+	// (the gateway re-fetches it, and its pubkey cache TTL is minutes). keys
+	// holds it and any it was rotated to (scripted.go).
+	keys keyRing
 
 	// The provider enclave's §8 response-signing identity. The address is what a
 	// gateway running -verify-responses anchors on; it reaches the gateway through
@@ -73,7 +75,6 @@ type server struct {
 
 	// Precomputed response bodies and JSON fragments. The per-request work is then
 	// only the parts that genuinely vary (ids, timestamps, the seal itself).
-	pubkeyBody    []byte
 	providerAddrs []string
 	providersBody []byte
 	modelRaw      json.RawMessage
@@ -116,23 +117,13 @@ func newServer(cfg config) (*server, error) {
 
 	s := &server{
 		cfg:        cfg,
-		encPriv:    encPriv,
-		encPub:     encPub,
 		signKey:    signKey,
 		signerAddr: addressOf(signKey.PubKey()),
 		sigs:       newSigStore(cfg.SignatureCache),
 	}
 
-	keyID := sha256.Sum256(encPub)
-	s.pubkeyBody, err = json.Marshal(map[string]any{
-		"v":              wire.Version,
-		"kem_id":         wire.KEMID,
-		"enc_pub":        b64.EncodeToString(encPub),
-		"key_id":         b64.EncodeToString(keyID[:8]),
-		"signer_address": s.signerAddr,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode pubkey body: %w", err)
+	if err := s.keys.add(encPriv, encPub, s.signerAddr); err != nil {
+		return nil, err
 	}
 
 	// Candidate addresses are synthetic but well-formed (0x + 40 hex): the gateway
@@ -211,6 +202,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/audio/transcriptions", s.handleSpeech)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /v1/decisions", s.handleDecisions)
+	mux.HandleFunc("POST /v1/tools/run", s.handleTools)
 	mux.HandleFunc("GET /v1/providers", s.handleProviders)
 	// Provider-broker surface (reached at the endpoint the preview advertises).
 	mux.HandleFunc("GET /v1/e2ee/pubkey", s.handlePubkey)
@@ -227,6 +219,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/proxy/audio/transcriptions", s.handleSpeech)
 	mux.HandleFunc("POST /v1/proxy/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /v1/proxy/decisions", s.handleDecisions)
+	mux.HandleFunc("POST /v1/proxy/tools/run", s.handleTools)
 	// There is deliberately no GET /v1/quote: the fixture cannot produce a genuine
 	// TDX quote, so a gateway pointed at it must run with -attest=false. Leaving
 	// the route absent makes that a loud 404 at startup rather than a confusing
@@ -235,11 +228,14 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	return mux
+	return s.scripted(mux)
 }
 
 // handlePreview answers the gateway's per-request route preview with the
-// configured number of candidates, all pointing back at this process.
+// configured number of candidates, all pointing back at this process and all
+// serving the configured model, whatever model the request names; a request
+// pinned to a provider (X-0G-Provider-Address) gets that one only, as on the
+// router, and a "0g/auto" ask gets a model choice (auto) besides.
 //
 // The reply's service_type ECHOES the request's, as the router's does. Nothing
 // in the client reads the field today, so a constant would work — and would be a
@@ -247,52 +243,87 @@ func (s *server) handler() http.Handler {
 // reader later takes for a fact about the system. Any service type gets
 // candidates: the fixture has one fleet, and narrowing it would only mean
 // inventing a second one to serve the same process.
+//
+// A tool is advertised under the name the request asks for: `model` there says
+// which tool to run, so answering with the fixture's one model would redirect it.
 func (s *server) handlePreview(w http.ResponseWriter, r *http.Request) {
-	serviceType := previewServiceType(r.Body)
+	serviceType, requested, auto := previewServiceType(r.Body)
+	model := s.cfg.Model
+	if serviceType == serviceTypeTool {
+		model = requested
+	}
 	if !sleep(r.Context(), s.cfg.PreviewDelay) {
 		return
 	}
 	endpoint := s.endpointFor(r)
-	providers := make([]map[string]string, len(s.providerAddrs))
-	for i, addr := range s.providerAddrs {
-		providers[i] = map[string]string{
-			"address":      addr,
-			"canonical_id": s.cfg.Model,
-			"model_id":     s.cfg.Model,
-			"endpoint":     endpoint,
+	// A pinned request previews only its provider, as on the router.
+	pin := r.Header.Get("X-0G-Provider-Address")
+	providers := make([]map[string]string, 0, len(s.providerAddrs))
+	for _, addr := range s.providerAddrs {
+		if pin != "" && !strings.EqualFold(pin, addr) {
+			continue
 		}
+		providers = append(providers, map[string]string{
+			"address":      addr,
+			"canonical_id": model,
+			"model_id":     model,
+			"endpoint":     endpoint,
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"object":       "routing.preview",
 		"service_type": serviceType,
 		"providers":    providers,
-	})
+	}
+	if auto != nil {
+		// A "0g/auto" model choice. It shows in the answer what the gateway
+		// asked: a request it would rather not seal (sealing "avoid") gets
+		// autoPlainModel, which a comparison run's gateways do not seal.
+		choice := s.cfg.Model
+		if auto.Sealing == "avoid" {
+			choice = autoPlainModel
+		}
+		out["auto"] = map[string]any{"model": choice}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // previewServiceType reads service_type off a preview request, defaulting to
-// chat when the body does not say. It drains the body either way: the caller's
-// connection is reused, so an unread body is a leak whatever the parse did.
-func previewServiceType(body io.ReadCloser) string {
+// chat when the body does not say, its model, and its "0g/auto" ask (nil
+// without one). It drains the body either way: the caller's connection is
+// reused, so an unread body is a leak whatever the parse did.
+func previewServiceType(body io.ReadCloser) (serviceType, model string, auto *autoAsk) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxRequestBytes))
 	drain(body)
 	if err != nil {
-		return "chatbot"
+		return "chatbot", "", nil
 	}
 	var req struct {
-		ServiceType string `json:"service_type"`
+		ServiceType string   `json:"service_type"`
+		Model       string   `json:"model"`
+		Auto        *autoAsk `json:"auto"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil || req.ServiceType == "" {
-		return "chatbot"
+		return "chatbot", req.Model, req.Auto
 	}
-	return req.ServiceType
+	return req.ServiceType, req.Model, req.Auto
 }
+
+// autoAsk is what a gateway asks of a "0g/auto" preview that the fixture reads.
+type autoAsk struct {
+	Sealing string `json:"sealing"`
+}
+
+// autoPlainModel is the "0g/auto" choice for a request the gateway would
+// rather not seal.
+const autoPlainModel = "plain-model"
 
 func (s *server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, http.StatusOK, s.providersBody)
 }
 
 func (s *server) handlePubkey(w http.ResponseWriter, r *http.Request) {
-	writeRaw(w, http.StatusOK, s.pubkeyBody)
+	writeRaw(w, http.StatusOK, s.keys.body())
 }
 
 // handleSignature serves the §8 ChatSignature the completion handler cached under
@@ -331,7 +362,11 @@ func (s *server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request carries no readable _e2ee metadata")
 		return
 	}
-	if _, err := wire.OpenRequestFor(wire.ProfileChat, s.encPriv, env); err != nil {
+	opened, err := s.open(wire.ProfileChat, env)
+	if err == nil {
+		r = s.noteSealed(r, env, opened)
+	}
+	if err != nil {
 		// A real enclave fails closed here too. Under load this is the check that
 		// catches a gateway change that breaks sealing, instead of the load test
 		// happily measuring a path that produces garbage.
@@ -370,16 +405,29 @@ func (s *server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	calls, results, scripted := script(opened, false)
 	if streamRequested(env) {
+		if scripted {
+			m := mods(opened)
+			s.serveScriptedStream(w, r, ephPub, reqH, chatKey, idRaw, createdRaw, scriptedChatChunks(chatKey, calls, results, m), m)
+			return
+		}
 		s.serveStream(w, r, ephPub, reqH, chatKey, idRaw, createdRaw)
 		return
 	}
-	s.serveBuffered(w, r, ephPub, reqH, chatKey, idRaw, createdRaw)
+	var choices json.RawMessage
+	if scripted {
+		choices = scriptedChatChoices(chatKey, calls, results, mods(opened))
+	}
+	s.serveBuffered(w, r, ephPub, reqH, chatKey, idRaw, createdRaw, choices, mods(opened))
 }
 
 // serveBuffered answers a non-streaming completion: wait out the time the same
 // content would have taken to stream, then return one sealed final frame.
-func (s *server) serveBuffered(w http.ResponseWriter, r *http.Request, ephPub []byte, reqH [32]byte, chatKey string, idRaw, createdRaw json.RawMessage) {
+//
+// choices, when set, are a scripted round's (toolscript.go), answered with the
+// router's x_0g_trace beside the sealed frame.
+func (s *server) serveBuffered(w http.ResponseWriter, r *http.Request, ephPub []byte, reqH [32]byte, chatKey string, idRaw, createdRaw json.RawMessage, choices json.RawMessage, m scriptMods) {
 	if !sleep(r.Context(), s.completionDuration()) {
 		return
 	}
@@ -391,7 +439,17 @@ func (s *server) serveBuffered(w http.ResponseWriter, r *http.Request, ephPub []
 		"usage":   s.usageRaw,
 		"choices": s.fullChoices,
 	}
-	sealed, err := wire.SealResponseFor(wire.ProfileChat, crypto.PublicKey(ephPub), frame, nil)
+	addSealedEcho(r, frame)
+	var unbound []string
+	if choices != nil {
+		frame["choices"] = choices
+		unbound = []string{"x_0g_trace"}
+		if m.providerTools {
+			frame["x_0g_tools"] = json.RawMessage(providerTools)
+			frame["annotations"] = json.RawMessage(`["` + providerCite + `"]`)
+		}
+	}
+	sealed, err := wire.SealResponseFor(wire.ProfileChat, crypto.PublicKey(ephPub), frame, nil, unbound...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "seal response")
 		return
@@ -408,8 +466,87 @@ func (s *server) serveBuffered(w http.ResponseWriter, r *http.Request, ephPub []
 		}
 		s.sigs.put(chatKey, s.sign(proof.SignedTextE2EEFromHashes(reqH, respH)))
 	}
+	if choices != nil {
+		sealed["x_0g_trace"] = mockTrace(chatKey)
+	}
 	w.Header().Set("ZG-Res-Key", chatKey)
 	writeJSON(w, http.StatusOK, sealed)
+}
+
+// serveScriptedStream answers a streamed scripted round (toolscript.go): one
+// sealed frame per chunk's choices, then the usage chunk, final, with the
+// router's x_0g_trace beside it.
+func (s *server) serveScriptedStream(w http.ResponseWriter, r *http.Request, ephPub []byte, reqH [32]byte, chatKey string, idRaw, createdRaw json.RawMessage, chunks []json.RawMessage, m scriptMods) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	sealer, err := wire.NewResponseSealerFor(wire.ProfileChat, crypto.PublicKey(ephPub), "x_0g_trace")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "set up response sealing")
+		return
+	}
+	var binder *proof.StreamBinder
+	if s.cfg.Sign {
+		binder = proof.NewStreamBinderFromReqHash(reqH)
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ZG-Res-Key", chatKey)
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	chunks = append(chunks, json.RawMessage(`[]`))
+	if m.frameID > 0 {
+		idRaw, _ = json.Marshal(strings.Repeat("i", m.frameID))
+	}
+	for i, choices := range chunks {
+		final := i == len(chunks)-1
+		frame := wire.Response{"id": idRaw, "object": json.RawMessage(`"chat.completion.chunk"`), "created": createdRaw,
+			"model": s.modelRaw, "choices": choices}
+		if i == 0 {
+			addSealedEcho(r, frame)
+		}
+		switch {
+		case final && m.nullUsage:
+			frame["usage"] = json.RawMessage(`null`)
+		case final && !m.noUsage:
+			frame["usage"] = s.usageRaw
+		}
+		if final && m.providerTools {
+			frame["x_0g_tools"] = json.RawMessage(providerTools)
+			frame["annotations"] = json.RawMessage(`["` + providerCite + `"]`)
+		}
+		sealed, err := sealer.SealFrame(frame, nil, final)
+		if err != nil {
+			return
+		}
+		if binder != nil {
+			if err := binder.AddFrame(sealed); err != nil {
+				return
+			}
+			if final {
+				text, err := binder.Text()
+				if err != nil {
+					return
+				}
+				s.sigs.put(chatKey, s.sign(text))
+			}
+		}
+		if final {
+			sealed["x_0g_trace"] = mockTrace(chatKey)
+		}
+		b, err := json.Marshal(sealed)
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return
+		}
+		flusher.Flush()
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	flusher.Flush()
 }
 
 // serveStream answers a streaming completion as SSE: one sealed frame per chunk,
@@ -459,6 +596,9 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, ephPub []by
 			"created": createdRaw,
 			"model":   s.modelRaw,
 			"choices": s.chunkChoices,
+		}
+		if i == 0 {
+			addSealedEcho(r, frame)
 		}
 		// `final` is checked before `i == 0` so a one-frame stream (-chunks=1, where
 		// the frame is both) gets terminated rather than silently ending on a

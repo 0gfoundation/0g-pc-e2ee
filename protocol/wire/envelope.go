@@ -126,6 +126,16 @@ const (
 	// output_tokens), and output is not billed, so input is the one quantity a
 	// sealed decisions response must restate.
 	fieldInputTokens = "input_tokens"
+	// The tool profile's response fields (SPEC §7.8). fieldOutput is the tool's
+	// whole result; its request payload reuses fieldInput. fieldUnits is the
+	// billable count, in whatever unit the tool itself defines.
+	fieldOutput = "output"
+	fieldUnits  = "units"
+	// fieldTool names the tool, on the tool profile's request and response
+	// alike. Both carry it cleartext and inside the AAD — see ProfileTool.
+	fieldTool = "tool"
+	// fieldTrace is the object the router adds to a response on the way back.
+	fieldTrace = "x_0g_trace"
 	// The speech profile's request fields (SPEC §5.3.2). The request reaches this
 	// protocol JSON-ified: the audio that was a multipart file part is a base64
 	// string in fieldFileBase64, which is why the payload field has a name at all
@@ -235,6 +245,17 @@ const (
 	// and restates one billable quantity — with two mandatory payload fields
 	// instead of one.
 	ProfileDecisions Profile = "decisions"
+	// ProfileTool is a server-side tool run by an enclave (SPEC §7.8): the payload
+	// is "input" and the response seals "output". One profile serves every tool;
+	// which one is named by "tool", on the request and on the response.
+	//
+	// It is decisions' shape plus that field. "tool" is cleartext so the router
+	// can route and bill on it, and bound on both sides: a router cannot hand a
+	// sealed input to another tool (the enclave's Open would fail), nor relabel
+	// the response. The caller still compares the response's "tool" with the one
+	// it asked for (MatchToolResponse), so a misrouted request is caught even if
+	// an enclave answers it.
+	ProfileTool Profile = "tool"
 	// ProfileAsyncImage is /v1/async/images/generations (SPEC §7.5): the image
 	// profile split in time. The request is image's plus a mandatory sealed
 	// `_bind`, and the result — sealed by the enclave when the job completes,
@@ -318,6 +339,11 @@ type profileSpec struct {
 	// AUTHENTICATED — see protectedCleartext. Empty for a profile whose router
 	// inputs are all covered by the profile-independent floor.
 	protected []protectedCleartext
+	// unboundAllowed, when non-nil, is the only set of response fields a frame of
+	// this profile may declare unbound; any subset is accepted, since declaring
+	// less is binding more. nil means no such limit: only the fields that must
+	// stay bound are refused (validateResponseUnboundFieldsFor).
+	unboundAllowed []string
 	// bound are top-level SCALAR response fields this profile's receiver keys a
 	// check off, so they must stay cleartext and inside the AAD: never sealed,
 	// never unbound. async-image's `jobId` and `status` (§7.5.2) — with either
@@ -328,7 +354,46 @@ type profileSpec struct {
 	// field as a JSON object to check the arrays inside it, which a string field
 	// fails on every frame. Declared here, it is enforced on every seal and open
 	// path for the profile — not only in a wrapper a caller might not use.
-	bound []string
+	bound []boundField
+	// requestBound are top-level REQUEST fields that every request of this
+	// profile must carry as a non-empty JSON string, in cleartext and inside the
+	// AAD: never sealed, never unbound. The tool profile's `tool` — the router
+	// routes on it, and with it unbound a router could send a sealed input to a
+	// different tool with Open still succeeding.
+	requestBound []string
+	// exactNames refuses a name that differs from one the profile defines only
+	// in case: an `_e2ee` member (validateE2EEKeysExact), a top-level request or
+	// response field, or the key of a billed quantity (validateRequestNamesExact,
+	// validateResponseNamesExact). validateE2EEKeysExact also refuses an `_e2ee`
+	// member that appears more than once. On the same profile, OpenRequestFor also
+	// refuses a request no response could be sealed to (validateAnswerable).
+	//
+	// The checks here read names exactly, but a Go struct decoder matches them
+	// case-insensitively. With `unbound_fields` and `Unbound_fields` both
+	// present, the checks and the AAD disagree on what is bound; with `units`
+	// and `Units` both in a signed `usage`, a router decoding into a struct
+	// bills on a number no check saw.
+	//
+	// Set on the tool profile, whose `tool` and `usage.units` the router and
+	// the caller act on. The other profiles share the gap and are left as they
+	// were.
+	//
+	// It also turns on the tool profile's other key-free rules, which came with
+	// it: the cleartext size bound (maxToolCleartext) at every party, and that a
+	// request be answerable (validateAnswerable at the enclave, a sealable
+	// `client_eph_pub` at the sender). A profile that sets it gets all of them.
+	exactNames bool
+}
+
+// boundField is one entry of profileSpec.bound.
+type boundField struct {
+	name string
+	// required says every frame must also CARRY the field, as a non-empty JSON
+	// string. Being bound does not imply it: an absent field is neither sealed nor
+	// unbound, so a frame without it passes both of those rules. The tool
+	// profile's `tool` needs it. async-image leaves it false because
+	// SealAsyncImageResult / OpenAsyncImageResult check its two fields' values.
+	required bool
 }
 
 // requiresBind reports whether every request of this profile carries the
@@ -706,7 +771,7 @@ var profiles = map[Profile]profileSpec{
 		}},
 		// Which job, and that it is the terminal frame: the receiver compares
 		// both, so both must be authenticated (§7.5.2).
-		bound: []string{fieldJobID, fieldStatus},
+		bound: []boundField{{name: fieldJobID}, {name: fieldStatus}},
 	},
 	ProfileChat: {
 		// "tools" is optional payload, not a mere default: the schemas name what
@@ -937,6 +1002,24 @@ var profiles = map[Profile]profileSpec{
 			what:     "the billable count of input tokens actually decided on",
 		}},
 	},
+	ProfileTool: {
+		payload:         []payloadField{{name: fieldInput}},
+		responsePayload: []payloadField{{name: fieldOutput}},
+		// Written by the enclave; the router has nothing to estimate it from. Zero
+		// is legitimate (a search that found nothing), and an upper limit is each
+		// tool's own rule, not the protocol's.
+		requiredResponseCleartext: []cleartextQuantity{{
+			locators: []cleartextNumber{{field: fieldUsage, key: fieldUnits}},
+			kind:     numberWhole,
+			what:     "the billable count of units the tool actually used",
+		}},
+		// Which tool: the router routes on the request's, and the receiver
+		// compares the response's with the one it asked for.
+		requestBound:   []string{fieldTool},
+		bound:          []boundField{{name: fieldTool, required: true}},
+		unboundAllowed: []string{fieldTrace},
+		exactNames:     true,
+	},
 }
 
 // Deliberately not set for ProfileChat: chat's billable quantities are the token
@@ -960,8 +1043,9 @@ var profiles = map[Profile]profileSpec{
 // unbound, or set to an impermissible value — for both mandatory and optional
 // pins in one pass. See pinnedField for what each of the three costs.
 //
-// A profile with no pinned fields (chat, Anthropic) always passes.
-func validatePinnedFor(p Profile, env Request) error {
+// A profile with no pinned fields (chat, Anthropic) always passes. sealed and
+// unbound are the envelope's `_e2ee` lists, which the caller has decoded.
+func validatePinnedFor(p Profile, env Request, sealed, unbound []string) error {
 	spec, err := p.spec()
 	if err != nil {
 		return err
@@ -969,14 +1053,10 @@ func validatePinnedFor(p Profile, env Request) error {
 	if len(spec.pinned) == 0 {
 		return nil
 	}
-	e2ee, err := env.E2EE()
-	if err != nil {
+	if err := validatePinnedNotSealed(spec, sealed); err != nil {
 		return err
 	}
-	if err := validatePinnedNotSealed(spec, e2ee.SealedFields); err != nil {
-		return err
-	}
-	if err := validatePinnedNotUnbound(spec, e2ee.UnboundFields); err != nil {
+	if err := validatePinnedNotUnbound(spec, unbound); err != nil {
 		return err
 	}
 	return validatePinnedValues(spec, env)
@@ -1318,6 +1398,9 @@ func ValidateSealedFieldsFor(p Profile, fields []string) error {
 	if err := validatePinnedNotSealed(spec, fields); err != nil {
 		return err
 	}
+	if err := validateRequestBoundNotSealed(p, spec, fields); err != nil {
+		return err
+	}
 	seen := make(map[string]struct{}, len(fields))
 	for _, f := range fields {
 		if f == "" {
@@ -1377,6 +1460,9 @@ func ValidateUnboundFieldsFor(p Profile, unbound, sealed []string) error {
 		return err
 	}
 	if err := validatePinnedNotUnbound(spec, unbound); err != nil {
+		return err
+	}
+	if err := validateRequestBoundNotUnbound(p, spec, unbound); err != nil {
 		return err
 	}
 	return ValidateUnboundFields(unbound, sealed)
@@ -1439,6 +1525,9 @@ func validateSealInputs(profile Profile, spec profileSpec, sealedFields, unbound
 	if err := validatePinnedNotUnbound(spec, unboundFields); err != nil {
 		return err
 	}
+	if err := validateRequestBoundNotUnbound(profile, spec, unboundFields); err != nil {
+		return err
+	}
 	if err := ValidateUnboundFields(unboundFields, sealedFields); err != nil {
 		return err
 	}
@@ -1450,6 +1539,13 @@ func validateSealInputs(profile Profile, spec profileSpec, sealedFields, unbound
 	// envelope whose response can never be opened.
 	if len(clientEphPub) != clientEphPubLen {
 		return fmt.Errorf("client_eph_pub must be %d bytes (X25519), got %d", clientEphPubLen, len(clientEphPub))
+	}
+	// On the tool profile the enclave refuses a request it could not seal the
+	// answer to (validateAnswerable), so the sender refuses to make one.
+	if spec.exactNames {
+		if _, _, err := crypto.SetupSender(clientEphPub, []byte(RespInfo)); err != nil {
+			return fmt.Errorf("client_eph_pub cannot be sealed to: %w", err)
+		}
 	}
 	return nil
 }
@@ -1475,7 +1571,53 @@ func validateSealableRequest(profile Profile, spec profileSpec, sealedFields []s
 	if err := validatePayloadSealedFor(profile, sealedFields, req); err != nil {
 		return err
 	}
+	if err := validateRequestBoundPresent(profile, spec, req); err != nil {
+		return err
+	}
+	if spec.exactNames {
+		if err := validateRequestNamesExact(profile, spec, "request", req); err != nil {
+			return err
+		}
+	}
 	return validatePinnedValues(spec, req)
+}
+
+// validateRequestBoundNotSealed rejects a sealed set that swallows one of the
+// profile's request-bound fields (profileSpec.requestBound): the router routes
+// on it, so it must stay readable.
+func validateRequestBoundNotSealed(p Profile, spec profileSpec, sealed []string) error {
+	for _, f := range spec.requestBound {
+		if slices.Contains(sealed, f) {
+			return fmt.Errorf("%s-profile requests must keep %q cleartext: the router routes on it", p, f)
+		}
+	}
+	return nil
+}
+
+// validateRequestBoundNotUnbound rejects an unbound set that frees one of the
+// profile's request-bound fields: outside the AAD, a router could rewrite it in
+// transit and the enclave would open the request as if it had been sent that
+// way.
+func validateRequestBoundNotUnbound(p Profile, spec profileSpec, unbound []string) error {
+	for _, f := range spec.requestBound {
+		if slices.Contains(unbound, f) {
+			return fmt.Errorf("%s-profile requests must keep %q bound: an unbound one could be rewritten in transit with Open still succeeding", p, f)
+		}
+	}
+	return nil
+}
+
+// validateRequestBoundPresent requires every request-bound field as a non-empty
+// cleartext JSON string. Read on the pre-seal request and on the received
+// envelope alike: the field is cleartext in both, so a sealed one is absent from
+// the envelope and refused there.
+func validateRequestBoundPresent(p Profile, spec profileSpec, req Request) error {
+	for _, f := range spec.requestBound {
+		if _, err := cleartextField(p, "request", req, f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // E2EE is the sealing-metadata object added to the request under `_e2ee` (§5).
@@ -1600,6 +1742,13 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 	if err := env.setE2EE(e2ee); err != nil {
 		return nil, err
 	}
+	// The bound counts nothing of the ciphertext, so the envelope without it
+	// measures the same as the one sent, and is measured before the AAD.
+	if spec.exactNames {
+		if err := validateToolCleartextSize(profile, "request", env, ""); err != nil {
+			return nil, err
+		}
+	}
 
 	// 4. aad = JCS(envelope without _e2ee.ciphertext and the unbound fields).
 	aad, err := aadFromEnvelope(env)
@@ -1632,6 +1781,10 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 // validators exist and must be called in the right order before OpenRequest.
 // Prefer this over calling OpenRequest directly.
 //
+// On the tool profile, an enclave that decodes the envelope from bytes runs
+// CheckToolMembers on those bytes first: a decoded envelope no longer shows
+// repeated names.
+//
 // The checks, in order, all before any decryption:
 //
 //   - ValidateSealedFieldsFor — the sealed set covers this profile's mandatory
@@ -1641,30 +1794,94 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 //     arrived in the cleartext half;
 //   - validatePinnedFor — every pinned cleartext field holds a permitted value
 //     (and is present, unless the pin is optional), and none was sealed away or
-//     declared unbound.
+//     declared unbound;
+//   - for a profile with exactNames (tool): no `_e2ee` member or field name
+//     that differs from a defined one only in case, and no `_e2ee` member that
+//     appears more than once;
+//   - the request-bound fields (tool's `tool`): present as non-empty cleartext
+//     strings and not declared unbound.
 //
 // Then OpenRequest's own fail-closed checks (version, suite, AEAD, decrypted
-// keys == declared sealed_fields, no collision with cleartext).
+// keys == declared sealed_fields, no collision with cleartext), and, for a
+// profile with exactNames, the field-name check once more on the opened
+// request, where a sealed field is visible.
 func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Request, error) {
-	if _, err := profile.spec(); err != nil {
-		return nil, err
-	}
-	e2ee, err := env.E2EE()
+	opened, _, _, err := openRequestFor(profile, priv, env)
+	return opened, err
+}
+
+// OpenRequestForWithBinding is OpenRequestFor that also returns the request's
+// §8 binding hash, the one proof.FrameBindingHash(env) returns, from the AAD and
+// ciphertext the open has already computed: an enclave that signs its response
+// need not decode and canonicalize the envelope a second time. The hash is
+// returned only with the opened request; on any error it is zero. On the tool
+// profile it is computed after the cleartext bound, as SPEC §7.8 requires.
+func OpenRequestForWithBinding(profile Profile, priv crypto.PrivateKey, env Request) (Request, [32]byte, error) {
+	opened, aad, ct, err := openRequestFor(profile, priv, env)
 	if err != nil {
-		return nil, err
+		return nil, [32]byte{}, err
 	}
+	return opened, bindingHash(aad, ct), nil
+}
+
+// openRequestFor is OpenRequestFor, returning as well the AAD and the decoded
+// ciphertext it opened with.
+func openRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Request, []byte, []byte, error) {
+	spec, err := profile.spec()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if spec.exactNames {
+		if err := validateToolCleartextSize(profile, "request", env, ""); err != nil {
+			return nil, nil, nil, err
+		}
+		if err := validateE2EEKeysExact(env); err != nil {
+			return nil, nil, nil, err
+		}
+		if err := validateRequestNamesExact(profile, spec, "request", env); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	meta, err := readRequestMeta(env)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	e2ee := meta.E2EE
 	if err := ValidateSealedFieldsFor(profile, e2ee.SealedFields); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	// Read on the ENVELOPE, where a sealed field is already gone: an optional
 	// payload field still present here arrived in the clear.
 	if err := validatePayloadSealedFor(profile, e2ee.SealedFields, env); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	if err := validatePinnedFor(profile, env); err != nil {
-		return nil, err
+	if err := validatePinnedFor(profile, env, e2ee.SealedFields, e2ee.UnboundFields); err != nil {
+		return nil, nil, nil, err
 	}
-	return OpenRequest(priv, env)
+	if spec.exactNames {
+		if err := validateAnswerable(e2ee.KeyID, e2ee.SignerAddr, e2ee.ClientEphPub); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	// The request-bound fields: present in the cleartext (so not sealed) and not
+	// declared unbound, so the AAD this Open checks covers them.
+	if err := validateRequestBoundPresent(profile, spec, env); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := validateRequestBoundNotUnbound(profile, spec, e2ee.UnboundFields); err != nil {
+		return nil, nil, nil, err
+	}
+	opened, aad, ct, err := openRequest(priv, env, meta)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// Again on the opened request: a sealed field is visible only now.
+	if spec.exactNames {
+		if err := validateRequestNamesExact(profile, spec, "opened request", opened); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return opened, aad, ct, nil
 }
 
 // OpenRequest reverses SealRequest with the recipient private key (SPEC §6): it
@@ -1679,45 +1896,56 @@ func OpenRequestFor(profile Profile, priv crypto.PrivateKey, env Request) (Reque
 // serves should call OpenRequestFor instead, which runs them and then delegates
 // here.
 func OpenRequest(priv crypto.PrivateKey, env Request) (Request, error) {
-	e2ee, err := env.E2EE()
+	meta, err := readRequestMeta(env)
 	if err != nil {
 		return nil, err
 	}
+	opened, _, _, err := openRequest(priv, env, meta)
+	return opened, err
+}
+
+// openRequest is OpenRequest on an envelope whose `_e2ee` the caller has read
+// (readRequestMeta). It returns as well the AAD and the decoded ciphertext.
+func openRequest(priv crypto.PrivateKey, env Request, meta requestMeta) (Request, []byte, []byte, error) {
+	e2ee := meta.E2EE
 	if e2ee.V != Version {
-		return nil, fmt.Errorf("unsupported envelope version %d", e2ee.V)
+		return nil, nil, nil, fmt.Errorf("unsupported envelope version %d", e2ee.V)
 	}
 	if e2ee.KEMID != KEMID {
-		return nil, fmt.Errorf("unsupported kem_id %q", e2ee.KEMID)
+		return nil, nil, nil, fmt.Errorf("unsupported kem_id %q", e2ee.KEMID)
 	}
 	enc, err := b64.DecodeString(e2ee.Enc)
 	if err != nil {
-		return nil, fmt.Errorf("bad enc: %w", err)
+		return nil, nil, nil, fmt.Errorf("bad enc: %w", err)
 	}
-	ct, err := b64.DecodeString(e2ee.Ciphertext)
+	ct, err := meta.ciphertext()
 	if err != nil {
-		return nil, fmt.Errorf("bad ciphertext: %w", err)
+		return nil, nil, nil, fmt.Errorf("bad ciphertext: %w", err)
 	}
 
 	aad, err := aadFromEnvelope(env)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	opener, err := crypto.SetupReceiver(priv, enc, []byte(SealInfo))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	pt, err := opener.Open(ct, aad) // fail-closed on tamper / wrong key
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 
-	var sealedObj map[string]json.RawMessage
+	// The values are slices of pt, which nothing else holds, capped so that a
+	// caller appending to one cannot write over the next. (The decoder caps
+	// them today too; this does not depend on it.)
+	var sealedObj map[string]rawRef
 	if err := json.Unmarshal(pt, &sealedObj); err != nil {
-		return nil, fmt.Errorf("decrypted object is not a JSON object: %w", err)
+		return nil, nil, nil, fmt.Errorf("decrypted object is not a JSON object: %w", err)
 	}
 	// Decrypted keys MUST equal the declared sealed_fields exactly (§5.1).
 	if !sameKeys(sealedObj, e2ee.SealedFields) {
-		return nil, fmt.Errorf("decrypted fields do not match sealed_fields")
+		return nil, nil, nil, fmt.Errorf("decrypted fields do not match sealed_fields")
 	}
 
 	// Reconstruct: cleartext fields (minus _e2ee) merged with decrypted fields,
@@ -1735,14 +1963,128 @@ func OpenRequest(priv crypto.PrivateKey, env Request) (Request, error) {
 		// sameKeys + ValidateSealedFields already forbid it, but a
 		// non-conformant sealer must never be able to inject the metadata key.
 		if k == e2eeKey {
-			return nil, fmt.Errorf("decrypted object must not contain %q", e2eeKey)
+			return nil, nil, nil, fmt.Errorf("decrypted object must not contain %q", e2eeKey)
 		}
 		if _, clash := out[k]; clash {
-			return nil, fmt.Errorf("sealed field %q collides with a cleartext field", k)
+			return nil, nil, nil, fmt.Errorf("sealed field %q collides with a cleartext field", k)
 		}
-		out[k] = v
+		out[k] = json.RawMessage(v[:len(v):len(v)])
 	}
-	return out, nil
+	return out, aad, ct, nil
+}
+
+// requestMeta is a request's `_e2ee`, read once for an open: E2EE, with the
+// ciphertext kept as a slice of the envelope (ct) rather than copied into
+// E2EE.Ciphertext, when it is a JSON string of base64url characters alone, as
+// every sealer writes it. Otherwise ct is nil and E2EE.Ciphertext holds the
+// decoded string, as E2EE() would.
+type requestMeta struct {
+	E2EE
+	ct stringRef
+}
+
+func (m *requestMeta) UnmarshalJSON(b []byte) error {
+	// Ciphertext here shadows E2EE.Ciphertext, so the decoder fills it in its
+	// place, by the same name rules.
+	var v struct {
+		E2EE
+		Ciphertext stringRef `json:"ciphertext"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	m.E2EE, m.ct = v.E2EE, v.Ciphertext
+	return nil
+}
+
+// readRequestMeta decodes env's `_e2ee` as E2EE() does, refusing what it refuses,
+// without copying the ciphertext.
+func readRequestMeta(env Request) (requestMeta, error) {
+	raw, ok := env[e2eeKey]
+	if !ok {
+		return requestMeta{}, fmt.Errorf("envelope missing %q", e2eeKey)
+	}
+	var m requestMeta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return requestMeta{}, fmt.Errorf("decode %q: %w", e2eeKey, err)
+	}
+	if b, plain := plainB64String(m.ct); plain {
+		m.ct = b
+		return m, nil
+	}
+	// An escaped string: unescaped as E2EE() would.
+	ct := m.ct
+	m.ct = nil
+	if ct != nil {
+		if err := json.Unmarshal(ct, &m.Ciphertext); err != nil {
+			return requestMeta{}, fmt.Errorf("decode %q: %w", e2eeKey, err)
+		}
+	}
+	return m, nil
+}
+
+// stringRef keeps a JSON string as a slice of the decoder's input, decoding as
+// a Go string field does in every other respect: null leaves it as it was, and
+// any other value is an error, even where a later member of the same name
+// would replace it.
+type stringRef []byte
+
+func (r *stringRef) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	if len(b) == 0 || b[0] != '"' {
+		return fmt.Errorf("ciphertext must be a JSON string")
+	}
+	*r = b
+	return nil
+}
+
+// ciphertext decodes the ciphertext from base64url.
+func (m requestMeta) ciphertext() ([]byte, error) {
+	if m.ct == nil {
+		return b64.DecodeString(m.Ciphertext)
+	}
+	return decodeB64(m.ct)
+}
+
+// plainB64String reports whether raw is a JSON string of base64url characters
+// alone, and returns its contents: then they are the string's value, byte for
+// byte, with nothing to unescape.
+func plainB64String(raw []byte) ([]byte, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return nil, false
+	}
+	in := raw[1 : len(raw)-1]
+	for _, c := range in {
+		if !isB64URLChar(c) {
+			return nil, false
+		}
+	}
+	return in, true
+}
+
+// decodeB64 decodes unpadded base64url, as b64.DecodeString does, without
+// first copying src into a string.
+func decodeB64(src []byte) ([]byte, error) {
+	dst := make([]byte, b64.DecodedLen(len(src)))
+	n, err := b64.Decode(dst, src)
+	if err != nil {
+		return nil, err
+	}
+	return dst[:n], nil
+}
+
+// bindingHash is the §8 per-envelope hash, proof.BindingHash: SHA-256 over the
+// SHA-256 of the AAD and the SHA-256 of the ciphertext. proof imports this
+// package, so it is restated here; a test holds the two equal.
+func bindingHash(aad, ct []byte) [32]byte {
+	ha := sha256.Sum256(aad)
+	hc := sha256.Sum256(ct)
+	var buf [64]byte
+	copy(buf[:32], ha[:])
+	copy(buf[32:], hc[:])
+	return sha256.Sum256(buf[:])
 }
 
 // E2EE decodes the `_e2ee` metadata object. Intermediaries (the router) use this
@@ -1782,9 +2124,17 @@ func aadFromEnvelope(env map[string]json.RawMessage) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("envelope missing %q", e2eeKey)
 	}
-	var e2ee map[string]json.RawMessage
-	if err := json.Unmarshal(rawE2EE, &e2ee); err != nil {
+	// Slices of rawE2EE, not copies: the ciphertext may be most of it.
+	var members map[string]rawRef
+	if err := json.Unmarshal(rawE2EE, &members); err != nil {
 		return nil, fmt.Errorf("decode %q for aad: %w", e2eeKey, err)
+	}
+	var e2ee map[string]json.RawMessage // nil for a null `_e2ee`, as before
+	if members != nil {
+		e2ee = make(map[string]json.RawMessage, len(members))
+	}
+	for k, v := range members {
+		e2ee[k] = json.RawMessage(v)
 	}
 	// Exclude the intermediary-mutable fields from the AAD (SPEC §5.2). The
 	// `unbound_fields` list itself stays inside `_e2ee` (restored below), so it
@@ -1881,7 +2231,7 @@ func toSet(ss []string) map[string]struct{} {
 
 // sameKeys reports whether the keys of obj are exactly the set fields (no more,
 // no fewer, no duplicates in fields).
-func sameKeys(obj map[string]json.RawMessage, fields []string) bool {
+func sameKeys[V any](obj map[string]V, fields []string) bool {
 	if len(obj) != len(fields) {
 		return false
 	}

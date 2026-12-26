@@ -19,32 +19,7 @@ import (
 func TestNilSealedSetNeverLeavesPayloadCleartext(t *testing.T) {
 	_, encPub, ephPub := toolsKeys(t)
 
-	// Each body carries every payload field its profile defines, so there is
-	// something for the filter to get wrong.
-	bodies := map[wire.Profile]string{
-		wire.ProfileChat: `{"model":"m","messages":[{"role":"user","content":"hi"}],` +
-			`"tools":[{"type":"function","function":{"name":"f"}}],` +
-			`"tool_choice":{"type":"function","function":{"name":"f"}}}`,
-		wire.ProfileAnthropic: `{"model":"m","max_tokens":16,"messages":[],"system":"s",` +
-			`"tools":[{"name":"f","input_schema":{"type":"object"}}],` +
-			`"tool_choice":{"type":"tool","name":"f"}}`,
-		wire.ProfileSpeech: `{"model":"m","file_base64":"AA","filename":"board-meeting.m4a",` +
-			`"language":"en","prompt":"hint","response_format":"json"}`,
-		wire.ProfileImage: `{"model":"m","prompt":"a cat","response_format":"b64_json"}`,
-		// `_bind` is payload here, mandatory like the prompt: a nil set that
-		// narrowed it away would leave the binding value in the clear, where the
-		// router could copy it into a request of its own.
-		wire.ProfileAsyncImage: `{"model":"m","prompt":"a cat","response_format":"b64_json","_bind":"AA"}`,
-		// Embedding's payload is `input` alone, so the cleartext fields here are
-		// carrying their own weight: `encoding_format` and `dimensions` are exactly
-		// the two the profile deliberately does NOT pin, and a filter that started
-		// treating either as payload would strip them from the half the router
-		// routes on.
-		wire.ProfileEmbedding: `{"model":"m","input":["chunk one","chunk two"],` +
-			`"encoding_format":"base64","dimensions":256}`,
-		wire.ProfileDecisions: `{"model":"m","state":"<user_message>fix my build</user_message>",` +
-			`"questions":{"task":{"type":"choice","criteria":{"code:debugging":"Finding a bug"}}}}`,
-	}
+	bodies := everyProfileBody()
 
 	for _, p := range wire.Profiles() {
 		body, ok := bodies[p]
@@ -168,5 +143,37 @@ func TestNilNarrowingMakesStartupValidationTheWorstCase(t *testing.T) {
 				t.Errorf("a request carrying %q must hit the conflict startup predicted", tc.optional)
 			}
 		})
+	}
+}
+
+// everyProfileBody is a request per profile.
+//
+// Each body carries every payload field its profile defines, so there is
+// something for the filter to get wrong.
+func everyProfileBody() map[wire.Profile]string {
+	return map[wire.Profile]string{
+		wire.ProfileChat: `{"model":"m","messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"function","function":{"name":"f"}}],` +
+			`"tool_choice":{"type":"function","function":{"name":"f"}}}`,
+		wire.ProfileAnthropic: `{"model":"m","max_tokens":16,"messages":[],"system":"s",` +
+			`"tools":[{"name":"f","input_schema":{"type":"object"}}],` +
+			`"tool_choice":{"type":"tool","name":"f"}}`,
+		wire.ProfileSpeech: `{"model":"m","file_base64":"AA","filename":"board-meeting.m4a",` +
+			`"language":"en","prompt":"hint","response_format":"json"}`,
+		wire.ProfileImage: `{"model":"m","prompt":"a cat","response_format":"b64_json"}`,
+		// `_bind` is payload here, mandatory like the prompt: a nil set that
+		// narrowed it away would leave the binding value in the clear, where the
+		// router could copy it into a request of its own.
+		wire.ProfileAsyncImage: `{"model":"m","prompt":"a cat","response_format":"b64_json","_bind":"AA"}`,
+		// Embedding's payload is `input` alone, so the cleartext fields here are
+		// carrying their own weight: `encoding_format` and `dimensions` are exactly
+		// the two the profile deliberately does NOT pin, and a filter that started
+		// treating either as payload would strip them from the half the router
+		// routes on.
+		wire.ProfileEmbedding: `{"model":"m","input":["chunk one","chunk two"],` +
+			`"encoding_format":"base64","dimensions":256}`,
+		wire.ProfileDecisions: `{"model":"m","state":"<user_message>fix my build</user_message>",` +
+			`"questions":{"task":{"type":"choice","criteria":{"code:debugging":"Finding a bug"}}}}`,
+		wire.ProfileTool: `{"tool":"web-search","input":{"query":"q"}}`,
 	}
 }

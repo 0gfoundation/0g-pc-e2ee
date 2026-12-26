@@ -64,6 +64,12 @@ func TestSensitiveFieldsFollowTheServiceType(t *testing.T) {
 			mustPassThrough: []string{"model"},
 		},
 		{
+			name:            "a tool withholds its input",
+			ep:              endpoint.WebSearch,
+			mustWithhold:    []string{"input"},
+			mustPassThrough: []string{"model", "tool", "provider"},
+		},
+		{
 			// A row whose profile wire does not know — the zero Endpoint is the
 			// reachable case — withholds every payload field any profile has.
 			// Over-stripping only costs routing fidelity; under-stripping leaks, and
@@ -394,6 +400,7 @@ func TestUpstreamURLFollowsTheServiceType(t *testing.T) {
 		{endpoint.Image, "http://router.example/v1/images/generations"},
 		{endpoint.Embedding, "http://router.example/v1/embeddings"},
 		{endpoint.Decisions, "http://router.example/v1/decisions"},
+		{endpoint.WebSearch, "http://router.example/v1/tools/run"},
 	} {
 		t.Run(tc.ep.Path, func(t *testing.T) {
 			got, err := r.upstreamURL(tc.ep)
@@ -552,4 +559,23 @@ func TestCallerSuppliedAPIFormatDoesNotReachThePreview(t *testing.T) {
 			t.Errorf("api_format = %q, want the row's %q", got, "anthropic")
 		}
 	})
+}
+
+// A tool row's preview names its tool as the model, which is how the router
+// ranks a tool's providers, whatever the request says; the tool's input is
+// withheld. A surface's preview keeps the caller's model as it was.
+func TestPreviewNamesTheToolAsTheModel(t *testing.T) {
+	req := wire.Request{"tool": json.RawMessage(`"web-search"`), "input": json.RawMessage(`{"query":"secret"}`),
+		"model": json.RawMessage(`"not-this"`)}
+	p := PreviewPayload(endpoint.WebSearch, req)
+	if string(p["model"]) != `"web-search"` || string(p["service_type"]) != `"tool"` {
+		t.Errorf("tool preview: model %s service_type %s", p["model"], p["service_type"])
+	}
+	if strings.Contains(string(p["input"]), "secret") {
+		t.Errorf("tool preview carries the input: %s", p["input"])
+	}
+	chat := PreviewPayload(endpoint.Chat, wire.Request{"model": json.RawMessage(`"glm-5"`), "messages": json.RawMessage(`[]`)})
+	if string(chat["model"]) != `"glm-5"` {
+		t.Errorf("chat preview: model %s", chat["model"])
+	}
 }

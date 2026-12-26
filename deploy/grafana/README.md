@@ -62,6 +62,10 @@ screen:
    in-flight panel shed/s is drawn against hundreds of in-flight requests and does
    not show. `body-read unbounded` there must stay 0: it counts requests the
    deadline could not be set on.
+   A 499 in these panels is a tool-loop request whose caller went away before
+   anything was written to it (design v3 E17), logged as a front proxy would:
+   it is in the 4xx ratio and in rate by status, the caller's leaving, not a
+   refusal. A loop answer already started when the caller left stays a 200.
 2. **Completions**: outcome by result, and errors broken down by
    `source`/`stage` (gateway fault vs router/provider).
 3. **Auto routing — model "0g/auto"**: from `zg_gateway_auto_routed_total`, one
@@ -275,14 +279,15 @@ screen:
    compose it booted, against the 0G Private Computer registry) — as `no_match` rates and
    by verdict, and the candidates `ZG_GATEWAY_PROVIDER_ENFORCE` refused, by check. Both
    verdicts are counted once per verification and provider, not per request. With
-   enforce off (as deployed) the refusals panel stays empty and this row is the survey
-   enforce is decided on, in the role row 7 played for on-chain enforce: turn it on when
-   every provider being routed to reads `pass` in both by-verdict panels. Read `no_match` as the only finding; `no_baseline` (no registry
-   record for the provider's compose), `not_checked` (no runtime image record, or the
-   check is off) and `unavailable` (a check that did not run — on a new build or
-   compose, for the moment its provenance is fetched or the registry read in the
-   background) say nothing against a provider, and until providers' composes are
-   admitted `no_baseline` is all the provider-record panel shows.
+   enforce off (mainnet; staging has it on) the refusals panel stays empty and this row is
+   the survey enforce is decided on, in the role row 7 played for on-chain enforce: turn it
+   on when every provider being routed to reads `pass` in the provider-record panel, and
+   `pass` or `not_checked` in the runtime-release one. Read `no_match` as the only finding;
+   `no_baseline` (no registry record for the provider's compose), `not_checked` (no
+   runtime image record, or the check is off) and `unavailable` (a check that did not run
+   — on a new build or compose, for the moment its provenance is fetched or the registry
+   read in the background) say nothing against a provider, and on mainnet, until its
+   registry is deployed, `no_baseline` is all the provider-record panel shows.
    The row's second line is the provider's guest OS image looked up as a
    `PROVIDER_OS_IMAGE` record (`zg_gateway_provider_os_record_checks_total{verdict,list}`),
    split by what the built-in allowlist said about the same quote. Where the environment
@@ -305,6 +310,39 @@ screen:
    that are not summed, so they draw one line per replica; the legend is
    `{{instance_id}}` rather than Prometheus' own `instance`, which is the scrape
    address (`gateway:9464`) and therefore the same string in every replica.
+
+## Server-tool metrics (not on the dashboard yet)
+
+The gateway registers the series of its server-tool loop (docs/design/cloud-gateway.md
+§5.5). They stay at rest on a gateway with no tool on; with `tool:web_search` on they
+count its requests and calls.
+
+- Gauges, always shown: `zg_gateway_tool_loop_inflight` (the loop's requests now) and
+  `zg_gateway_tool_loop_inflight_limit` (its cap; 0 means no cap, no tool on, or a
+  loop that cannot run on this gateway, which refuses its requests with 501).
+- Counters, which show no series until first counted:
+  `zg_gateway_tool_loop_calls_total{tool,outcome,round}`,
+  `zg_gateway_tool_loop_results_total{result,failure,round,stream,format}`,
+  `zg_gateway_tool_loop_failed_charged_total{charge,failure,stream,format}`,
+  `zg_gateway_tool_loop_failed_calls_total{kind,charge}`,
+  `zg_gateway_tool_loop_failed_cost_total{kind,currency}`,
+  `zg_gateway_tool_loop_failed_cost_unknown_calls_total{kind}` and
+  `zg_gateway_tool_response_refusals_total{tool,reason}`. Every label takes its value
+  from a fixed set (anything else is `other`), and none carries request content.
+- `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,
+  which an earlier, unmerged version of the loop had and no release of the gateway
+  ever exported; its labels differ, hence the new name. A panel or alert written
+  against that branch must be rewritten for the new series.
+- The `route` label of `zg_gateway_http_*` has one new value, `/v1/tools/`, instead of
+  `other`, for a request whose decoded path is in the tools namespace but is not exactly
+  `/v1/tools`: a path under `/v1/tools/`, or another spelling of `/v1/tools` itself
+  (`/V1/tools`, `//v1/tools`), without regard to case, as sent or cleaned. The label
+  is by path alone, so a path the evidence route serves that cleans into the
+  namespace (`/evidences/../v1/tools/run`) is `/evidences/`, the evidence route's own
+  label, which comes first. A request
+  for exactly `/v1/tools` stays `other` whatever its method (so does `/v1%2Ftools`,
+  which decodes to it), and so do paths that only start with the letters
+  (`/v1/tools-x`, `/v1/tools.`, `/v1/toolsx`).
 
 ## Suggested alerts
 
@@ -395,8 +433,8 @@ highest-signal ones:
 - `sum(rate(zg_gateway_runtime_release_checks_total{verdict="no_match"}[15m])) > 0` and
   the same on `zg_gateway_provider_record_checks_total` — a provider runs a broker build
   that is not a release, or a compose whose registry record is no longer in force.
-  Notify, do not page: both are observed, so the gateway is still sealing to that
-  provider, and on today's fleet they fire (cn-19, cn-20, cn-41 run builds the policy
+  Notify, do not page: with enforce off both are observed, so the gateway is still sealing
+  to that provider (with it on, the next alert is the one to act on), and on today's fleet they fire (cn-19, cn-20, cn-41 run builds the policy
   refuses). The provider and the reason are in the warn log line of the same name; the
   provider-identity record has the verdicts.
 - `sum(rate(zg_gateway_provider_enforce_refusals_total[5m])) > 0` — with
@@ -412,7 +450,7 @@ highest-signal ones:
   `ZG_GATEWAY_PROVIDER_ENFORCE` on it is out of routing. The warn log names it.
 - `sum(rate(zg_gateway_cleartext_provider_checks_total{verdict=~"no_record|refuted|unverified"}[15m])) > 0`
   — a request that was not sealed was answered by a TEE provider that does not pass. With
-  `ZG_GATEWAY_PROVIDER_ENFORCE` off (as deployed) this is part of the survey for turning
+  `ZG_GATEWAY_PROVIDER_ENFORCE` off (mainnet) this is part of the survey for turning
   it on, and fires until every such provider has a registry record. On, notify: the router
   used a provider it was told not to, or one that stopped passing while it was answering.
 - `rate(zg_gateway_onchain_revalidations_total{result="ok"}[5m]) > 0` — informational

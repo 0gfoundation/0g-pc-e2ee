@@ -138,6 +138,123 @@ streams **plaintext** back to the browser over the in-enclave TLS. In the
 0-client-code model the gateway does **not** re-seal to the browser (there is no
 browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path only.
 
+### 5.5 Server-side tools: what is in place
+
+Server tools (`0g:web_search`, `0g:web_fetch`, files) are to run in the gateway's
+own tool loop, so that for a sealed request neither the conversation, the queries,
+the pages nor the files reach the router in the clear (contract v2). This build runs
+the loop for Web Search only (`0g:web_search`); Web Fetch and files are not in it. What is, and what it changes:
+
+**Turning a tool on.** Only by name, in `-seal-models` (`ZG_GATEWAY_SEAL_MODELS`):
+`tool:web_search`, `tool:web_fetch`, `tool:file_parse`, or `tool:*` for all three,
+beside the chat models it is for. `*` turns on no tool, and may stand beside `tool:`
+entries (`*,tool:web_search`: every model sealed, Web Search on) though still
+not beside a model. A `tool:` entry is never a model name, and any other entry is one,
+`0g:web_search` included, read as before. Startup fails for a `tool:`
+name it does not know, for `tool:` entries beside nothing that seals chat or messages
+(`tool:web_search` alone, `embedding:*,tool:web_search`), and for a tool this build
+cannot run: `tool:web_fetch`, `tool:file_parse` and `tool:*` in this build. A list with no `tool:` entry, the
+default `*` included, means what it did.
+
+**The loop (Web Search).** With `tool:web_search` on, a sealed chat or messages request
+that lists `0g:web_search` and carries no file part is served by the gateway (one with
+a file part is served as it would be without the loop: `tool:file_parse` is not in this
+build): each model round and each search
+is a sealed request through the router, verified (`-verify-responses`, `-attest`;
+without them, or in direct-broker mode, such a request is `501 tools_not_enabled`).
+The answer, and an error after a call was answered, list in `x_0g_tools` each call
+that was sent and answered, its last attempt only; one whose answer came and was then
+cut off by a time limit is listed too. A search result whose link is not an `http` or
+`https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
+dropped, or a time limit ran out before its status came) is not listed, but like one
+that may have been charged it makes a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for
+a caller that sent `X-0G-Encrypted-Transit: preferred` when no provider could be
+sealed to and nothing was sent,
+except when a candidate was skipped for having no address to pin later rounds to:
+that is `503 no_available_provider`, never the clear. Every later round goes to
+round 1's provider, sealed (its address, and the router's `provider_identity` for it
+or, where the router names none, the caller's `X-0G-Provider-Identity` as round 1
+was sent); one that cannot be sent there is `503 pinned_provider_unavailable`. A
+failure before the answer is committed is a status code, as the same failure of
+round 1 would be, with `X-Should-Retry: false` once anything may have been charged.
+A streamed answer is committed when round 1 is sent (messages) or its first frame
+comes (chat); a failure after that, a later round's included, ends the `200` stream
+with an error frame (the same `error` object, and `x_0g_tools`) and no `[DONE]`.
+A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls
+streamed: a streamed round counts the answer's opened content, a buffered one
+the sealed body as it comes from the router. Past either, it is
+`invalid_sealed_response`. A caller that stops reading is given 30 seconds a
+write; then it is taken as gone, the loop ends, and its slot is free. A web-search
+answer past the bounds a tool-server answer keeps to (5 results; a title of
+1000, a content of 800, a url of 2048 characters; a `published_date` other than
+YYYY-MM-DD; a `sent_query` of more than 2000 characters; more than 100 `redactions`,
+or a type of more than 64 characters) is refused as one that cannot be used
+(`502 invalid_sealed_response`), never cut. A provider's own `x_0g_tools` and
+`annotations` are dropped from a loop's answer: only the gateway writes them there. The answer's `usage` is the last
+round's tokens; what each round and search cost is in `x_0g_tools`, whose
+`total_cost`, `currency` and `request_id` are the router's own report (its
+`x_0g_trace`), which the gateway cannot verify. A loop's answer carries no
+`X-Provider`, `ZG-Res-Key` or header the router passed on with a round's answer: after
+several calls they would describe one of them. A request
+that lists a tool not on is `501`; one that lists no 0G tool is served as before.
+
+**`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
+forwarded through the catch-all as before. Every other method, path and spelling in
+the namespace (`POST /v1/tools`, `/v1/tools/run`, `/v1/tools/`, `/V1/tools`, `//v1/tools`,
+`/v1%2Ftools`: `/v1/tools` itself and every path under `/v1/tools/`, without regard to
+case, judged on the path as sent and on its cleaned form, and on its spelling for the
+catalog's exact path; `/v1/tools-x`, `/v1/tools.`, `/v1/tools;x/run`, `/v1/tools%20`,
+`/v1/toolsx` and `/v1/tools2` are other paths, forwarded as before) is
+the gateway's own `404 not_found`, whatever `-seal-models` says:
+the body is not read, the connection is closed when one may still be arriving, and
+nothing is forwarded (contract v2 §4.3). A CORS preflight is answered by the CORS
+layer first, as for every path, and a path the evidence route takes (with
+`-evidence-dir`, any path as sent under `/evidences/`, `/evidences/../v1/tools/run`
+among them) is that route's file server's, as on main, and never forwarded. On main a clean spelling of these was forwarded to the
+router, and one the mux would clean (`//v1/tools`, `//v1/tools/run`, `/v1/./tools/run`,
+`/v1/tools/../tools/run`) was answered by main's mux with a `307` redirect to the
+cleaned path, which was then forwarded if followed; here both are the `404`.
+
+**Settings.** `-tool-loop-max-inflight` (default 64; 0: no cap beyond `-max-inflight`),
+`-tool-loop-max-per-caller` (default 16, counted by API key; 0: no cap; past it a
+request is answered `429` `tool_loop_caller_limit` with `Retry-After`),
+`-tool-loop-max-pdf-inflight` (default 4; 0: no cap), `-file-cache-ttl` (default
+`1h0m0s`) and `-file-cache-bytes` (default 268435456; either at 0 turns the cache
+off). A negative value, or a duration that does not parse, fails startup. None turns a
+tool on. Both deploy targets' compose files pass them in as
+`ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER`,
+`ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`,
+`ZG_GATEWAY_FILE_CACHE_TTL` and `ZG_GATEWAY_FILE_CACHE_BYTES` with these defaults, so
+that turning a tool on later is a change of env file alone; adding them changed both
+measured compose files, and so their hashes.
+
+**Tool clients.** With a tool on and `-verify-responses`, the gateway builds a client
+for each tool turned on (`endpoint.WebSearch`, and in a later build `WebFetch`,
+`FileParse`: sealed under the `tool` profile, `POST /v1/tools/run`), and with `-warm`
+the warmer prepares the providers of the
+tools turned on, and no other tool's (`service_type=tool`, `canonical_id=<tool>`; an
+entry naming another or no `canonical_id` is dropped), after each sweep has published
+its result and without counting them: `/readyz`, the warm state and the warmer's own
+counters are what they are without tools (the quote, provider-record and on-chain
+metrics count those providers, as any provider's). A tool client reads at most
+1 MiB (web-search), 2 MiB (web-fetch) or 8 MiB (file-parse) of a 200, and refuses a
+larger answer as unusable.
+
+**Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
+show at 0 with no tool on; the limit shows `-tool-loop-max-inflight` once one is and
+the loop can run, and 0 when the loop cannot run (it refuses with 501 every request the
+loop would serve; one with a file part, or that lists no 0G tool, passes as before); the
+loop's counters (`tool_loop_calls_total`, `tool_loop_results_total`,
+`tool_loop_failed_charged_total`, `tool_loop_failed_calls_total`,
+`tool_loop_failed_cost_total`, `tool_loop_failed_cost_unknown_calls_total`,
+`tool_response_refusals_total`) are registered and show nothing until counted. The
+`route` label of a request whose decoded path is in the namespace but is not exactly
+`/v1/tools` (`/v1/tools/run`, `/V1/tools`, `//v1/tools/x`) is `/v1/tools/` (it was
+`other`); a request for `/v1/tools` itself stays `other`, whatever its method, as does
+`/v1%2Ftools`, which decodes to it. Those gauges and this label are all that /metrics
+of a gateway with no tool on shows and main's did not. The access log is main's: a
+refused request is logged with its path as sent, as on main.
+
 ## 6. Validation plane — details
 
 The validation step answers one question: **"is the endpoint I (or an auditor)

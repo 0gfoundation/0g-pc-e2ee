@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -309,7 +310,12 @@ type Built struct {
 	// Direct-broker mode holds only the chat client: that mode seals to one
 	// configured broker URL whose paths route.NewDirect derives as chat, so any
 	// other surface would seal to a chat endpoint.
-	Clients      map[string]*core.Client
+	Clients map[string]*core.Client
+	// ToolClients is one *core.Client per tool row ServesTools named
+	// (endpoint.Tools), keyed by the tool's name (Endpoint.Tool), in router
+	// mode; nil otherwise. They are not surfaces: only the gateway's tool loop
+	// calls them.
+	ToolClients  map[string]*core.Client
 	router       *route.Router
 	resolver     route.EndpointResolver
 	warmInterval time.Duration
@@ -328,6 +334,13 @@ type Built struct {
 // -attest), and the network they were named as — "" when -chain-rpc-url or
 // -serving-contract set them instead.
 func (b *Built) ChainRoot() chain.Network { return b.chainRoot }
+
+// RouterMode reports whether the clients route through the router: false in
+// direct-broker mode (-provider-url), where there is no tool to reach.
+func (b *Built) RouterMode() bool { return b.router != nil }
+
+// VerifiesQuotes reports whether provider quotes are DCAP-verified (-attest).
+func (b *Built) VerifiesQuotes() bool { return b.verifiesQuotes }
 
 // ProviderIdentities returns the read side of the per-provider verification records
 // the router accumulates — what this process verified about each provider it sealed
@@ -378,7 +391,31 @@ func (b *Built) NoneSealable() func(ctx context.Context, addresses []string) boo
 // flags — today, which sealed surfaces it actually mounts.
 type BuildOption func(*buildConfig)
 
-type buildConfig struct{ serves []endpoint.Endpoint }
+type buildConfig struct {
+	serves []endpoint.Endpoint
+	tools  []endpoint.Endpoint
+}
+
+// ServesTools builds the clients of the named tool rows (endpoint.Tools, by
+// Endpoint.Tool; a name no row has is ignored) beside the surfaces', for the
+// gateway's tool loop, and warms the tool fleet: only the tools turned on, so
+// nothing is built or warmed for one that is off. Router mode only: in
+// direct-broker mode there is no tool to reach, and Built.ToolClients stays
+// empty. A call with names replaces the tools an earlier one named; a call
+// with none changes nothing.
+func ServesTools(names ...string) BuildOption {
+	return func(c *buildConfig) {
+		if len(names) == 0 {
+			return
+		}
+		c.tools = nil
+		for _, ep := range endpoint.Tools {
+			if slices.Contains(names, ep.Tool) {
+				c.tools = append(c.tools, ep)
+			}
+		}
+	}
+}
 
 // Serves declares which sealed surfaces this binary mounts. Three things follow
 // from the list, and all are wrong when assumed:
@@ -445,6 +482,10 @@ func sealingClients(r core.Resolver, served []endpoint.Endpoint, coreOpts []core
 	}
 	return clients
 }
+
+// VerifiesResponses reports whether -verify-responses is set: whether the clients
+// Build makes will check each response's signature.
+func (f *Flags) VerifiesResponses() bool { return *f.verifyResponses }
 
 // Build validates the parsed flags and constructs the wired client core: a
 // per-request route resolver (optionally DCAP-verifying each provider's TDX
@@ -642,8 +683,9 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	}
 	// Shared by every client. Nothing per-row goes here — the row itself travels
 	// via core.WithEndpoint, and each client derives its sealed set from that
-	// row's profile. No WithUnboundFields either: core.New already installs
-	// wire.DefaultUnboundFields(), so passing it would be a restatement.
+	// row's profile. No WithUnboundFields either: each row has its own default
+	// (none on a tool row), and passing one here would set it on every row,
+	// unbinding `model` on the tool rows.
 	coreOpts := []core.Option{
 		core.WithDebugLogger(logger),
 		// Meter response-open failures. The counter lives in client/metrics and is
@@ -700,6 +742,14 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// The response binding is decided only from what the warmer reads at each
 	// provider's on-chain URL (route/respbind.go), so it is wired only with it.
 	routerOpts := append(append([]route.Option{}, routeOpts...), route.WithWarmServiceTypes(warmTypes...))
+	for _, ep := range bc.tools {
+		// The enabled tools' providers, and no other tool's, are warmed for
+		// their quotes and response binding but not counted: readiness stays
+		// what it is without tools. A tool's providers are those of its service
+		// type whose canonical_id is the tool's name (what the preview names
+		// as their model).
+		routerOpts = append(routerOpts, route.WithExtraWarmModels(ep.ServiceType, ep.Tool))
+	}
 	if *f.warmOn && resolver != nil && *f.respBind {
 		routerOpts = append(routerOpts, route.WithResponseBinding())
 		logger.Info("response binding enabled for providers that advertise it", "label", label)
@@ -708,6 +758,13 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 
 	b := &Built{Clients: sealingClients(router, served, coreOpts), router: router, verifiesQuotes: *f.attestOn,
 		checksProviders: checksProviders, providerEnforce: *f.providerEnforce, chainRoot: root}
+	if len(bc.tools) > 0 {
+		b.ToolClients = make(map[string]*core.Client, len(bc.tools))
+		for _, ep := range bc.tools {
+			b.ToolClients[ep.Tool] = core.NewWithResolver(router,
+				append(append([]core.Option{}, coreOpts...), core.WithEndpoint(ep))...)
+		}
+	}
 	if *f.warmOn {
 		b.resolver = resolver
 		b.warmInterval = defaultWarmInterval

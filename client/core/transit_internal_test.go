@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -256,5 +258,138 @@ func TestNoSealableProvider_NotForOtherEnds(t *testing.T) {
 	c = NewWithResolver(fixedResolver{transitCands{transit: TransitPreferred, n: 2, p: p}})
 	if _, err := c.Complete(context.Background(), transitChatReq()); errors.Is(err, ErrNoSealableProvider) {
 		t.Errorf("after a send: err = %v, want the provider's 503", err)
+	}
+}
+
+// Sealable answers as Complete would end without sending, and sends nothing:
+// nil when a candidate can be sealed to, ErrNoEncryptedProvider only when the
+// caller permits plaintext and the router does not require, and otherwise the
+// walk's own error. A tool row's candidates of another tool do not count.
+func TestSealable(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	sealable := &Provider{Address: "0xabc", Model: "glm-5"}
+	for name, tc := range map[string]struct {
+		ctx      context.Context
+		cands    transitCands
+		ep       endpoint.Endpoint
+		wantNil  bool
+		wantNoEP bool
+		wantTool bool
+	}{
+		"a candidate seals":            {permitted, transitCands{transit: TransitPreferred, n: 2, p: sealable}, endpoint.Chat, true, false, false},
+		"none, permitted":              {permitted, transitCands{transit: TransitPreferred, n: 2}, endpoint.Chat, false, true, false},
+		"none, not permitted":          {context.Background(), transitCands{transit: TransitPreferred, n: 2}, endpoint.Chat, false, false, false},
+		"none, router requires":        {permitted, transitCands{transit: TransitRequired, n: 2}, endpoint.Chat, false, false, false},
+		"verification refused one":     {permitted, transitCands{transit: TransitPreferred, n: 2, refuse: true}, endpoint.Chat, false, false, false},
+		"only another tool's provider": {permitted, transitCands{transit: TransitPreferred, n: 1, p: sealable}, endpoint.Tools[0], false, false, true},
+	} {
+		c := NewWithResolver(fixedResolver{tc.cands}, WithEndpoint(tc.ep))
+		err := c.Sealable(tc.ctx, transitChatReq())
+		if tc.wantNil != (err == nil) || tc.wantNoEP != errors.Is(err, ErrNoEncryptedProvider) || tc.wantTool != errors.Is(err, ErrNoToolProvider) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// listCands are candidates given one by one: a provider, or the error
+// materializing it gives.
+type listCands struct {
+	transit string
+	items   []any         // Provider or error
+	calls   *atomic.Int32 // counts materializations, when set
+}
+
+func (l listCands) Len() int                 { return len(l.items) }
+func (l listCands) EncryptedTransit() string { return l.transit }
+func (l listCands) Provider(ctx context.Context, i int) (Provider, error) {
+	if l.calls != nil {
+		l.calls.Add(1)
+	}
+	if l.items[i] == nil { // blocks until the walk gives up on it
+		<-ctx.Done()
+		return Provider{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return Provider{}, err
+	}
+	if p, ok := l.items[i].(Provider); ok {
+		return p, nil
+	}
+	return Provider{}, l.items[i].(error)
+}
+
+type errResolver struct{ err error }
+
+func (e errResolver) Resolve(context.Context, endpoint.Endpoint, wire.Request) (Candidates, error) {
+	return nil, e.err
+}
+
+// Sealable's walk, branch by branch: what ends it, what it skips, and what it
+// says when nothing could be prepared.
+func TestSealableWalk(t *testing.T) {
+	permitted := WithPlaintextPermitted(context.Background())
+	tool := endpoint.Tools[0]
+	this := Provider{Address: "0x1", Model: tool.Tool}
+	unnamed := Provider{Address: "0x2"} // a preview that names no model
+	other := Provider{Address: "0x3", Model: "another-tool"}
+	refused := &Error{Stage: StageUpstream, Err: refusedForTest{errors.New("bad quote")}}
+	gone, cancel := context.WithCancel(permitted)
+	cancel()
+
+	// The preview failing ends it with that failure.
+	c := NewWithResolver(errResolver{errors.New("preview down")})
+	if err := c.Sealable(permitted, transitChatReq()); err == nil || errors.Is(err, ErrNoEncryptedProvider) {
+		t.Errorf("preview failing: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		ctx   context.Context
+		ep    endpoint.Endpoint
+		items []any
+		want  func(error) bool
+	}{
+		// One that cannot be prepared is skipped for the next.
+		"skips to the next": {permitted, endpoint.Chat, []any{refused, Provider{Address: "0x4"}}, func(e error) bool { return e == nil }},
+		// What could not be prepared says why, when the caller does not permit
+		// plaintext.
+		"why none could": {context.Background(), endpoint.Chat, []any{refused, refused}, func(e error) bool { return errors.Is(e, ErrProviderRefused) }},
+		// A caller gone ends it, and it is not a request to send in the clear.
+		"caller gone": {gone, endpoint.Chat, []any{refused, Provider{Address: "0x4"}}, func(e error) bool {
+			return e != nil && !errors.Is(e, ErrNoEncryptedProvider)
+		}},
+		// A tool row's candidate naming no model is not the tool's (a tool's
+		// provider is listed under its tool's name).
+		"tool, unnamed":  {permitted, tool, []any{unnamed}, func(e error) bool { return errors.Is(e, ErrNoToolProvider) }},
+		"tool, this one": {permitted, tool, []any{other, this}, func(e error) bool { return e == nil }},
+		// Only when every candidate is another tool's is it ErrNoToolProvider.
+		"tool, others only": {permitted, tool, []any{other, other}, func(e error) bool { return errors.Is(e, ErrNoToolProvider) }},
+		"tool, another and a failure": {context.Background(), tool, []any{other, refused}, func(e error) bool {
+			return e != nil && !errors.Is(e, ErrNoToolProvider)
+		}},
+		"tool, none at all": {context.Background(), tool, []any{}, func(e error) bool {
+			return e != nil && !errors.Is(e, ErrNoToolProvider)
+		}},
+	} {
+		c := NewWithResolver(fixedResolver{listCands{transit: TransitPreferred, items: tc.items}}, WithEndpoint(tc.ep))
+		if err := c.Sealable(tc.ctx, transitChatReq()); !tc.want(err) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+
+	// A caller gone stops the walk where it is: the candidates after it are
+	// not materialized (a fetch each, on the route resolver).
+	var calls atomic.Int32
+	c = NewWithResolver(fixedResolver{listCands{transit: TransitPreferred, items: []any{refused, refused, refused}, calls: &calls}})
+	if err := c.Sealable(gone, transitChatReq()); err == nil || calls.Load() != 1 {
+		t.Errorf("caller gone: err = %v after %d materializations, want 1", err, calls.Load())
+	}
+
+	// The walk's budget running out ends it with the budget's error, and no
+	// candidate after it is tried.
+	calls.Store(0)
+	c = NewWithResolver(fixedResolver{listCands{transit: TransitPreferred, items: []any{nil, nil, nil}, calls: &calls}})
+	c.resolveBudgetTO = 30 * time.Millisecond
+	err := c.Sealable(permitted, transitChatReq())
+	if err == nil || errors.Is(err, ErrNoEncryptedProvider) || !strings.Contains(err.Error(), "budget") || !strings.Contains(err.Error(), "exhausted") || calls.Load() != 1 {
+		t.Errorf("budget: err = %v after %d materializations, want the budget's error after 1", err, calls.Load())
 	}
 }
