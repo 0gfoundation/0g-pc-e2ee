@@ -198,7 +198,10 @@ A streamed answer is committed when round 1 is sent (messages) or its first fram
 comes (chat); a failure after that, a later round's included, ends the `200` stream
 with an error frame (the same `error` object) and no `[DONE]`. That frame has no
 `x_0g_trace` for now: the web UI's stream reader skips the rest of a frame that has
-one, and would miss the error. It can come back once the web UI is fixed.
+one, and would miss the error. It can come back once the web UI is fixed. A provider's own
+error, in a `200` (an `error` that is not empty, a chat `finish_reason` of
+`error`, or a messages answer of type `error`), ends a streamed answer so too, as
+`provider_error`: what came before is not the whole answer. A caller who asked for no stream gets the provider's error body as it is.
 A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls
 streamed: a streamed round counts the answer's opened content, a buffered one
 the sealed body as it comes from the router. Past either, it is

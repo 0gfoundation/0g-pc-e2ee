@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
@@ -126,9 +127,22 @@ func TestToolLoopSM5AfterTheUsageChunk(t *testing.T) {
 
 // usageThenTooManyCalls is the fixture with a streamed chat round of its
 // own: a role chunk, then one final chunk that carries the usage and 65
-// tool-call indexes, past what the loop holds of a round (L5). Every other
-// request is the fixture's.
+// tool-call indexes, past what the loop holds of a round (L5).
 func usageThenTooManyCalls(t *testing.T) func(s *server) http.Handler {
+	var calls []map[string]any
+	for i := range 65 {
+		calls = append(calls, map[string]any{"index": i, "id": fmt.Sprintf("c%d", i), "type": "function",
+			"function": map[string]any{"name": fmt.Sprintf("f%d", i), "arguments": "{}"}})
+	}
+	first, _ := json.Marshal([]any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}}})
+	last, _ := json.Marshal([]any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": calls}, "finish_reason": "tool_calls"}})
+	return chatRoundOf(t, wire.Response{"choices": first}, wire.Response{"choices": last})
+}
+
+// chatRoundOf is the fixture with every streamed chat round made of chunks,
+// the last of them final and with the usage. Every other request is the
+// fixture's.
+func chatRoundOf(t *testing.T, chunks ...wire.Response) func(s *server) http.Handler {
 	return func(s *server) http.Handler {
 		next := s.handler()
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,20 +179,16 @@ func usageThenTooManyCalls(t *testing.T) func(s *server) http.Handler {
 				return
 			}
 			binder := proof.NewStreamBinderFromReqHash(reqH)
-			var calls []map[string]any
-			for i := range 65 {
-				calls = append(calls, map[string]any{"index": i, "id": fmt.Sprintf("c%d", i), "type": "function",
-					"function": map[string]any{"name": fmt.Sprintf("f%d", i), "arguments": "{}"}})
-			}
-			first, _ := json.Marshal([]any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}}})
-			last, _ := json.Marshal([]any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": calls}, "finish_reason": "tool_calls"}})
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("ZG-Res-Key", chatKey)
 			w.WriteHeader(http.StatusOK)
-			for i, choices := range []json.RawMessage{first, last} {
-				final := i == 1
+			for i, chunk := range chunks {
+				final := i == len(chunks)-1
 				frame := wire.Response{"id": json.RawMessage(`"chatcmpl-x"`), "object": json.RawMessage(`"chat.completion.chunk"`),
-					"created": json.RawMessage(`1`), "model": s.modelRaw, "choices": choices}
+					"created": json.RawMessage(`1`), "model": s.modelRaw}
+				for k, v := range chunk {
+					frame[k] = v
+				}
 				if final {
 					frame["usage"] = s.usageRaw
 				}
@@ -379,5 +389,92 @@ func TestToolLoopTraceProvider(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A provider that fails midway, in a chunk with no choices, and then sends its
+// usage and ends the stream in order: the part that came is not passed off as
+// the whole answer. An empty error on a chunk is none.
+func TestToolLoopProviderErrorChunkEndsTheStream(t *testing.T) {
+	part := wire.Response{"choices": json.RawMessage(`[{"index":0,"delta":{"role":"assistant","content":"half an ans"}}]`)}
+	usage := wire.Response{"choices": json.RawMessage(`[]`)}
+	for _, tc := range []struct {
+		err    string
+		failed bool
+	}{{`{"message":"SECRET upstream failed"}`, true}, {`{}`, false}} {
+		gw, _, lines := loggedLoopGateway(t, loopOpts{inner: chatRoundOf(t, part,
+			wire.Response{"choices": json.RawMessage(`[]`), "error": json.RawMessage(tc.err)}, usage)}, nil)
+		resp, raw := post(t, &httptest.Server{URL: gw.URL()}, endpoint.Chat.Path, chatBody("hi", searchTool+`,"stream":true`))
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "half an ans") {
+			t.Fatalf("%s: %d %s", tc.err, resp.StatusCode, raw)
+		}
+		m, done := lastFrame(t, raw)
+		e, _ := m["error"].(map[string]any)
+		if done == tc.failed || (e["code"] == "provider_error") != tc.failed || strings.Contains(string(raw), "SECRET") {
+			t.Errorf("%s: %s", tc.err, raw)
+		}
+		if msg := e["message"]; tc.failed && msg != "the model's provider reported an error; the answer is not complete" {
+			t.Errorf("%s: message %v", tc.err, msg)
+		}
+		if code := waitLines(t, lines, 1)[0]["code"]; (code == "provider_error") != tc.failed {
+			t.Errorf("%s: logged code %v", tc.err, code)
+		}
+	}
+}
+
+// The same on messages, whose rounds are buffered: a 200 that is an error is
+// not framed as an empty answer. A caller who asked for no stream gets it.
+func TestToolLoopProviderErrorAnswerOnMessages(t *testing.T) {
+	inner := func(s *server) http.Handler {
+		next := s.handler()
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != endpoint.Anthropic.Path {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var env wire.Request
+			if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+				t.Errorf("request: %v", err)
+				return
+			}
+			meta, err := env.E2EE()
+			if err != nil {
+				t.Errorf("request: %v", err)
+				return
+			}
+			ephPub, _ := b64.DecodeString(meta.ClientEphPub)
+			reqH, _ := proof.FrameBindingHash(env)
+			frame := wire.Response{"type": json.RawMessage(`"error"`), "error": json.RawMessage(`{"type":"api_error","message":"SECRET upstream failed"}`)}
+			fields, err := wire.ResponseSealedFieldsForFrame(wire.ProfileAnthropic, frame)
+			if err != nil {
+				t.Errorf("fields: %v", err)
+				return
+			}
+			sealed, err := wire.SealResponseFor(wire.ProfileAnthropic, crypto.PublicKey(ephPub), frame, fields)
+			if err != nil {
+				t.Errorf("seal: %v", err)
+				return
+			}
+			respH, _ := proof.FrameBindingHash(sealed)
+			chatKey, _ := newChatKey()
+			s.sigs.put(chatKey, s.sign(proof.SignedTextE2EEFromHashes(reqH, respH)))
+			w.Header().Set("ZG-Res-Key", chatKey)
+			writeJSON(w, http.StatusOK, sealed)
+		})
+	}
+	gw, _, lines := loggedLoopGateway(t, loopOpts{inner: inner}, nil)
+	resp, raw := post(t, &httptest.Server{URL: gw.URL()}, endpoint.Anthropic.Path, anthropicBody("hi", searchTool+`,"stream":true`))
+	m, _ := lastFrame(t, raw)
+	e, _ := m["error"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || m["type"] != "error" || e["code"] != "provider_error" ||
+		strings.Contains(string(raw), "message_start") || strings.Contains(string(raw), "SECRET") {
+		t.Errorf("stream: %d %s", resp.StatusCode, raw)
+	}
+	if l := waitLines(t, lines, 1)[0]; l["tool_loop_failure"] != "E11" || l["code"] != "provider_error" {
+		t.Errorf("log line %v", l)
+	}
+	resp, raw = post(t, &httptest.Server{URL: gw.URL()}, endpoint.Anthropic.Path, anthropicBody("hi", searchTool))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "SECRET upstream failed") {
+		t.Errorf("no stream: %d %s", resp.StatusCode, raw)
 	}
 }

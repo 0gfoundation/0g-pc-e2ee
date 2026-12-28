@@ -212,6 +212,10 @@ const maxFrameField = 256
 // encode, which a frame decoded from JSON never makes.
 var ErrRoundRefused = errors.New("the model round cannot be used")
 
+// ErrProviderError is a round's 200 in which the provider reports an error:
+// one ErrRoundRefused.
+var ErrProviderError = fmt.Errorf("%w: the provider reported an error", ErrRoundRefused)
+
 // ErrRoundTooLarge is a streamed round past MaxRoundBytes, or past
 // MaxRoundToolCalls tool calls: one ErrRoundRefused.
 var ErrRoundTooLarge = fmt.Errorf("%w: it is larger than the gateway takes", ErrRoundRefused)
@@ -286,6 +290,14 @@ func (s *ChatStream) Frame(raw []byte) error {
 		}
 		delete(frame, "usage")
 	}
+	if IsProviderError(frame) {
+		// A provider that fails midway says so in a chunk, often with no
+		// choices, and may still send its usage and end the stream in order:
+		// what came is not the whole answer.
+		return ErrProviderError
+	}
+	// An empty one is not passed on: a reader may take any for an error.
+	delete(frame, "error")
 	choices, _ := frame["choices"].([]any)
 	out := make([]any, 0, len(choices))
 	for _, c := range choices {
@@ -319,6 +331,44 @@ func (s *ChatStream) Frame(raw []byte) error {
 	}
 	frame["choices"] = out
 	return s.emit(frame)
+}
+
+// IsProviderError reports whether m, a round's answer or a chunk of one, is
+// or carries a provider's error: a messages answer of type "error", a chat
+// choice that finished with "error", or an error, at the top or in a choice,
+// that is not empty.
+func IsProviderError(m map[string]any) bool {
+	if m["type"] == "error" || !emptyError(m["error"]) {
+		return true
+	}
+	choices, _ := m["choices"].([]any)
+	for _, c := range choices {
+		if cm, _ := c.(map[string]any); cm["finish_reason"] == "error" || !emptyError(cm["error"]) {
+			return true
+		}
+	}
+	return false
+}
+
+// emptyError reports whether an error field says there is none: some
+// providers send null, {}, "", [], false or 0 on a good answer.
+func emptyError(v any) bool {
+	switch e := v.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		return len(e) == 0
+	case []any:
+		return len(e) == 0
+	case string:
+		return e == ""
+	case bool:
+		return !e
+	case json.Number:
+		n, err := e.Float64()
+		return err == nil && n == 0
+	}
+	return false
 }
 
 // checkFirstFrame checks the fields of the stream's first frame that every
