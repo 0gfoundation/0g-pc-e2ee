@@ -5,7 +5,7 @@
 // (compose_hash). That the one hashes to the other says only that the answer
 // agrees with itself; both come from the same response. What makes the file fit
 // to become a record is its CONTENT: our compose, our env keys in our order, the
-// settings we asked for, Phala's KMS, and a pre-launch script someone has read.
+// settings we asked for, Phala's KMS, and platform scripts someone has read.
 // checkAppCompose says which of those does not hold, so prepare refuses before
 // the file can reach a record, a deploy or a reviewer who would have to spot it.
 'use strict';
@@ -27,6 +27,21 @@ const { isDeepStrictEqual } = require('util');
 const KNOWN_PRE_LAUNCH_SCRIPTS = {
   'c452d7122315255914858880fa3d7931f965f57d04631ead4b7164736bcd0765': 'v0.0.21',
   '2d636f33ef25882ddbe8ca73d0b24e90aa4720e8d016e8c40a72edfb5bc17907': 'v0.0.23',
+  // v0.0.23 without the parts that set root's password and authorized_keys, and
+  // nothing added.
+  'd104dcf547ee3829d7132af363b7f7599063d5af8ed7c4b35abfeb71030512ad': 'v1.0.0',
+};
+
+// The same for the platform's init scripts (the app-compose's init_script: one
+// script, or a list), by the SHA-256 of each script's exact text. The CVM runs them
+// as root too, after the disk is set up and before the pre-launch script. dstack
+// logs the same hash of each as an init-script-hash event in RTMR3. To read one:
+//   jq -j '.init_script[0]' app-compose.json
+const KNOWN_INIT_SCRIPTS = {
+  // Replaces the host's user_config, which nothing measures, with the payload Phala
+  // signed for this app_id, or with {} when there is no such signature. The key it
+  // checks against is in the script, so another key is another hash.
+  '31bdb7e71f97cdfdbb9360976dfc7bc30edfb4cce58cbfe43e9481db6a5dd605': 'user_config verification v1',
 };
 
 // What provision.cjs sends in compose_file besides the compose and the keys; the
@@ -60,7 +75,7 @@ function show(v) {
 }
 
 // checkAppCompose(text, {compose, keys}) → {pre_launch_script: {sha256, version}
-// | null, key_provider_id}. Throws an Error naming every way the app-compose is
+// | null, init_scripts: [{sha256, version}], key_provider_id}. Throws an Error naming every way the app-compose is
 // not what was asked for. text is the app-compose as provision returned it;
 // compose is the docker-compose file sent; keys the env keys sent, in order.
 function checkAppCompose(text, { compose, keys }) {
@@ -93,10 +108,21 @@ function checkAppCompose(text, { compose, keys }) {
   if (!Array.isArray(ac.features) || !ac.features.includes('kms')) {
     wrong.push(`features is ${show(ac.features)}, without "kms"`);
   }
-  // Code the CVM would run besides the compose and the pre-launch script.
-  if (!(ac.init_script === undefined || ac.init_script === ''
-    || (Array.isArray(ac.init_script) && ac.init_script.length === 0))) {
-    wrong.push(`init_script is ${show(ac.init_script)}, not empty`);
+  // Code the CVM would run besides the compose and the pre-launch script. dstack
+  // takes one init script as a string, or a list of them.
+  const inits = [];
+  const listed = ac.init_script === undefined || ac.init_script === null || ac.init_script === '' ? [] : ac.init_script;
+  for (const script of Array.isArray(listed) ? listed : [listed]) {
+    if (typeof script !== 'string') {
+      wrong.push(`init_script holds ${show(script)}, not a script`);
+      continue;
+    }
+    const h = sha256(script);
+    if (Object.hasOwn(KNOWN_INIT_SCRIPTS, h)) {
+      inits.push({ sha256: h, version: KNOWN_INIT_SCRIPTS[h] });
+    } else {
+      wrong.push(`init_script holds one this deploy does not know (sha256 ${h}, starts ${show(script.slice(0, 80))}); read it, then add it to KNOWN_INIT_SCRIPTS in deploy/phala/app-compose.cjs`);
+    }
   }
   if (ac.bash_script !== undefined && ac.bash_script !== null && ac.bash_script !== '') {
     wrong.push(`bash_script is ${show(ac.bash_script)}, not absent`);
@@ -125,7 +151,7 @@ function checkAppCompose(text, { compose, keys }) {
   if (wrong.length) {
     throw new Error(`the app-compose provision returned is not what was asked for:\n  - ${wrong.join('\n  - ')}`);
   }
-  return { pre_launch_script: pre, key_provider_id: ac.key_provider_id };
+  return { pre_launch_script: pre, init_scripts: inits, key_provider_id: ac.key_provider_id };
 }
 
-module.exports = { checkAppCompose, KNOWN_PRE_LAUNCH_SCRIPTS };
+module.exports = { checkAppCompose, KNOWN_PRE_LAUNCH_SCRIPTS, KNOWN_INIT_SCRIPTS };

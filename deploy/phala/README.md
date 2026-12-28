@@ -99,7 +99,9 @@ arrives from the pre-launch script rather than the encrypted env, so it needs no
 
 Worth knowing: the pre-launch script reads the value from `/dstack/user_config`,
 which is **not measured**, so a hostile host could change which gateway this CVM's
-CNAME names. Routing only — TLS terminates in this CVM and the gateway passes SNI
+CNAME names. Since December 2026 Phala's init script keeps only a `user_config` that
+Phala signed for this app_id, and replaces any other with `{}`; a CVM created before
+that takes whatever the host gives. Routing only — TLS terminates in this CVM and the gateway passes SNI
 through at L4 — and a host bent on denying service can simply not run the CVM.
 
 **Check the published record after the first deploy**, against the cluster the

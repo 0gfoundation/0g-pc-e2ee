@@ -361,7 +361,7 @@ checklist for the D0 follow-up (router repo, not this module).
 | Strip `route_options` (address / sort / allow_fallbacks / require_parameters / trust_mode) | Move to `X-0G-*` headers, or client strips pre-seal | Router inputs, never provider body — keep out of the sealed JSON entirely |
 | Strip `plugins` + inject web-search results | Move off router → client or a dedicated attested TEE | Content transform on `messages` — forbidden by D0 |
 | Strip `attachments` + inject file text | Move off router → client or a dedicated attested TEE | Content transform on `messages` — forbidden by D0 |
-| Strip `verify_tee` | Header / client-side directive | Router directive, not a provider input |
+| Strip `verify_tee` | Header / client-side directive. ✅ The client drops the top-level field before sealing (`core.withoutVerifyTEE`) | Router directive, not a provider input. The router gives no `tee_verified` on a sealed request, so nothing is lost; a plaintext request keeps the field for the router |
 | Rewrite `model` (alias → provider ModelID) | Resolve at an endpoint (D2): client pre-seal, or enclave post-`Open` | `model` stays bound; no router mutation |
 | Force `stream_options.include_usage=true` | Client sets it up front (preferred), else list in `unbound_fields` | Avoid a router mutation of a bound field. Chat only: `stream_options` is an OpenAI chat convention, so the image profile (no stream) and the Anthropic one (usage on its own frames) never carry it — and because it is bound-but-unsealed, a router that added one there would break `Open` rather than pass unnoticed |
 | Replace auth header | Header layer — unchanged | Not in body AAD |

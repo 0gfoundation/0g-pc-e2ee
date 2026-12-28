@@ -161,23 +161,27 @@ that lists `0g:web_search` and carries no file part is served by the gateway (on
 a file part is served as it would be without the loop: `tool:file_parse` is not in this
 build): each model round and each search
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
-without them, or in direct-broker mode, such a request is `501 tools_not_enabled`).
+without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
+sent `preferred`: see the end of this section).
 The answer, and an error after a call was answered, carry one `x_0g_trace` for the
 whole request, in the format of the router's own: the `request_id` of the last model
 round that was answered, the `provider` the gateway sealed the model rounds to (not the
-router's claim of who served them) and its `provider_identity`, and in `billing` what the
+router's claim of who served them; left out when round 1 got no `200`) and its
+`provider_identity` (the router's word: from before the round, or else from the round's
+own trace if that names the same provider), and in `billing` what the
 calls cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
 micro-USD). A search's fee is part of `input_cost` and `total_cost`, and
 `web_search_cost` says how much of them it is. `billing` is all or nothing: it is left
 out when nothing was charged, when any call's cost is not known (one sent and never
 answered, one that may have been charged, a model round the router gave no `billing`
-for), and when the calls were charged in two currencies. A search whose own trace has
+for), and when the calls were charged in two currencies. So a missing
+`billing` does not say that the request was free. A search whose own trace has
 no `billing` cost nothing. The router's `total_cost_usd_micro` and its separate fees
 other than the search's are not in it. A whole answer has `x_0g_trace` at its top level; a chat
 stream, in its last chunk before `[DONE]`, whose `choices` is empty and which carries
 the `usage` too when asked for; a messages stream, in its `message_delta`. The calls are
-not listed one by one: the access log has the request id of each that was answered
-(`tool_request_ids`), to match the router's charges by. A search result whose link is not an `http` or
+not listed one by one: when any may have been charged, the access log has the
+request id of each that was answered (`tool_request_ids`), to match the router's charges by. A search result whose link is not an `http` or
 `https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
 dropped, or a time limit ran out before its status came) may have been charged, and so makes
 a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for
@@ -210,6 +214,12 @@ verify. A loop's answer carries no
 `X-Provider`, `ZG-Res-Key` or header the router passed on with a round's answer: after
 several calls they would describe one of them. A request
 that lists a tool not on is `501`; one that lists no 0G tool is served as before.
+Neither `501` is given to a caller that sent `X-0G-Encrypted-Transit: preferred`: its
+request is served as with no tool on, sealed with its `tools` as written when a
+provider can be sealed to, and else in the clear, where the router serves the
+tool if it has it on. Sealed, the tool does not run: the provider sees an entry it does
+not know, and usually answers `400` with an error about the entry, not about the tool
+being off. These requests are not counted in the tool-loop metrics.
 
 **`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
 forwarded through the catch-all as before. Every other method, path and spelling in
@@ -256,7 +266,8 @@ larger answer as unusable.
 **Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
 show at 0 with no tool on; the limit shows `-tool-loop-max-inflight` once one is and
 the loop can run, and 0 when the loop cannot run (it refuses with 501 every request the
-loop would serve; one with a file part, or that lists no 0G tool, passes as before); the
+loop would serve; one with a file part, from a `preferred` caller, or that lists no 0G
+tool, passes as before, and is not counted here); the
 loop's counters (`tool_loop_calls_total`, `tool_loop_results_total`,
 `tool_loop_failed_charged_total`, `tool_loop_failed_calls_total`,
 `tool_loop_failed_cost_total`, `tool_loop_failed_cost_unknown_calls_total`,

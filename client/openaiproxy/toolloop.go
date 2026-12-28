@@ -61,7 +61,8 @@ type ToolLoop struct {
 	// one makes the loop unavailable.
 	MaxPerCaller int
 	// Unavailable, when set, is why the loop cannot run on this gateway
-	// (design v3 K19): a request the loop would serve is refused with 501.
+	// (design v3 K19): a request the loop would serve is refused with 501,
+	// but not a preferred caller's (admitLoop).
 	Unavailable string
 
 	once  sync.Once
@@ -281,6 +282,12 @@ func codedEnvelope(typ, code, msg string) map[string]any {
 // serves it (design v3 6.2): it lists a 0g tool, and carries no file part
 // (file_parse is not on in this build, K7). A request it refuses is answered
 // here, and counted (L7), and then handled reports true.
+//
+// One this gateway's configuration keeps it from serving (a tool not on, a
+// loop that cannot run) is a 501, but not to a caller that sent preferred: that
+// one may yet go out in the clear, where the router may run the tool, so it
+// goes on as with no tool on. That is sealed as sent when a provider can be sealed
+// to, and else in the clear (transitFallback).
 func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) (in, handled bool) {
 	listed := toolloop.ListedTools(req["tools"])
 	if len(listed) == 0 {
@@ -302,6 +309,9 @@ func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloo
 		}
 	}
 	slices.Sort(off)
+	if (len(off) > 0 || l.unavailable != "") && callerTransit(r) == core.TransitPreferred {
+		return false, false
+	}
 	switch {
 	case len(off) > 0:
 		// K6: before any file is read. A configuration answer: sending it

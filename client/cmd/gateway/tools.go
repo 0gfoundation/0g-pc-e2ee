@@ -131,7 +131,8 @@ func gatewayBuildOptions(s sealModels, verify bool) []proxycli.BuildOption {
 // the loop cannot run on this gateway, "" when it can (K3, K19): responses
 // not verified (-verify-responses), quotes not verified (-attest), no router
 // to reach the tools (direct-broker mode), or a tool's client missing. A
-// request the loop would serve is then refused with 501 (E8).
+// request the loop would serve is then refused with 501 (E8), unless its caller
+// sent X-0G-Encrypted-Transit: preferred.
 func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string]*core.Client, limits toolLoopLimits) (loop *openaiproxy.ToolLoop, unavailable string) {
 	if !s.toolsOn() {
 		return nil, ""
