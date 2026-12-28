@@ -269,6 +269,14 @@ func TestTeeCatalogCutover(t *testing.T) {
 	}
 }
 
+func (r *Router) previewTeeLine(ctx context.Context, ep endpoint.Endpoint, p previewProvider) *teeLine {
+	kept, _ := r.previewTeeLines(ctx, ep, []previewProvider{p}, nil)
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept[0].line
+}
+
 func TestTeeCatalogMixedServices(t *testing.T) {
 	l := testLine(t)
 	type row = map[string]string

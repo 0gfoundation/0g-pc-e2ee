@@ -19,7 +19,10 @@
 package dcap
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	attest "github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
@@ -63,11 +66,45 @@ type Config struct {
 	CollateralTTL time.Duration
 }
 
+// ErrCollateralUnavailable distinguishes a transport failure from a rejected
+// quote. Both are verification failures. Only TeeTLS cleartext routing uses
+// this distinction to apply its bounded outage grace.
+var ErrCollateralUnavailable = errors.New("DCAP collateral unavailable")
+
+// go-tdx-guest formats getter errors without wrapping them. Observe the
+// fetch itself per verification, never by matching untrusted error strings.
+// A malformed document or a successful fallback is not a transport failure.
+type collateralProbe struct {
+	inner       trust.HTTPSGetter
+	unavailable bool
+}
+
+func (g *collateralProbe) Get(u string) (map[string][]string, []byte, error) {
+	return g.GetContext(context.Background(), u)
+}
+
+func (g *collateralProbe) GetContext(ctx context.Context, u string) (map[string][]string, []byte, error) {
+	h, b, err := trust.GetWith(ctx, g.inner, u)
+	var ne net.Error
+	g.unavailable = errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+	return h, b, err
+}
+
 // NewQuoteParser returns a parser for protocol/attest.WithQuoteParser: it
 // DCAP-verifies the raw quote and, only on success, extracts the measurement and
 // report_data. Collateral fetching is always enabled — the QE-identity and TCB
 // checks require it — so a Getter (network or fixture) must be able to serve it.
 func NewQuoteParser(cfg Config) func([]byte) (attest.Measurement, [64]byte, error) {
+	return newQuoteParser(cfg, false)
+}
+
+// NewTeeTLSQuoteParser performs the same verification as NewQuoteParser,
+// additionally reporting collateral outages to the TeeTLS cleartext gate.
+func NewTeeTLSQuoteParser(cfg Config) func([]byte) (attest.Measurement, [64]byte, error) {
+	return newQuoteParser(cfg, true)
+}
+
+func newQuoteParser(cfg Config, trackOutages bool) func([]byte) (attest.Measurement, [64]byte, error) {
 	// Build the collateral getter ONCE, outside the closure, so a caching getter's
 	// memo persists across every parse call — that is what dedups collateral across
 	// providers and warmer sweeps.
@@ -77,6 +114,11 @@ func NewQuoteParser(cfg Config) func([]byte) (attest.Measurement, [64]byte, erro
 		opts.GetCollateral = true
 		opts.CheckRevocations = !cfg.SkipRevocation
 		opts.Getter = getter
+		var probe collateralProbe
+		if trackOutages {
+			probe.inner = getter
+			opts.Getter = &probe
+		}
 		if !cfg.Now.IsZero() {
 			// go-tdx-guest split the single verification "now" into a per-collateral
 			// TimeSet; our Config.Now is one frozen instant for every validity check
@@ -92,6 +134,9 @@ func NewQuoteParser(cfg Config) func([]byte) (attest.Measurement, [64]byte, erro
 		}
 
 		if err := verify.RawTdxQuote(raw, opts); err != nil {
+			if probe.unavailable {
+				err = fmt.Errorf("%w: %w", ErrCollateralUnavailable, err)
+			}
 			return attest.Measurement{}, [64]byte{}, fmt.Errorf("dcap: quote verification failed: %w", err)
 		}
 

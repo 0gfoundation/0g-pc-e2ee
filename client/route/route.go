@@ -1642,6 +1642,11 @@ func (r *Router) verifyAndCache(ctx context.Context, quoteURL string) (quoteResu
 		defer cancel()
 		res, err := r.verifyQuoteAt(vctx, quoteURL)
 		if err != nil {
+			// Apply the result once, before another flight can publish a
+			// newer quote, even if the caller stopped waiting.
+			if r.linePolicy != nil {
+				r.linePolicy.quoteFailed(quoteURL, err)
+			}
 			return nil, err
 		}
 		r.quoteCache.put(quoteURL, res)

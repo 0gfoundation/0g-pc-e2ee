@@ -188,8 +188,11 @@ func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string, isLine boo
 	}
 	if isLine {
 		b, e := io.ReadAll(io.LimitReader(resp.Body, maxSignatureBytes+1))
-		if e != nil || len(b) > maxSignatureBytes {
-			return proof.ChatSignature{}, false, errors.New("cannot read TeeTLS proof")
+		if len(b) > maxSignatureBytes {
+			return proof.ChatSignature{}, false, errors.New("oversized TeeTLS proof")
+		}
+		if e != nil {
+			return proof.ChatSignature{}, true, fmt.Errorf("cannot read TeeTLS proof: %w", e)
 		}
 		main, e := decodeTeeProof(b, p)
 		if e != nil {

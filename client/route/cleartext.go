@@ -392,7 +392,7 @@ func (g *cleartextGate) Blocked() []string {
 		return out
 	}
 	for addr, line := range g.router.lines.snapshot() {
-		if line == nil || !g.router.lineReady(line) {
+		if line == nil || !g.router.lineAllowed(line, true) {
 			out = append(out, addr)
 		}
 	}

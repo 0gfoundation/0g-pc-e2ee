@@ -10,14 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
@@ -178,6 +179,24 @@ func TestTeeLineSignatures(t *testing.T) {
 	} else if err := s.VerifyE2EE(req, resp, signer, sig.Recover); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("interrupted proof resumes with the original signed response", func(t *testing.T) {
+		transport := lines.client.Transport
+		defer func() { lines.client.Transport = transport }()
+		var gets atomic.Int32
+		lines.client.Transport = teeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.String() != l.Endpoint+"/v1/signature/abc" {
+				t.Errorf("unexpected retry: %s %s", r.Method, r.URL)
+			}
+			if gets.Add(1) == 1 {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+			}
+			return transport.RoundTrip(r)
+		})
+		got, err := f.FetchSignature(t.Context(), p, "abc")
+		if err != nil || gets.Load() != 2 || got.VerifyE2EE(req, resp, signer, sig.Recover) != nil {
+			t.Fatalf("proof recovery failed after %d GETs: %v", gets.Load(), err)
+		}
+	})
 	for _, bad := range []string{"{}", strings.Replace(proof, signed, signed+"x", 1), strings.Replace(proof, "alpha", "beta", 1), strings.Replace(proof, text, text+":"+strings.Repeat("b", 64), 1), strings.Replace(proof, rs, "0x00", 1)} {
 		if _, e := decodeTeeProof([]byte(bad), p); e == nil {
 			t.Fatal("accepted changed proof")
@@ -402,8 +421,8 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			// the cleartext route and readiness after a transient failure.
 			gate := router.CleartextProviders(discardLogger())
 			before := router.WarmState()
-			if !slices.Contains(gate.Blocked(), l.Address) {
-				t.Fatal("failed line unblocked")
+			if slices.Contains(gate.Blocked(), l.Address) {
+				t.Fatal("a transient failure blocked previously approved cleartext traffic")
 			}
 			fail.Store(false)
 			router.recheckTeeLines(t.Context(), true)

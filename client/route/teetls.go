@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -31,18 +32,26 @@ import (
 // TeeLines keeps the latest discovery per synthetic address. Each endpoint
 // gets an isolated quote cache. In-flight requests retain their own snapshot.
 type TeeLines struct {
-	mu                 sync.Mutex
-	current            map[string]*teeLine
-	updated, attempted time.Time
-	refresh            singleflight.Group
-	client             *http.Client
-	verifier           *attest.Verifier
-	logger             *slog.Logger
+	mu                   sync.Mutex
+	current              map[string]*teeLine
+	updated, lastRefresh time.Time
+	refresh              singleflight.Group
+	client               *http.Client
+	verifier             *attest.Verifier
+	logger               *slog.Logger
 }
 
 type teeLine struct {
 	Address, Endpoint string
 	verifier          *Router
+
+	// Only the cleartext gate may use these facts during an outage.
+	// An origin change creates a new teeLine with no prior approval.
+	mu               sync.Mutex
+	passedAt         time.Time
+	record           recordFacts
+	runtime          runtimeFacts
+	quoteUnavailable bool
 }
 
 func WithTeeLines(lines *TeeLines) Option {
@@ -88,7 +97,7 @@ func NewTeeLines(cfg dcap.Config, logger *slog.Logger) *TeeLines {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		// The outer router enforces OS and compose records after DCAP verification.
-		verifier: attest.New(attest.BootChainPolicy{}, attest.WithMeasurementMode(attest.ModeWarn), attest.WithQuoteParser(dcap.NewQuoteParser(cfg))),
+		verifier: attest.New(attest.BootChainPolicy{}, attest.WithMeasurementMode(attest.ModeWarn), attest.WithQuoteParser(dcap.NewTeeTLSQuoteParser(cfg))),
 	}
 }
 
@@ -139,20 +148,36 @@ func (d *TeeLines) publish(origins map[string]string) {
 }
 
 func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
-	d := r.lines
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ch := r.startTeeRefresh(ctx, scheduled)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
+}
+
+func (r *Router) startTeeRefresh(ctx context.Context, scheduled bool) <-chan singleflight.Result {
+	d := r.lines
 	// The fetch belongs to everyone sharing it, including the scheduled
 	// warmer. Each waiter can leave without cancelling someone else's work.
-	ch := d.refresh.DoChan("providers", func() (any, error) {
+	return d.refresh.DoChan("providers", func() (any, error) {
 		d.mu.Lock()
-		if !scheduled && time.Since(d.attempted) < teeRefreshCooldown {
+		if !scheduled && time.Since(d.lastRefresh) < teeRefreshCooldown {
 			d.mu.Unlock()
 			return nil, nil
 		}
-		d.attempted = time.Now()
 		d.mu.Unlock()
+		// Even a slow failure must leave a full cooldown. A skipped
+		// lookup must never extend it under sustained demand.
+		defer func() {
+			d.mu.Lock()
+			d.lastRefresh = time.Now()
+			d.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.attemptTimeout())
 		defer cancel()
 		pl, err := r.fetchProviderList(ctx, r.providersURL, 8<<20)
@@ -193,12 +218,6 @@ func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 		d.publish(origins)
 		return nil, nil
 	})
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case res := <-ch:
-		return res.Err
-	}
 }
 
 func validVendor(id *string) bool {
@@ -209,24 +228,64 @@ func (r *Router) teeEnforced() bool {
 	return r.lines != nil && r.providerEnforce && r.osRecords != nil && r.records != nil && r.releases != nil
 }
 
-func (r *Router) previewTeeLine(ctx context.Context, ep endpoint.Endpoint, p previewProvider) *teeLine {
-	addr := strings.ToLower(p.Address)
-	if !r.teeEnforced() || !teeLineEndpoint(ep) || !validVendor(p.ProviderIdentity) || !isAddress(addr) || !isTeeLineAddress(addr) {
-		return nil
-	}
-	line := r.lines.snapshot()[addr]
-	// An optional preview endpoint is only a change hint and consistency
-	// check. It can never populate the cache or become a network destination.
-	if line == nil || (p.Endpoint != "" && p.Endpoint != line.Endpoint) {
-		if err := r.refreshTeeCatalog(ctx, false); err != nil {
-			return nil
+// A preview endpoint is only a hint. Resolve the entire batch against
+// one public catalog, preserving rank and never dialing a preview URL.
+func (r *Router) previewTeeLines(ctx context.Context, ep endpoint.Endpoint, candidates, skipped []previewProvider) ([]previewProvider, []previewProvider) {
+	var catalog map[string]*teeLine
+	canSeal := r.teeEnforced() && teeLineEndpoint(ep)
+	match := func(p previewProvider) (*teeLine, bool) {
+		addr := strings.ToLower(p.Address)
+		if !canSeal || !validVendor(p.ProviderIdentity) || !isAddress(addr) {
+			return nil, false
 		}
-		line = r.lines.snapshot()[addr]
+		if catalog == nil {
+			catalog = r.lines.snapshot()
+		}
+		line := catalog[addr]
+		if line == nil || (p.Endpoint != "" && p.Endpoint != line.Endpoint) {
+			return nil, true
+		}
+		return line, false
 	}
-	if line == nil || (p.Endpoint != "" && p.Endpoint != line.Endpoint) {
-		return nil
+	var missing, usable bool
+	for i, p := range candidates {
+		if !isTeeLineAddress(p.Address) {
+			usable = true
+			continue
+		}
+		line, refresh := match(p)
+		candidates[i].line = line
+		missing = missing || refresh
+		usable = usable || line != nil
 	}
-	return line
+	if missing && ctx.Err() == nil {
+		if usable {
+			r.startTeeRefresh(ctx, false)
+		} else {
+			// Bound waiting once per batch. The shared fetch may finish
+			// later for the warmer and subsequent requests.
+			wait, cancel := context.WithTimeout(ctx, morePreviewTimeout)
+			defer cancel()
+			if r.refreshTeeCatalog(wait, false) == nil {
+				catalog = r.lines.snapshot()
+				for i, p := range candidates {
+					candidates[i].line, _ = match(p)
+				}
+			}
+		}
+	}
+	kept := candidates[:0]
+	for _, p := range candidates {
+		if isTeeLineAddress(p.Address) {
+			if p.line == nil {
+				skipped = append(skipped, p)
+				continue
+			}
+			p.Endpoint = p.line.Endpoint
+		}
+		kept = append(kept, p)
+	}
+	return kept, skipped
 }
 
 func (r *Router) materializeLine(ctx context.Context, l *teeLine, p previewProvider, up string, stale crypto.PublicKey) (core.Provider, error) {
@@ -254,6 +313,9 @@ func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) 
 	if !r.teeEnforced() {
 		return upstream(0, refusal(errors.New("TeeTLS registry enforcement required")))
 	}
+	// Re-evaluate the current cache entry, never an in-flight request's
+	// older snapshot, when recording a pass or observing a revocation.
+	defer r.lineReady(l)
 	os := r.awaitOSRecord(ctx, facts.record.os)
 	if os.verdict != VerdictPass {
 		return upstream(0, refusal(fmt.Errorf("TeeTLS OS image not approved: %s", os.verdict)))
@@ -262,18 +324,78 @@ func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) 
 	return r.refuseProvider(ctx, l.Address, facts)
 }
 
-// Never wait on the network in the unsealed proxy. A cold/expired quote or
-// pending verdict keeps the line blocked until the warmer verifies it.
-func (r *Router) lineReady(l *teeLine) bool {
-	u, err := deriveQuoteURL(l.Endpoint)
-	if err != nil {
+func teeQuoteUnavailable(err error) bool {
+	// The verifier marks every DCAP error as a refusal for the sealed path.
+	// Only a confirmed collateral outage is eligible for cleartext grace.
+	if errors.Is(err, dcap.ErrCollateralUnavailable) {
+		return true
+	}
+	if errors.Is(err, core.ErrProviderRefused) {
 		return false
 	}
-	q, ok := l.verifier.quoteCache.get(u)
-	q.facts.record.teeTLS = true
-	return ok && r.judgeOSRecord(q.facts.record.os, true).verdict == VerdictPass &&
-		r.judgeRecord(l.Address, q.facts.record, true).verdict == VerdictPass &&
-		r.runtimePasses(r.judgeRuntime(q.facts.runtime, lookup{start: true}).verdict)
+	var e *core.Error
+	if errors.As(err, &e) && e.Status != 0 {
+		return e.Status == http.StatusTooManyRequests || e.Status >= 500 && e.Status < 600
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout() ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+}
+
+// A failed verification always evicts the encryption keys. Only a known
+// temporary outage can preserve an earlier cleartext decision.
+func (l *teeLine) quoteFailed(url string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.verifier.quoteCache.del(url)
+	l.quoteUnavailable = teeQuoteUnavailable(err)
+	if !l.quoteUnavailable {
+		l.passedAt = time.Time{}
+	}
+}
+
+func (r *Router) lineReady(l *teeLine) bool {
+	return r.lineAllowed(l, false)
+}
+
+// Never wait for network I/O here. The warmer and readiness always require
+// a fresh quote and current approvals. Cleartext may reuse a prior decision
+// only while checks are unavailable, never against a negative verdict.
+func (r *Router) lineAllowed(l *teeLine, cleartext bool) bool {
+	u, err := deriveQuoteURL(l.Endpoint)
+	if err != nil || !r.teeEnforced() {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	q, fresh := l.verifier.quoteCache.get(u)
+	record, runtime := l.record, l.runtime
+	if fresh {
+		l.quoteUnavailable = false
+		record, runtime = q.facts.record, q.facts.runtime
+		record.teeTLS = true
+		if record.observed != l.record.observed {
+			l.passedAt = time.Time{}
+		}
+	} else if !l.quoteUnavailable || l.passedAt.IsZero() {
+		return false
+	}
+	os := r.judgeOSRecord(record.os, true).verdict
+	compose := r.judgeRecord(l.Address, record, true).verdict
+	rt := r.judgeRuntime(runtime, lookup{start: true}).verdict
+	if fresh && os == VerdictPass && compose == VerdictPass && r.runtimePasses(rt) {
+		l.passedAt, l.record, l.runtime = time.Now(), record, runtime
+		return true
+	}
+	// Check all three even during a quote outage: an observed revocation
+	// must also prevent a later RPC outage from restoring the old pass.
+	if (os != VerdictPass && os != VerdictUnavailable) ||
+		(compose != VerdictPass && compose != VerdictUnavailable) ||
+		(!r.runtimePasses(rt) && rt != VerdictUnavailable) {
+		l.passedAt = time.Time{}
+	}
+	return cleartext && !l.passedAt.IsZero() && time.Since(l.passedAt) < cleartextGrace
 }
 
 func signedBy(text, signature, signer string) bool {

@@ -191,7 +191,8 @@ func (r *Router) refreshQuote(ctx context.Context, endpoint string) (quoteResult
 		// Evict on a genuine verification failure (provider gone bad), but NOT when
 		// our own context was cancelled (e.g. shutdown): that says nothing about the
 		// provider and must not drop a still-good entry.
-		if ctx.Err() == nil {
+		// TeeTLS handles its own eviction inside the shared flight.
+		if r.linePolicy == nil && ctx.Err() == nil {
 			r.quoteCache.del(quoteURL)
 		}
 		return quoteResult{}, quoteURL, err

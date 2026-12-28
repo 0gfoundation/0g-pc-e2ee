@@ -193,27 +193,18 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 			}
 		}
 	}
-	// Check every preview, including retries. An address-only auto-routing
-	// probe cannot establish an endpoint or vendor mismatch; defer that
-	// decision to the full preview rather than permitting a downgrade.
+	if r.registry != nil && len(out) != 0 {
+		out, spml = r.dropOutsideTEE(ctx, out)
+	}
+	// An address-only probe cannot judge a TeeTLS endpoint or vendor.
+	// Decide whether to wait for discovery only after excluding SPML.
 	if ep != nil {
-		kept := out[:0]
-		for _, p := range out {
-			if isTeeLineAddress(p.Address) {
-				p.line = r.previewTeeLine(ctx, *ep, p)
-				if p.line == nil {
-					lines = append(lines, p)
-					continue
-				}
-				p.Endpoint = p.line.Endpoint
-			}
-			kept = append(kept, p)
-		}
-		out = kept
+		out, lines = r.previewTeeLines(ctx, *ep, out, lines)
 	}
-	if r.registry == nil || len(out) == 0 {
-		return out, lines, nil
-	}
+	return out, lines, spml
+}
+
+func (r *Router) dropOutsideTEE(ctx context.Context, out []previewProvider) (kept, spml []previewProvider) {
 	lctx, cancel := context.WithTimeout(ctx, gpuLookupTimeout)
 	defer cancel()
 	outside := make([]bool, len(out))
@@ -229,7 +220,6 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 		}()
 	}
 	wg.Wait()
-	var kept []previewProvider
 	for i, p := range out {
 		if outside[i] {
 			metrics.OnChainGrounding(string(groundingGPUOutsideTEE))
@@ -239,7 +229,7 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 		}
 		kept = append(kept, p)
 	}
-	return kept, lines, spml
+	return kept, spml
 }
 
 // NoneSealable reports whether nothing can be sealed to any of the providers at addresses:

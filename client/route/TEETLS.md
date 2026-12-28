@@ -44,15 +44,20 @@ signed text will fail verification.
    take effect.
 5. For inference, the authenticated `POST /v1/routing/preview` selects an
    address and a nonempty vendor identity. The endpoint in the preview is
-   optional. If it differs from the catalog, the Gateway refreshes the catalog
-   and discards the candidate if the mismatch persists. Only the public catalog
-   can supply a network destination. The Gateway seals the chosen vendor in
+   optional. A missing line or an endpoint mismatch triggers a catalog refresh.
+   If another candidate is available, the Gateway skips the unresolved line
+   and refreshes in the background. Otherwise it waits up to three seconds
+   for the batch. Only the public catalog can supply a network destination.
+   The Gateway seals the chosen vendor in
    `_teetls_route.vendor`. The Shell rejects a mismatch with HTTP 403 before
    forwarding. This field does not distinguish channels or models behind the
    same public vendor.
 6. After the response, the Gateway fetches `GET /v1/signature/{ZG-Res-Key}`
    directly from the verified endpoint used for that request. No token is
-   required. The primary signature binds the request and response ciphertext.
+   required. A transport error, including a broken response body, can trigger
+   up to two more GETs to that endpoint. This never repeats inference.
+   Oversized or invalid proofs fail immediately. The primary signature binds
+   the request and response ciphertext.
    The routing signature binds `requestHash:responseHash:centralized:vendor`.
    Both must verify against the same attested signer. Egress verifies the
    upstream TLS certificate inside the CVM. The Gateway does not pin the
@@ -69,8 +74,10 @@ completion status.
 
 By default, the warmer refreshes the public catalog and quotes every four
 minutes without user credentials or routing headers. Concurrent callers share
-one bounded catalog fetch. Each can stop waiting independently. Each endpoint
-has its own five-minute quote cache. New addresses get independent verifiers.
+one bounded catalog fetch. Each can stop waiting independently. The two-second
+cooldown for request-triggered refreshes starts when the fetch finishes,
+including on failure. Each endpoint has its own five-minute quote cache.
+New addresses get independent verifiers.
 Removed addresses stop receiving new requests. If discovery fails, the Gateway
 can use the last successful catalog for up to ten minutes, subject to the
 usual quote and approval checks.
@@ -81,8 +88,16 @@ rechecks unavailable lines every 30 seconds, even without encrypted traffic.
 Rechecks use the current directory, reuse valid quotes and preserve the last
 full sweep's timestamp. They cannot keep a stale catalog or sweep alive.
 
-The Gateway adds known addresses without a verified, approved quote to the
-cleartext block list sent to the Router. This list is address-based. It cannot
+The Gateway blocks cleartext routing to unverified lines by default. A line
+that previously passed at the same address and endpoint can keep serving
+cleartext for up to 15 minutes from its last pass during a temporary outage,
+such as HTTP 503 from the quote endpoint or an Intel collateral timeout.
+Failed retries never extend that window. The Gateway keeps checking registry
+and runtime verdicts. A rejected quote, missing approval, observed revocation
+or conflicting endpoint blocks the line immediately. The grace period never
+supplies encryption keys or counts toward readiness.
+
+The cleartext block list sent to the Router is address-based. It cannot
 control traffic that bypasses the Gateway or detect a Router switching instances
 behind the same address during a request.
 

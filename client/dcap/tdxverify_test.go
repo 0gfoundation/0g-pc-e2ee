@@ -1,6 +1,7 @@
 package dcap
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -56,5 +57,30 @@ func TestQuoteParser_PlugsIntoSeam(t *testing.T) {
 	v := attest.New(attest.BootChainPolicy{}, attest.WithQuoteParser(NewQuoteParser(Config{Getter: failGetter{}})))
 	if _, err := v.Verify([]byte("garbage")); err == nil {
 		t.Fatal("expected verification error through the seam, got nil")
+	}
+}
+
+type timeoutGetter struct{}
+
+func (timeoutGetter) Get(string) (map[string][]string, []byte, error) {
+	return nil, nil, context.DeadlineExceeded
+}
+
+func TestTeeTLSCollateralOutage(t *testing.T) {
+	cfg := Config{Getter: timeoutGetter{}, Now: quoteTime}
+	raw := loadQuote(t)
+	parse := NewTeeTLSQuoteParser(cfg)
+	if _, _, err := parse(raw); !errors.Is(err, ErrCollateralUnavailable) {
+		t.Fatalf("lost PCS timeout: %v", err)
+	}
+	if _, _, err := parse([]byte("invalid")); err == nil || errors.Is(err, ErrCollateralUnavailable) {
+		t.Fatalf("invalid quote inherited another verification's timeout: %v", err)
+	}
+	if _, _, err := NewQuoteParser(cfg)(raw); err == nil || errors.Is(err, ErrCollateralUnavailable) {
+		t.Fatalf("ordinary parser changed: %v", err)
+	}
+	cfg.Getter = staticGetter{body: `{"tcbInfo":{},"TCBINFO":{}}`}
+	if _, _, err := NewTeeTLSQuoteParser(cfg)(raw); err == nil || errors.Is(err, ErrCollateralUnavailable) {
+		t.Fatalf("invalid collateral treated as an outage: %v", err)
 	}
 }
