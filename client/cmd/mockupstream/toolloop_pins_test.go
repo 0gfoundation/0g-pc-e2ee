@@ -333,3 +333,44 @@ func TestToolLoopTraceTotals(t *testing.T) {
 		}
 	}
 }
+
+// The provider in a loop's x_0g_trace: its identity is the round's trace's when
+// the preview named none and the trace is about the provider sealed to; and a
+// request whose round 1 was refused names no provider, as nothing served it.
+func TestToolLoopTraceProvider(t *testing.T) {
+	const sealedTo = "0x1000000000000000000000000000000000000001"
+	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
+		for _, stream := range []bool{false, true} {
+			for _, refused := range []bool{false, true} {
+				gw, tp := loopGateway(t, loopOpts{})
+				tp.rewrite = func(p string, status int, body []byte) (int, []byte) {
+					if p != path {
+						return status, body
+					}
+					if refused {
+						return http.StatusBadRequest, []byte(`{"error":{"message":"no","type":"invalid_request_error","code":"bad"}}`)
+					}
+					s := strings.ReplaceAll(string(body), mockTraceProvider, sealedTo)
+					return status, []byte(strings.ReplaceAll(s, mockTraceIdentity, "0g"))
+				}
+				extra := searchTool
+				if stream {
+					extra += `,"stream":true`
+				}
+				body := chatBody(searchIn(1, "q"), extra)
+				if path == endpoint.Anthropic.Path {
+					body = anthropicBody(searchIn(1, "q"), extra)
+				}
+				_, raw := post(t, gw, path, body)
+				if got := tp.to(path)[0].header.Get("X-0G-Provider-Address"); got != sealedTo {
+					t.Fatalf("sealed to %s", got)
+				}
+				want := `"provider":"` + sealedTo + `","provider_identity":"0g"`
+				_, trace, _ := strings.Cut(string(raw), `"x_0g_trace":`)
+				if trace == "" || refused && strings.Contains(trace, `"provider`) || !refused && !strings.Contains(trace, want) {
+					t.Errorf("%s stream %v refused %v: %s", path, stream, refused, raw)
+				}
+			}
+		}
+	}
+}

@@ -286,8 +286,9 @@ type summaryBilling struct {
 // Summary is x_0g_trace for a request that made calls, or nil when none was
 // answered: the last answered model round's request id, the provider the model
 // rounds were sealed to (one: later rounds are pinned to round 1's), and what
-// the calls cost together, when that is known (billingOf). The id and the costs
-// are the router's own report, which the gateway cannot verify.
+// the calls cost together, when that is known (billingOf). The id, the
+// provider's identity and the costs are the router's own report, which the
+// gateway cannot verify.
 func Summary(calls []Call) any {
 	var s summary
 	answered := false
