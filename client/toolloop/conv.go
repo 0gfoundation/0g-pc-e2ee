@@ -55,7 +55,7 @@ func decodeKeepingDetails(b []byte, inner string) (map[string]any, error) {
 	// The router's trace is read apart (Call.SetTrace) and never passed on: it is
 	// not decoded here, where many small values in it would take many times
 	// their size.
-	delete(top, fieldTrace)
+	delete(top, FieldTrace)
 	out, err := decodeMembers(top, "choices", func(raw json.RawMessage) (any, error) {
 		var list []json.RawMessage
 		if json.Unmarshal(raw, &list) != nil || list == nil {

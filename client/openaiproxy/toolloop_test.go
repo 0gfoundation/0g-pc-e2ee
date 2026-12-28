@@ -483,7 +483,7 @@ func TestToolLoopReason(t *testing.T) {
 	}
 }
 
-// L4: only the ids of calls listed in x_0g_tools are logged, never one of a
+// L4: only the ids of calls the router answered are logged, never one of a
 // call that got no answer.
 func TestNoteLoopOutcomeLogsListedCallsOnly(t *testing.T) {
 	r, rl := withRequestLog(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))

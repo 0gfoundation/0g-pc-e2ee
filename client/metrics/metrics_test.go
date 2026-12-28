@@ -469,8 +469,8 @@ func TestToolLoopFailedFreeCall(t *testing.T) {
 	}
 }
 
-// M18: the metric's tool kinds are the tool rows' names, as x_0g_tools and
-// the loop spell them.
+// M18: the metric's tool kinds are the tool rows' names, as the loop
+// spells them.
 func TestToolKindsAreTheToolRows(t *testing.T) {
 	if ToolKindWebSearch != endpoint.WebSearch.Tool || ToolKindWebFetch != endpoint.WebFetch.Tool || ToolKindFileParse != endpoint.FileParse.Tool {
 		t.Errorf("kinds %q %q %q, rows %q %q %q", ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse,

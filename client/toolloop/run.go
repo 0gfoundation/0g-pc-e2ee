@@ -83,7 +83,7 @@ type Result struct {
 	// v3 4.1.2 step 1, F9, F10). Nil when the loop failed.
 	Response map[string]any
 	// Calls are every call sent or tried, in the order they were sent (design
-	// v3 S9): Listing makes x_0g_tools of them.
+	// v3 S9): Summary makes x_0g_trace of them.
 	Calls []Call
 	// Annotations are the citations of this request's web_search results
 	// (design v3 F13): nil when there were none.
@@ -163,7 +163,7 @@ type state struct {
 	mu    sync.Mutex
 	calls []seqCall
 	// seq numbers the calls in the order they were sent, which is the order
-	// x_0g_tools lists them in: a round's calls run at once and finish in any
+	// Result.Calls has them in: a round's calls run at once and finish in any
 	// order (under mu).
 	seq   int
 	cites []any
@@ -209,7 +209,7 @@ func (st *state) callList() []Call {
 // then one told to answer (design v3 F0).
 //
 // The Result is never nil: with an error it holds the calls made before it
-// failed, for the error's x_0g_tools (contract v2 §5.8). The error is a
+// failed, for the error's x_0g_trace (contract v2 §5.8). The error is a
 // *Refusal (before any round), a *RoundFailure, a *ToolFailure, a *Stopped
 // or an *Internal.
 func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err error) {
@@ -218,7 +218,7 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 	defer func() {
 		// A panic of a call made on this goroutine (Model, the framing it
 		// does) ends the request as one in a tool goroutine does (design v3
-		// E18), its calls still listed.
+		// E18), its calls kept.
 		if p := recover(); p != nil {
 			err = &Internal{Round: st.round, Err: fmt.Errorf("panicked: %v", p), Stack: debug.Stack()}
 		}
@@ -288,7 +288,7 @@ func (st *state) modelRound(ctx context.Context, round int, final bool) (map[str
 		if !recorded {
 			// Model panicked (Run recovers it, E18): the round may have
 			// been sent, and is kept as one that may have been charged,
-			// unlisted (S2, S4).
+			// not answered (S2, S4).
 			st.record(seq, Call{Kind: KindModel, Round: round, State: SM6})
 		}
 	}()
@@ -437,7 +437,7 @@ func (st *state) search(ctx context.Context, round, seq int, q string) (result, 
 		if !recorded {
 			// Tool panicked (runCalls recovers it, E18): the call may have
 			// been sent, and is kept as one that may have been charged,
-			// unlisted (S2, S4).
+			// not answered (S2, S4).
 			st.record(seq, Call{Kind: ToolWebSearch, Round: round, State: ST8})
 		}
 	}()
@@ -448,15 +448,14 @@ func (st *state) search(ctx context.Context, round, seq int, q string) (result, 
 		if p, state, why := parseSearchOutput(out); state != ST5 {
 			// Verified, charged, and not shaped as web-search's (design v3
 			// ST7, D4, E15) or past its bounds (F13: ST6, E14): the request
-			// ends. Its units are dropped though it was charged: x_0g_tools
-			// gives units for a usable answer only (F16), and the charge is
-			// the state's (S2).
+			// ends. Its units are dropped though it was charged: a call has
+			// units for a usable answer only, and the charge is the state's
+			// (S2).
 			c.State, c.Units = state, nil
 			err = fmt.Errorf("web-search output: %s", why)
 			st.refused(RefusalInvalidOutput)
 		} else {
 			parsed = p
-			c.SentQuery, c.Redactions = p.SentQuery, p.Redactions
 		}
 	}
 	st.record(seq, c)

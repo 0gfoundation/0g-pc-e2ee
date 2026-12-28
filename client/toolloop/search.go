@@ -23,9 +23,7 @@ type searchResult struct {
 
 // searchOutput is a web-search answer's `output`.
 type searchOutput struct {
-	Results    []searchResult
-	SentQuery  string
-	Redactions json.RawMessage
+	Results []searchResult
 }
 
 // The bounds of a web-search output (design v3 F13, contract §3): at most
@@ -90,8 +88,9 @@ func parseSearchOutput(raw json.RawMessage) (*searchOutput, State, string) {
 		}
 		out.Results = append(out.Results, r)
 	}
+	var sentQuery string
 	if len(o.SentQuery) > 0 && string(o.SentQuery) != "null" {
-		if json.Unmarshal(o.SentQuery, &out.SentQuery) != nil {
+		if json.Unmarshal(o.SentQuery, &sentQuery) != nil {
 			return nil, ST7, "sent_query is not a string"
 		}
 	}
@@ -111,14 +110,8 @@ func parseSearchOutput(raw json.RawMessage) (*searchOutput, State, string) {
 				return nil, ST6, fmt.Sprintf("redaction %d's type is longer than %d characters", i, maxRedactionType)
 			}
 		}
-		// Re-encoded from what was read, so nothing else in it reaches the caller.
-		norm := make([]map[string]any, len(rs))
-		for i, r := range rs {
-			norm[i] = map[string]any{"type": r.Type, "count": r.Count}
-		}
-		out.Redactions, _ = json.Marshal(norm)
 	}
-	if utf8.RuneCountInString(out.SentQuery) > maxSentQuery {
+	if utf8.RuneCountInString(sentQuery) > maxSentQuery {
 		return nil, ST6, fmt.Sprintf("sent_query is longer than %d characters", maxSentQuery)
 	}
 	if why := overBounds(out.Results); why != "" {

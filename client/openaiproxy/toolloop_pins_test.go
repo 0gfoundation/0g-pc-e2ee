@@ -201,6 +201,8 @@ func TestBufferedAnswerWriteFailureIsClientGone(t *testing.T) {
 		{Kind: toolloop.KindModel, Round: 2, State: toolloop.SM4, Sent: true, Answered: true, Status: 200, RequestID: "r2"},
 	}}
 	lr := &loopRun{result: metrics.ToolLoopCompleted}
+	// As serveLoop records it before the answer is written: logged once.
+	noteLoopOutcome(r.Context(), lastOf(res.Calls, toolloop.KindModel), res.Calls)
 	writeLoopAnswer(r.Context(), failingWriter{httptest.NewRecorder()}, toolloop.FormatChat, nil, nil, res, lr)
 	if lr.result != metrics.ToolLoopClientGone || lr.failure != "E17" {
 		t.Errorf("%+v", lr)

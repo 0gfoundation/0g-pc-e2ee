@@ -120,24 +120,19 @@ func TestHandlerRunsTheToolLoop(t *testing.T) {
 		}
 		return resp, m
 	}
-	kinds := func(m map[string]any) string {
-		var out []string
-		calls, _ := m["x_0g_tools"].([]any)
-		for _, c := range calls {
-			c, _ := c.(map[string]any)
-			name, _ := c["tool"].(string)
-			out = append(out, name)
-		}
-		return strings.Join(out, " ")
+	total := func(m map[string]any) any {
+		trace, _ := m["x_0g_trace"].(map[string]any)
+		billing, _ := trace["billing"].(map[string]any)
+		return billing["total_cost"]
 	}
 
 	resp, m := post("q")
-	if resp.StatusCode != http.StatusOK || kinds(m) != "model web-search model" {
+	if resp.StatusCode != http.StatusOK || total(m) != "22000" {
 		t.Errorf("completed: %d %v", resp.StatusCode, m)
 	}
 	resp, m = post("mock-wrong-tool")
 	e, _ := m["error"].(map[string]any)
-	if resp.StatusCode != http.StatusBadGateway || e["code"] != "invalid_sealed_response" || kinds(m) != "model web-search" ||
+	if resp.StatusCode != http.StatusBadGateway || e["code"] != "invalid_sealed_response" || total(m) != "21000" ||
 		resp.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("failed: %d %v", resp.StatusCode, m)
 	}
