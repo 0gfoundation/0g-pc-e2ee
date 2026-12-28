@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
@@ -20,7 +21,7 @@ import (
 // answer that was no charge, listed. A tool call's is ST8, the state of a
 // call that got no answer (maybe charged; the model is told the tool did not
 // answer in time), though, answered, it is listed. Pinned as they are: design
-// v3 §9, PR3 待办 (M10) lists a 3xx taken as no answer as one to change.
+// v3 §9 (M10) looked at it and keeps it.
 func TestClassifyRedirect(t *testing.T) {
 	bg := context.Background()
 	redirect := &core.Error{Status: http.StatusFound, Answer: true, Body: `{"error":{"message":"moved"}}`}
@@ -209,5 +210,59 @@ func TestBufferedAnswerWriteFailureIsClientGone(t *testing.T) {
 	}
 	if rl.routerRequestID != "r2" || strings.Join(rl.toolRequestIDs, ",") != "r1,r2" {
 		t.Errorf("log: %q %v", rl.routerRequestID, rl.toolRequestIDs)
+	}
+}
+
+// SF4 for a request that waited for another's parse: that call's Retry-After
+// holds, and nothing else of its answer is this request's; its own call's is.
+func TestSharedBusyParseHeaders(t *testing.T) {
+	err := &core.Error{Status: 429, Answer: true, Header: http.Header{"Retry-After": {"7"}, "X-Request-Id": {"other"}}}
+	lf := classifyFileFailure(&toolloop.FileFailure{State: toolloop.SF4, Err: err})
+	if len(lf.header) != 1 || lf.header.Get("Retry-After") != "7" || lf.coreErr != nil || lf.status != 429 {
+		t.Errorf("waited: %+v", lf)
+	}
+	lf = classifyFileFailure(&toolloop.FileFailure{State: toolloop.SF4, Err: err, Call: &toolloop.Call{}})
+	if lf.header.Get("X-Request-Id") != "other" || lf.header.Get("Retry-After") != "7" || lf.coreErr == nil {
+		t.Errorf("its own: %+v", lf)
+	}
+}
+
+// E8h or E8g: what the preview of file-parse answered decides whether the
+// router's word is passed on. E12: an answer that is no error's is a 502.
+func TestFileFailureStatus(t *testing.T) {
+	for status, passed := range map[int]bool{400: true, 401: true, 402: true, 403: true, 429: true, 499: true, 501: true, 302: false, 404: false, 500: false, 503: false} {
+		err := &core.Error{Status: status, Answer: true, Header: http.Header{"Retry-After": {"7"}}, Body: `{"error":{"message":"m"}}`}
+		lf := classifyFileFailure(&toolloop.FileFailure{State: toolloop.SF9a, Err: err, Call: &toolloop.Call{}})
+		if passed && (lf.code != "E8h" || lf.status != status || lf.env != nil || lf.header.Get("Retry-After") != "7" || lf.noRetry != (status == 501)) {
+			t.Errorf("%d: %+v", status, lf)
+		}
+		if !passed && (lf.code != "E8g" || lf.status != 503 || lf.header != nil || lf.noRetry) {
+			t.Errorf("%d: %+v", status, lf)
+		}
+	}
+	if lf := classifyFileFailure(&toolloop.FileFailure{State: toolloop.SF9a, Err: &core.Error{Status: 403}}); lf.code != "E8g" {
+		t.Errorf("core's own error: %+v", lf)
+	}
+	for status, noRetry := range map[int]bool{402: false, 408: true, 429: false, 500: false} {
+		err := &core.Error{Status: status, Answer: true, Body: `{"error":{"message":"m"}}`}
+		if lf := classifyFileFailure(&toolloop.FileFailure{State: toolloop.SF9b, Err: err, Call: &toolloop.Call{}}); lf.code != "E8h" || lf.status != status || lf.noRetry != noRetry {
+			t.Errorf("SF9b, %d: %+v", status, lf)
+		}
+	}
+	for status, want := range map[int]int{0: 502, 204: 502, 206: 502, 304: 502, 504: 504} {
+		err := &core.Error{Stage: core.StageUpstream, Status: status}
+		if lf := classifyFileFailure(&toolloop.FileFailure{State: toolloop.SF10, Err: err, Call: &toolloop.Call{}}); lf.code != "E12" || lf.status != want {
+			t.Errorf("SF10, %d: %+v", status, lf)
+		}
+		if lf := classifyLoopFailure(context.Background(), &toolloop.RoundFailure{State: toolloop.SM6, Round: 1, Err: err}, err, nil); lf.code != "E12" || lf.status != want {
+			t.Errorf("SM6, %d: %+v", status, lf)
+		}
+	}
+}
+
+// L3, L3f: a tool call and a parse have 60 seconds.
+func TestToolCallLimits(t *testing.T) {
+	if toolCallLimit.get() != 60*time.Second || fileParseLimit.get() != 60*time.Second {
+		t.Errorf("%v, %v", toolCallLimit.get(), fileParseLimit.get())
 	}
 }

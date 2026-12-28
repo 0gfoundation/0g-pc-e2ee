@@ -60,10 +60,16 @@ type Loop struct {
 	// (design v3 T1: its deadline), and how to cancel it. Unset, a call runs
 	// under its round's context.
 	CallContext func(ctx context.Context) (context.Context, context.CancelFunc)
-	// ReadFiles reads the files in the request's `messages` into text before
-	// round 1 (design v3 S10); unset, they are sent on as they are. A request
-	// with a file under a top-level `input` must not come here (HasFiles).
-	ReadFiles bool
+	// Files, when set, reads the files in the request's `messages` into text
+	// before round 1 (design v3 S10); unset, they are sent on as they are. A
+	// request with a file under a top-level `input` must not come here
+	// (HasFiles). It needs File, one file-parse call. FileContext is CallContext
+	// for one such call, and Caller the credential whose texts Files may reuse
+	// (S11): with none, nothing is kept or shared.
+	Files       *Files
+	File        FileCall
+	FileContext func(ctx context.Context) (context.Context, context.CancelFunc)
+	Caller      string
 	// clock is what the datetime tool tells the time by: time.Now when nil.
 	clock func() time.Time
 }
@@ -236,8 +242,8 @@ func (st *state) callList() []Call {
 //
 // The Result is never nil: with an error it holds the calls made before it
 // failed, for the error's x_0g_trace (contract v2 §5.8). The error is a
-// *Refusal or *FileRefusal (before any round), a *RoundFailure, a *ToolFailure, a
-// *Stopped or an *Internal.
+// *Refusal, *FileRefusal or *FileFailure (before any round), a *RoundFailure, a
+// *ToolFailure, a *Stopped or an *Internal.
 func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err error) {
 	st := &state{l: l, seen: map[string]bool{}, allowed: map[string]bool{}, pages: map[string]result{}, notUsers: map[string]bool{}, messages: req["messages"]}
 	res = &Result{}
@@ -256,7 +262,7 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 		}
 	}()
 
-	if l.Model == nil || l.Tool == nil {
+	if l.Model == nil || l.Tool == nil || (l.Files != nil && l.File == nil) {
 		// A Loop without its calls runs nothing (design v3 K21).
 		return res, &Internal{Err: errors.New("the tool loop has no model or tool call")}
 	}
@@ -275,8 +281,8 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 		st.fetchLeft = st.spec.fetch.maxUses
 	}
 	conv.addFunctionTools(l.Format, st.spec)
-	if l.ReadFiles {
-		if err := st.readFiles(); err != nil {
+	if l.Files != nil {
+		if err := st.readFiles(ctx); err != nil {
 			return res, err
 		}
 	}
@@ -682,12 +688,16 @@ func (st *state) observe(round int, c Call) {
 		if c.PageUnread {
 			outcome = OutcomePageUnread
 		}
+	case SF6:
+		outcome = OutcomeSuccess
+	case SF3, SF4:
+		outcome = OutcomeBusy
 	case ST3:
 		outcome = OutcomeToolError
 		if c.Status == 429 {
 			outcome = OutcomeBusy
 		}
-	case ST2, ST4:
+	case ST2, ST4, SF5, SF9a, SF9b, SF9c:
 		outcome = OutcomeToolError
 	case STSibling:
 		return // not a call's own outcome (S14)

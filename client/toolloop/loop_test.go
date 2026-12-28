@@ -844,6 +844,8 @@ func TestCallChargeAndListing(t *testing.T) {
 		SM1: ChargeNone, SM3: ChargeNone, SM3a: ChargeMaybe, SM4: ChargeCharged, SM5: ChargeCharged,
 		SM6: ChargeMaybe, SM7: ChargeMaybe, ST2: ChargeNone, ST3: ChargeNone, ST4: ChargeMaybe,
 		ST5: ChargeCharged, ST6: ChargeCharged, ST7: ChargeCharged, ST8: ChargeMaybe, ST8a: ChargeNone,
+		SF3: ChargeNone, SF4: ChargeNone, SF5: ChargeNone, SF6: ChargeCharged, SF7: ChargeCharged, SF8: ChargeMaybe,
+		SF8a: ChargeNone, SF9a: ChargeNone, SF9b: ChargeNone, SF9c: ChargeMaybe, SF10: ChargeMaybe,
 	} {
 		if got := (Call{State: st, Sent: true}).Charge(); got != want {
 			t.Errorf("%s: charge %v, want %v", st, got, want)
@@ -972,6 +974,16 @@ func TestSummary(t *testing.T) {
 		{"two fetches", []Call{model, tracedCall(ToolWebFetch, ST5, `{"billing":{"total_cost":"300","currency":"usd"}}`),
 			tracedCall(ToolWebFetch, ST5, `{"billing":{"total_cost":"400","currency":"usd"}}`), last},
 			head + `,"billing":{"input_cost":"777","output_cost":"33","total_cost":"810","web_fetch_cost":"700","currency":"usd"}}`},
+		{"so is a PDF's, told apart", []Call{tracedCall(ToolFileParse, SF6, `{"request_id":"f1","billing":{"total_cost":"40","currency":"usd"}}`),
+			tracedCall(ToolFileParse, SF6, `{"request_id":"f2","billing":{"total_cost":"2","currency":"usd"}}`), model, search, last},
+			head + `,"billing":{"input_cost":"5119","output_cost":"33","total_cost":"5152","web_search_cost":"5000","file_parse_cost":"42","currency":"usd"}}`},
+		{"a parse alone, no round answered", []Call{tracedCall(ToolFileParse, SF6, `{"billing":{"total_cost":"40","currency":"usd"}}`), {Kind: ToolFileParse, State: SF5, Sent: true, Answered: true}},
+			`{"billing":{"input_cost":"40","output_cost":"0","total_cost":"40","file_parse_cost":"40","currency":"usd"}}`},
+		{"a parse refused is free", []Call{{Kind: ToolFileParse, State: SF4, Sent: true, Answered: true}, model, last}, twoRounds},
+		{"a parse with no billing is free", []Call{tracedCall(ToolFileParse, SF6, `{"request_id":"f1"}`), model, last}, twoRounds},
+		{"a parse that may have been charged", []Call{{Kind: ToolFileParse, State: SF9c, Sent: true, Answered: true}, model, last}, unknown},
+		{"a parse sent and never answered", []Call{{Kind: ToolFileParse, State: SF8, Sent: true}}, `{"billing_unknown":true}`},
+		{"a parse in another currency", []Call{tracedCall(ToolFileParse, SF6, `{"billing":{"total_cost":"40","currency":"0g"}}`), model, last}, unknown},
 		{"a page that could not be fetched is free", []Call{model, tracedCall(ToolWebFetch, ST5, `{"request_id":"t"}`), last}, twoRounds},
 		{"a fetch that may have been charged", []Call{model, {Kind: ToolWebFetch, State: ST4, Sent: true, Answered: true}, last}, unknown},
 		{"a fetch fee that is no whole number", []Call{last, tracedCall(ToolWebFetch, ST5, `{"billing":{"total_cost":"0.5","currency":"usd"}}`)}, unknown},

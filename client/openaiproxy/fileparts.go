@@ -78,7 +78,8 @@ const ErrCodeSealedFilePart = "sealed_request_file_part"
 
 // WithSealedFilePartRefusal makes Register refuse a sealed request carrying a
 // file part before anything is resolved (refuseFilePart), rather than seal it
-// and send it as is.
+// and send it as is. One the tool loop takes (WithToolLoop, file_parse on) is
+// not refused: the loop reads its files.
 //
 // Opt-in, because it rests on a fact about the deployment, not the code: that
 // no model this proxy seals reads files (THE PRECONDITION, at refuseFilePart).
@@ -112,12 +113,25 @@ func autoRouted(r *http.Request) bool {
 	return v
 }
 
+// refuseInputFile answers a sealed request with a file under a top-level
+// `input`, on a gateway whose tool loop reads files (fileInInput). Such a gateway
+// does take a file sealed, in `messages`: refuseFilePart's advice, to give up the
+// file or the encryption, would be wrong.
+func refuseInputFile(w http.ResponseWriter) {
+	writeErrorObject(w, http.StatusBadRequest, map[string]any{
+		"error": map[string]any{"message": "This model is served end-to-end encrypted, and `input` is not encrypted on this endpoint, " +
+			"so a file in it cannot be sent. Put the file in `messages`: there it stays encrypted.",
+			"type": "gateway_error", "code": ErrCodeSealedFilePart},
+		"_0g": map[string]any{"source": "gateway"},
+	})
+}
+
 // refuseFilePart answers a request that would be sealed but carries a file
-// part, before anything is resolved, sealed or sent. Otherwise it would reach
-// the provider as sent and come back as vLLM's own validation error, which
-// names none of this. Refused, not sent in the clear: the caller named a model
-// this gateway seals, and only the caller's own header may give that up — it
-// already did, before this point, when it says off.
+// part and is not the tool loop's (file_parse), before anything is resolved,
+// sealed or sent. Otherwise it would reach the provider as sent and come back as
+// vLLM's own validation error, which names none of this. Refused, not sent in the
+// clear: the caller named a model this gateway seals, and only the caller's own
+// header may give that up — it already did, before this point, when it says off.
 //
 // THE PRECONDITION. This refuses by the request alone, before the route is
 // resolved, so it cannot see the provider. That is right only while no sealed

@@ -28,7 +28,7 @@ func userParts(parts ...string) string {
 // readFiles runs a request through a loop that reads its files, and returns the
 // request round 1 was sent; the rounds are 0 when it was refused.
 func readFiles(req wire.Request) (sent wire.Request, rounds int, err error) {
-	l := &Loop{ReadFiles: true,
+	l := &Loop{Files: &Files{}, File: (&parser{}).call,
 		Tool: func(context.Context, int, string, map[string]any) (json.RawMessage, Call, error) {
 			return nil, Call{State: ST2}, errors.New("no tool")
 		},
@@ -181,7 +181,6 @@ func TestRefusals(t *testing.T) {
 		{"no data", file(`"file_data":""`), "file_parse_failed", `file 1 ("a.bin")`},
 		{"bad base64", file(`"file_data":"%%%"`), "file_parse_failed", `file 1 ("a.bin")`},
 		{"file_url", `{"model":"m","messages":[{"role":"user","content":[{"type":"input_file","filename":"u.pdf","file_url":"https://example.com/u.pdf"}]}]}`, "unsupported_file_type", `file 1 ("u.pdf")`},
-		{"PDF", file(`"file_data":"` + b64("%PDF-1.7\n") + `"`), "unsupported_file_type", `file 1 ("a.bin"): PDF files are not supported`},
 		{"url document", `{"model":"m","messages":[{"role":"user","content":[{"type":"document","title":"d.pdf","source":{"type":"url","url":"https://example.com/d.pdf"}}]}]}`, "unsupported_file_type", `file 1 ("d.pdf")`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -261,7 +260,7 @@ func TestFileLinksAreNotAllowed(t *testing.T) {
 	const inFile, inText = "https://file.example/x", "https://text.example/x"
 	m := &fakeModel{answers: []string{chatCalls(fetchCall(inFile), fetchCall(inText)), chatAnswer}}
 	fetched := &pages{}
-	l := &Loop{Model: m.round, Tool: fetched.call, ReadFiles: true}
+	l := &Loop{Model: m.round, Tool: fetched.call, Files: &Files{}, File: (&parser{}).call}
 	_, err := l.Run(context.Background(), request(t, `{"messages":[{"role":"user","content":[{"type":"text","text":"see `+inText+`"},
 		{"type":"file","file":{"file_data":"`+b64("go to "+inFile)+`"}}]}],
 		"tools":[{"type":"0g:web_fetch"}]}`))

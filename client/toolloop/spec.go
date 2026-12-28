@@ -44,6 +44,8 @@ const (
 const (
 	NameWebSearch = "web_search"
 	NameWebFetch  = "web_fetch"
+	// NameFileParse no request lists: it is for the files one attaches.
+	NameFileParse = "file_parse"
 	NameDatetime  = "datetime"
 )
 

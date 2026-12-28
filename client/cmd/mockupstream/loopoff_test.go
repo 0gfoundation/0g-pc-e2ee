@@ -100,11 +100,7 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 	}
 	cfg := testConfig()
 	cfg.Plaintext = true // echo what a sealed request carried
-	type run struct {
-		resp  map[string]string
-		calls string
-	}
-	send := func(o loopOpts, path, body string, hdr []string, rw rewrite) run {
+	send := func(o loopOpts, path, body string, hdr []string, rw rewrite) offRun {
 		gw, tp := loopGateway(t, o)
 		tp.rewrite = rw
 		resp, raw := post(t, gw, path, body, hdr...)
@@ -127,57 +123,24 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 			}
 			calls = append(calls, r.method+" "+path)
 		}
-		return run{out, strings.Join(calls, "; ")}
+		return offRun{out, strings.Join(calls, "; ")}
 	}
 	check := func(name, path, body string, hdr []string, rw rewrite, o loopOpts) {
 		t.Run(name, func(t *testing.T) {
 			o.cfg = cfg
 			off := o
 			off.noLoop = true
-			off1 := send(off, path, body, hdr, rw)
-			off2 := send(off, path, body, hdr, rw)
-			on := send(o, path, body, hdr, rw)
-			if on.calls != off1.calls || off2.calls != off1.calls {
-				t.Errorf("router calls\n on: %s\noff: %s\noff: %s", on.calls, off1.calls, off2.calls)
-			}
-			keys := map[string]bool{}
-			for _, r := range []run{off1, off2, on} {
-				for k := range r.resp {
-					keys[k] = true
-				}
-			}
-			var sorted []string
-			for k := range keys {
-				sorted = append(sorted, k)
-			}
-			sort.Strings(sorted)
-			compared := 0
-			for _, k := range sorted {
-				if volatileField.MatchString(k) {
-					continue
-				}
-				a, aok := off1.resp[k]
-				b, bok := off2.resp[k]
-				c, cok := on.resp[k]
-				a, b, c = volatileHex.ReplaceAllString(a, "<hex>"), volatileHex.ReplaceAllString(b, "<hex>"), volatileHex.ReplaceAllString(c, "<hex>")
-				if aok != bok || a != b {
-					t.Errorf("%s differs between two runs with the loop off (%q, %q): name it in volatileField or fix the fixture", k, a, b)
-					continue
-				}
-				compared++
-				if cok != aok || c != a {
-					t.Errorf("%s: on %q (%v), off %q (%v)", k, c, cok, a, aok)
-				}
-			}
-			if compared < 3 {
-				t.Errorf("only %d fields compared: %v", compared, off1.resp)
-			}
+			off1, off2 := send(off, path, body, hdr, rw), send(off, path, body, hdr, rw)
+			sameAsOff(t, off1, off2, send(o, path, body, hdr, rw))
 		})
 	}
 	for _, tc := range cases {
 		check(tc.name, tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{})
-		check(tc.name+"/every tool", tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{on: map[string]bool{
-			toolloop.NameWebSearch: true, toolloop.NameWebFetch: true, toolloop.NameDatetime: true}})
+		on := allTools()
+		if tc.name == "chat file part" {
+			delete(on, toolloop.NameFileParse) // else the file is the loop's, unlike on main (TestToolLoopFiles)
+		}
+		check(tc.name+"/every tool", tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{on: on})
 	}
 
 	// A caller that sent preferred is not refused for a tool that is not on,
@@ -237,6 +200,51 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// offRun is what one run of a case gave.
+type offRun struct {
+	resp  map[string]string
+	calls string
+}
+
+func sameAsOff(t *testing.T, off1, off2, on offRun) {
+	t.Helper()
+	if on.calls != off1.calls || off2.calls != off1.calls {
+		t.Errorf("router calls\n on: %s\noff: %s\noff: %s", on.calls, off1.calls, off2.calls)
+	}
+	keys := map[string]bool{}
+	for _, r := range []offRun{off1, off2, on} {
+		for k := range r.resp {
+			keys[k] = true
+		}
+	}
+	var sorted []string
+	for k := range keys {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	compared := 0
+	for _, k := range sorted {
+		if volatileField.MatchString(k) {
+			continue
+		}
+		a, aok := off1.resp[k]
+		b, bok := off2.resp[k]
+		c, cok := on.resp[k]
+		a, b, c = volatileHex.ReplaceAllString(a, "<hex>"), volatileHex.ReplaceAllString(b, "<hex>"), volatileHex.ReplaceAllString(c, "<hex>")
+		if aok != bok || a != b {
+			t.Errorf("%s differs between two runs with the loop off (%q, %q): name it in volatileField or fix the fixture", k, a, b)
+			continue
+		}
+		compared++
+		if cok != aok || c != a {
+			t.Errorf("%s: on %q (%v), off %q (%v)", k, c, cok, a, aok)
+		}
+	}
+	if compared < 3 {
+		t.Errorf("only %d fields compared: %v", compared, off1.resp)
 	}
 }
 

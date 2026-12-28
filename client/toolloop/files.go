@@ -2,6 +2,8 @@ package toolloop
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -18,13 +21,12 @@ import (
 // file reads much the same whether the request is sealed or not: the same part
 // types, the same number of files and length of text, and the same form of it in
 // their place. What differs, mainly: a file is always read into text, also for a
-// model that takes files itself; a PDF is refused, until file-parse reads it; a
-// link is refused whichever field has it; the refusals' codes (E8d has two) and
-// the note on a cut text; a file's name and context lose their control characters,
-// as its text does; and files under a top-level `input`, which are not
-// read (HasFiles).
-//
-// No gateway turns this on yet (Loop.ReadFiles): tool:file_parse fails startup.
+// model that takes files itself; the PDF parser (file-parse, in the TEE tool
+// server, instead of the router's pdftotext) and its 7 MiB; every file is
+// checked before any is parsed; a link is refused whichever field has it; the
+// refusals' codes (E8d has two) and the note on a cut text; a file's name and
+// context lose their control characters, as its text does; and files under a
+// top-level `input`, which are not read (HasFiles).
 //
 // Like the rest of the conversation (conversation), what the caller wrote is
 // read one message and one part at a time and never decoded whole.
@@ -34,7 +36,18 @@ const (
 	maxFiles = 20
 	// maxTextBytes is the most text kept per file.
 	maxTextBytes = 200_000
+	// maxPDFBytes is the largest PDF file-parse reads (contract §9); it would
+	// refuse a larger one as invalid input, which names no file.
+	maxPDFBytes = 7 << 20
 )
+
+// MaxFileText is about the most the cache holds of one PDF: its text, cut, with
+// the note that says so. A cache smaller than that keeps only the shorter ones.
+const MaxFileText = maxTextBytes + 1024
+
+// busyBackoff is the wait before each retry of a file-parse call that found it
+// busy (design v3 SF3, SF4): two retries, then the request is refused.
+var busyBackoff = []time.Duration{time.Second, 2 * time.Second}
 
 // Codes of a refused file (contract v2 §5.8, design v3 E8d).
 const (
@@ -50,9 +63,68 @@ var filePartReplacement = map[string]string{
 	"document":   "text",       // Anthropic
 }
 
-// FileRefusal refuses the request for its files (one of them, or their number), before anything is sent
-// (design v3 S12, E8d).
+// Files reads requests' files. It keeps the text of the PDFs it had parsed, for
+// each caller apart (cacheKey): a chat client sends the whole conversation each
+// turn, and a PDF found there again is then neither parsed nor charged again.
+// The cache is in memory only, and neither its keys nor its texts are logged
+// (design v3 S11). One Files serves every request of a gateway.
+type Files struct {
+	cache *fileCache // nil: no cache
+	sleep func(context.Context, time.Duration) error
+	// waiting, when set, is called as a request starts waiting for another's
+	// parse of the same PDF (tests).
+	waiting func()
+}
+
+// pause waits d, or until ctx ends: then with its error.
+func (f *Files) pause(ctx context.Context, d time.Duration) error {
+	if f.sleep == nil { // the zero Files
+		return sleep(ctx, d)
+	}
+	return f.sleep(ctx, d)
+}
+
+// NewFiles returns a Files that keeps a parsed PDF's text for ttl, and at most
+// maxBytes of text in all. Either at 0 or below turns the cache off: every PDF
+// is then parsed, and charged, each time it is sent.
+func NewFiles(ttl time.Duration, maxBytes int64) *Files {
+	f := &Files{sleep: sleep}
+	if ttl > 0 && maxBytes > 0 {
+		f.cache = newFileCache(ttl, maxBytes, time.Now)
+	}
+	return f
+}
+
+// FileCall runs one file-parse call through the router with input, and returns
+// the tool's `output` with the call's Call: State SF6 with a usable output, or
+// another state of design v3 §1.4 with output nil. A Call in SF5 has the
+// refusal's Code. The output's shape is checked here, not by the FileCall.
+type FileCall func(ctx context.Context, input map[string]any) (output json.RawMessage, c Call, err error)
+
+// FileRefusal refuses the request for its files (one of them, or their number),
+// before any is parsed (design v3 S12, E8d).
 type FileRefusal struct{ Refusal }
+
+// FileFailure is a PDF that could not be parsed, which ends the request before
+// round 1 (design v3 §1.4).
+type FileFailure struct {
+	State State
+	// Code is the tool's error.code, for SF5.
+	Code string
+	// File names the file for the caller (fileLabel). It is the caller's own
+	// text: for the answer, never a log.
+	File string
+	Err  error
+	// Call is the record of the call that ended the request; nil when that was
+	// another request's call for the same file, which this one waited for.
+	Call *Call
+}
+
+func (e *FileFailure) Error() string { return fmt.Sprintf("file-parse (%s): %v", e.State, e.Err) }
+func (e *FileFailure) Unwrap() error { return e.Err }
+
+// errParseAborted is a parse that ended without a result: a panic in the call.
+var errParseAborted = errors.New("file-parse: the parse was abandoned")
 
 // attachment is one file part of the request, read.
 type attachment struct {
@@ -63,15 +135,27 @@ type attachment struct {
 	// cacheControl is a prompt-caching breakpoint the caller set on a
 	// document.
 	cacheControl json.RawMessage
+	pdf          []byte // a PDF still to be parsed; nil for a text file
 	text         string
 }
 
 // readFiles replaces the conversation's file parts by their text. Every file is
-// read and checked before anything is sent (design v3 S12).
-func (st *state) readFiles() error {
+// read and checked before any is parsed (design v3 S12): a parse is charged, and
+// a request refused for a later file should not have paid for an earlier one.
+func (st *state) readFiles(ctx context.Context) error {
 	files, err := st.conv.attachments()
 	if err != nil || len(files) == 0 {
 		return err
+	}
+	for i := range files {
+		if files[i].pdf == nil {
+			continue
+		}
+		text, err := st.parsePDF(ctx, &files[i])
+		if err != nil {
+			return err
+		}
+		files[i].text, files[i].pdf = text, nil
 	}
 	if err := st.conv.replaceFiles(files); err != nil {
 		return &Internal{Err: fmt.Errorf("encode files: %w", err)}
@@ -248,9 +332,9 @@ func mapEntries(raw json.RawMessage, build bool, fn func(json.RawMessage) (json.
 	return append(out, ']'), true, nil
 }
 
-// readAttachment reads the n'th file part (from 1): its name, and its text. Its
-// format is told from its bytes: neither the declared MIME type nor the name is
-// trusted.
+// readAttachment reads the n'th file part (from 1): its name, and its text, or
+// its bytes when it is a PDF. Its format is told from its bytes: neither the
+// declared MIME type nor the name is trusted.
 func readAttachment(typ string, part map[string]json.RawMessage, n int) (attachment, error) {
 	a := attachment{typ: typ, name: filePartName(typ, part)}
 	a.label = "file " + strconv.Itoa(n)
@@ -269,12 +353,14 @@ func readAttachment(typ string, part map[string]json.RawMessage, n int) (attachm
 	}
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF")):
-		// Parsing one is a call of file-parse, which this loop does not make yet.
-		return attachment{}, fileRefusal(CodeUnsupportedFileType, a.label+": PDF files are not supported")
+		if len(data) > maxPDFBytes {
+			return attachment{}, fileRefusal(CodeFileParseFailed, fmt.Sprintf("%s could not be read: the PDF is larger than %d MiB", a.label, maxPDFBytes>>20))
+		}
+		a.pdf = data
 	case utf8.Valid(data) && bytes.IndexByte(data, 0) < 0:
-		a.text = limitText(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
+		a.text = limitText(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))), false)
 	default:
-		return attachment{}, fileRefusal(CodeUnsupportedFileType, a.label+": only UTF-8 text files are supported")
+		return attachment{}, fileRefusal(CodeUnsupportedFileType, a.label+": only PDF and UTF-8 text files are supported")
 	}
 	return a, nil
 }
@@ -423,12 +509,153 @@ func decodeFileData(s string) ([]byte, error) {
 	return nil, errors.New("file data is not valid base64")
 }
 
+// parsePDF returns a PDF's text, from the cache (design v3 SF1) or from
+// file-parse. With the cache on, a PDF the same caller already has being parsed
+// (for another request) is waited for rather than parsed, and charged, a second
+// time.
+func (st *state) parsePDF(ctx context.Context, a *attachment) (string, error) {
+	files := st.l.Files
+	if files.cache == nil || st.l.Caller == "" { // no credential to keep it for
+		return st.callParse(ctx, a)
+	}
+	key := cacheKey(st.l.Caller, a.pdf)
+	for {
+		text, ok, wait, done := files.cache.claim(key)
+		if ok {
+			return text, nil
+		}
+		if done != nil {
+			return st.parseOnce(ctx, a, done)
+		}
+		// Another call holds it: wait for it. What file-parse said about the
+		// file holds for this one too, and so do its not answering in time and
+		// its staying busy: one after another, the waiters would each wait out
+		// the same limit. Any other failure (a fault, its caller gone) is that
+		// call's own, and this one tries.
+		if files.waiting != nil {
+			files.waiting()
+		}
+		select {
+		case <-wait.done:
+		case <-ctx.Done():
+			return "", &Stopped{Err: context.Cause(ctx)}
+		}
+		if wait.err == nil {
+			return wait.text, nil
+		}
+		if ff := (*FileFailure)(nil); errors.As(wait.err, &ff) {
+			switch ff.State {
+			case SF3, SF4:
+				// With its error, whose Retry-After holds here too.
+				return "", &FileFailure{State: ff.State, File: a.label, Err: ff.Err}
+			case SF5, SF8, SF8a:
+				return "", &FileFailure{State: ff.State, Code: ff.Code, File: a.label, Err: errors.New("the same file failed for another request")}
+			}
+		}
+	}
+}
+
+// cacheKey is what a PDF's text is kept and waited for under: the caller's
+// credential and the PDF's content, each hashed. Callers do not share entries,
+// so a hit (no charge, a quick answer) tells nobody what another caller has
+// read.
+func cacheKey(caller string, data []byte) [sha256.Size]byte {
+	c, d := sha256.Sum256([]byte(caller)), sha256.Sum256(data)
+	return sha256.Sum256(append(c[:], d[:]...))
+}
+
+// parseOnce parses a PDF claimed in the cache, and always ends the claim, also
+// on a panic, so that no request waits for it in vain.
+func (st *state) parseOnce(ctx context.Context, a *attachment, done func(string, error)) (string, error) {
+	text, err := "", errParseAborted // what the waiters see if callParse panics
+	defer func() { done(text, err) }()
+	text, err = st.callParse(ctx, a)
+	return text, err
+}
+
+// callParse has file-parse read a PDF, trying again while it, or the gateway's
+// own slots for it, are busy (design v3 SF3, SF4). Of the attempts only the last
+// is recorded: one that was replaced cost nothing and is not listed.
+func (st *state) callParse(ctx context.Context, a *attachment) (string, error) {
+	for attempt := 0; ; attempt++ {
+		seq := st.next()
+		text, c, err := st.parseAttempt(ctx, seq, a.pdf)
+		if (c.State == SF3 || c.State == SF4) && attempt < len(busyBackoff) {
+			if st.l.Files.pause(ctx, busyBackoff[attempt]) == nil {
+				continue
+			}
+			// The request's time ran out, or the caller left, in between. The
+			// call is recorded as what it was: busy, not charged.
+			err = context.Cause(ctx)
+			st.record(seq, c)
+			st.observe(0, c)
+			return "", &ToolFailure{Tool: ToolFileParse, State: ST9, Err: err, Call: c}
+		}
+		st.record(seq, c)
+		st.observe(0, c)
+		switch c.State {
+		case SF6:
+			return text, nil
+		case ST9:
+			return "", &ToolFailure{Tool: ToolFileParse, State: ST9, Err: err, Call: c}
+		}
+		if err == nil {
+			err = fmt.Errorf("file-parse call ended in %s", c.State)
+		}
+		return "", &FileFailure{State: c.State, Code: c.Code, File: a.label, Err: err, Call: &c}
+	}
+}
+
+// parseAttempt is one file-parse call and, when it can be used, its text.
+func (st *state) parseAttempt(ctx context.Context, seq int, pdf []byte) (string, Call, error) {
+	callCtx, cancel := ctx, context.CancelFunc(func() {})
+	if st.l.FileContext != nil {
+		callCtx, cancel = st.l.FileContext(ctx)
+	}
+	defer cancel()
+	returned := false
+	defer func() {
+		if !returned {
+			// File panicked (Run recovers it, E18): the call may have been
+			// sent, and is kept as one that may have been charged, unlisted
+			// (S2, S4).
+			st.record(seq, Call{Kind: ToolFileParse, State: SF10})
+		}
+	}()
+	// The name is the caller's and may be personal; file-parse does not need it,
+	// so it gets a fixed one. The bytes encode as base64.
+	out, c, err := st.l.File(callCtx, map[string]any{"filename": "file.pdf", "file_data": pdf})
+	returned = true
+	c.Kind, c.Round = ToolFileParse, 0
+	if c.State != SF6 {
+		return "", c, err
+	}
+	var o struct {
+		Text *string `json:"text"`
+		// Read apart: a value of another type is no reason to refuse text that
+		// is there, and paid for.
+		Truncated json.RawMessage `json:"truncated"`
+	}
+	if json.Unmarshal(out, &o) != nil || o.Text == nil {
+		// Verified and charged, but not what file-parse answers (SF7).
+		c.State = SF7
+		st.refused(ToolFileParse, RefusalInvalidOutput)
+		return "", c, errors.New("file-parse output: no text")
+	}
+	return limitText(*o.Text, string(o.Truncated) == "true"), c, nil
+}
+
 // limitText drops control characters and keeps at most maxTextBytes, saying when
-// the text is not the whole file.
-func limitText(text string) string {
+// the text is not the whole file: cut here, or already by file-parse (more than
+// 200 pages, or more text than it returns).
+func limitText(text string, cut bool) string {
 	text = dropControls(text)
 	if len(text) > maxTextBytes {
-		text = truncateUTF8(text, maxTextBytes) + fmt.Sprintf("\n[... truncated: at most %d bytes of text are kept per file]", maxTextBytes)
+		text = truncateUTF8(text, maxTextBytes)
+		cut = true
+	}
+	if cut {
+		text += fmt.Sprintf("\n[... truncated: at most %d bytes of text, and 200 pages of a PDF, are kept per file]", maxTextBytes)
 	}
 	return strings.Clone(text) // not a slice of the file it was cut from
 }
@@ -471,4 +698,16 @@ func (a *attachment) part() (json.RawMessage, error) {
 		out["cache_control"] = a.cacheControl
 	}
 	return encodePlain(out)
+}
+
+// sleep waits d, or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

@@ -441,11 +441,13 @@ services:
       # Server tools are turned on HERE and nowhere else, by name: the entry
       # tool:web_search, beside the chat models it is for, runs Web Search in the
       # gateway's tool loop for sealed chat and messages requests, and
-      # tool:web_fetch Web Fetch, which no environment has in the first release;
-      # tool:datetime tells the model the date and time, with no provider.
-      # tool:file_parse and tool:* (every tool) fail startup until file parsing
-      # is in the build (design v3 K1a), as do a tool: entry naming no tool and
-      # one beside no chat or messages model (cloud-gateway.md §5.5). "*" turns on no tool, nor does any other setting
+      # tool:web_fetch Web Fetch; tool:datetime tells the model the date and time,
+      # with no provider. tool:file_parse and tool:* (every tool) work the same
+      # way, but that with file_parse a sealed request that attaches a file runs
+      # the loop, and may be charged for it, listing no tool. No environment has
+      # Web Fetch or file_parse in the first release. A tool: entry naming no
+      # tool, or beside no chat or messages model, fails startup
+      # (cloud-gateway.md §5.5). "*" turns on no tool, nor does any other setting
       # (the ZG_GATEWAY_TOOL_LOOP_* and ZG_GATEWAY_FILE_CACHE_* below only size
       # the loop).
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"
@@ -564,7 +566,7 @@ services:
       # The server-tool loop's sizing (docs/design/cloud-gateway.md §5.5): how many
       # sealed requests may run it at once (0: no cap beyond the one above), how
       # many of those one API key may have (0: no cap), how many may parse a PDF at
-      # once (0: no cap), and how long and how much parsed PDF text it keeps in
+      # once, in all and for one API key (0: no cap), and how long and how much parsed PDF text it keeps in
       # memory (either at 0 turns the cache off; it counts against GOMEMLIMIT
       # above). They decide availability and memory only, like
       # the two above, so they take a value; a negative one fails startup. The
@@ -574,6 +576,7 @@ services:
       - "ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT:-64}"
       - "ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER=${ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER:-16}"
       - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT:-4}"
+      - "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER=${ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER:-2}"
       - "ZG_GATEWAY_FILE_CACHE_TTL=${ZG_GATEWAY_FILE_CACHE_TTL:-1h0m0s}"
       - "ZG_GATEWAY_FILE_CACHE_BYTES=${ZG_GATEWAY_FILE_CACHE_BYTES:-268435456}"
       # Read this CVM's identity from the file cvm-identity wrote, NOT the

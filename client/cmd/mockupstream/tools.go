@@ -18,12 +18,12 @@ const serviceTypeTool = "tool"
 
 // handleTools is the sealed tools path, POST /v1/tools/run (SPEC §7.8): it
 // opens under the TOOL profile and answers with `output` sealed, and `tool`
-// and `usage.units` cleartext and bound (contract v2 §3), as the web-search and
-// web-fetch tools would. It also plays the router's last step, adding `x_0g_trace`
+// and `usage.units` cleartext and bound (contract v2 §3), as the web-search,
+// web-fetch and file-parse tools would. It also plays the router's last step, adding `x_0g_trace`
 // beside the sealed frame after it is signed, a bill in it only when there was
 // something to charge.
 //
-// Markers in the query, or in the link to fetch, script what the tool does
+// Markers in the query, in the link to fetch, or in a PDF's bytes script what the tool does
 // (toolMarkers).
 func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes))
@@ -47,7 +47,7 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tool string
-	if _, ok := opened["model"]; ok || json.Unmarshal(opened["tool"], &tool) != nil || (tool != "web-search" && tool != "web-fetch") {
+	if _, ok := opened["model"]; ok || json.Unmarshal(opened["tool"], &tool) != nil || (tool != "web-search" && tool != "web-fetch" && tool != "file-parse") {
 		writeToolError(w, http.StatusBadRequest, "invalid_tool_input")
 		return
 	}
@@ -55,14 +55,22 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		Query    string `json:"query"`
 		URL      string `json:"url"`
 		MaxChars int    `json:"max_chars"`
+		Filename string `json:"filename"`
+		FileData []byte `json:"file_data"`
 	}
-	if json.Unmarshal(opened["input"], &in) != nil || (tool == "web-fetch" && (in.URL == "" || in.MaxChars < 1)) {
+	if json.Unmarshal(opened["input"], &in) != nil || (tool == "web-fetch" && (in.URL == "" || in.MaxChars < 1)) ||
+		(tool == "file-parse" && (in.Filename == "" || len(in.FileData) == 0)) {
 		writeToolError(w, http.StatusBadRequest, "invalid_tool_input")
 		return
 	}
 	q := in.Query
 	if tool == "web-fetch" {
 		q = in.URL
+	}
+	if tool == "file-parse" {
+		// What a PDF "says" is its bytes after the first line.
+		_, text, _ := strings.Cut(string(in.FileData), "\n")
+		q = text
 	}
 	if status, code, ok := mockToolFailure(q); ok {
 		if code == "uncoded" {
@@ -115,6 +123,12 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 			output["text"] = 7
 		}
 	}
+	if tool == "file-parse" {
+		output = map[string]any{"text": q, "pages": units, "truncated": strings.Contains(q, "mock-truncated")}
+		if strings.Contains(q, "mock-bad-output") {
+			output["text"] = 7
+		}
+	}
 	ephPub, err := b64.DecodeString(meta.ClientEphPub)
 	if err != nil || len(ephPub) != 32 {
 		writeError(w, http.StatusBadRequest, "bad _e2ee.client_eph_pub")
@@ -146,6 +160,9 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		fee := mockSearchFee
 		if tool == "web-fetch" {
 			fee = mockFetchFee
+		}
+		if tool == "file-parse" {
+			fee = mockParseFee
 		}
 		trace["billing"] = map[string]string{"currency": "usd", "total_cost": strconv.Itoa(fee * units)}
 	}
@@ -183,7 +200,8 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sealed)
 }
 
-// toolMarkers, in a web-search query or a link to fetch, script the tool:
+// toolMarkers, in a web-search query, a link to fetch or a PDF, script the
+// tool:
 //
 //   - mock-tool-error-<status>-<code>: the router relays the tool's error,
 //     {"error": {message, type, code}}; the code "uncoded" answers a body
@@ -191,9 +209,10 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 //   - mock-slow: no answer until the caller gives up;
 //   - mock-units-<n>: the signed answer reports n units;
 //   - mock-wrong-tool: the signed answer names another tool;
-//   - mock-bad-output: the output's results are not a list, or a page's text
-//     no string;
+//   - mock-bad-output: the output's results are not a list, or a page's or
+//     PDF's text no string;
 //   - mock-unavailable: the page to fetch cannot be read (fetch_error);
+//   - mock-truncated: the PDF's text is not all of it;
 //   - mock-results-<n>: the output has n results;
 //   - mock-title-<n>, mock-content-<n>, mock-url-<n>: the first result's
 //     title, content or url is n code points long, of three bytes each but

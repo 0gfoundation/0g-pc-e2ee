@@ -6,8 +6,31 @@ import (
 	"strings"
 )
 
-// pdf is a minimal PDF file part's data.
-var pdf = base64.StdEncoding.EncodeToString([]byte("%PDF-1.7 gwcompare"))
+// pdf is a file part's data: a PDF of one page with text on it, so that a real
+// file-parse reads it.
+var pdf = base64.StdEncoding.EncodeToString(onePagePDF("gwcompare"))
+
+func onePagePDF(text string) []byte {
+	page := "BT /F1 24 Tf 72 700 Td (" + text + ") Tj ET"
+	b := []byte("%PDF-1.4\n")
+	var at []int
+	for i, obj := range []string{
+		"<</Type/Catalog/Pages 2 0 R>>",
+		"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+		fmt.Sprintf("<</Length %d>>stream\n%s\nendstream", len(page), page),
+		"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+	} {
+		at = append(at, len(b))
+		b = fmt.Appendf(b, "%d 0 obj%s\nendobj\n", i+1, obj)
+	}
+	xref := len(b)
+	b = append(b, "xref\n0 6\n0000000000 65535 f \n"...)
+	for _, n := range at {
+		b = fmt.Appendf(b, "%010d 00000 n \n", n)
+	}
+	return fmt.Appendf(b, "trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n", xref)
+}
 
 // png is a 1×1 PNG.
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -96,13 +119,13 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 			add(tcase{name: fmt.Sprintf("chat/%s/server-tool/%s", k.name, spelling), path: chatPath, body: chat(k.model, tools, false), loop: k.sealed, serverTool: lists})
 			add(tcase{name: fmt.Sprintf("messages/%s/server-tool/%s", k.name, spelling), path: messagesPath, body: messages(k.model, tools, false), loop: k.sealed, serverTool: lists})
 		}
-		// File parts: no file_parse in this build, so with tools on too they
-		// are served as main (design v3 K7) and compared as any other case.
-		add(tcase{name: fmt.Sprintf("chat/%s/pdf", k.name), path: chatPath,
+		// File parts: sealed, they run the loop where file_parse is on (design
+		// v3 K7); images are no file parts.
+		add(tcase{name: fmt.Sprintf("chat/%s/pdf", k.name), path: chatPath, file: k.sealed,
 			body: chatContent(k.model, `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
 		add(tcase{name: fmt.Sprintf("chat/%s/image", k.name), path: chatPath,
 			body: chatContent(k.model, `[{"type":"text","text":"see it"},{"type":"image_url","image_url":{"url":"data:image/png;base64,`+png+`"}}]`)})
-		add(tcase{name: fmt.Sprintf("messages/%s/pdf", k.name), path: messagesPath,
+		add(tcase{name: fmt.Sprintf("messages/%s/pdf", k.name), path: messagesPath, file: k.sealed,
 			body: fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":"read it"},{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":%q}}]}]}`, k.model, pdf)})
 		// The caller's own "off": forwarded as sent, before the loop, tools
 		// and files included, streamed or not.
@@ -123,7 +146,7 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 	add(tcase{name: "auto/image", path: chatPath,
 		body: chatContent("0g/auto", `[{"type":"text","text":"see it"},{"type":"image_url","image_url":{"url":"data:image/png;base64,`+png+`"}}]`)})
 	// With a file, 0g/auto avoids sealed models (contract v2 §5.1). Files
-	// are served as main with tools on too (K7).
+	// are served as main with tools on too.
 	add(tcase{name: "auto/pdf", path: chatPath,
 		body: chatContent("0g/auto", `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
 	add(tcase{name: "auto/pdf/preferred", path: chatPath, header: headers("X-0G-Encrypted-Transit", "preferred"),
@@ -135,9 +158,9 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 		body: chatContent("0g/auto", `[{"type":"text","text":"read it"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,`+pdf+`"}}]`)})
 	// A malformed message list beside a file part: main reads no file part in
 	// it (a non-object element voids the list), and that reading still decides
-	// sealing and the model choice; with tools on too, as there is no
-	// file_parse here (K7).
-	add(tcase{name: "auto/pdf/malformed-list", path: chatPath,
+	// sealing and the model choice; the router reads one, so where file_parse
+	// is on the loop takes it (K8).
+	add(tcase{name: "auto/pdf/malformed-list", path: chatPath, file: true,
 		body: `{"model":"0g/auto","max_tokens":16,"messages":["x",{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,` + pdf + `"}}]}]}`})
 
 	// Images, speech and embeddings.

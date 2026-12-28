@@ -1,10 +1,10 @@
 // Package toolloop runs the server-side tools of a sealed chat or messages
 // request inside the gateway (contract v2 §5, design v3): the 0g:web_search,
-// 0g:web_fetch and 0g:datetime tools a caller lists. Each model round and each
-// tool call (but datetime's, answered here) is its own sealed, verified request
-// through the router, made by the caller of this package (openaiproxy): this
-// package decides what is sent and what the answers mean, and keeps the record
-// of every call (design v3 §1).
+// 0g:web_fetch and 0g:datetime tools a caller lists, and the files it attaches.
+// Each model round and each tool call (but datetime's, answered here) is its
+// own sealed, verified request through the router, made by the caller of this
+// package (openaiproxy): this package decides what is sent and what the answers
+// mean, and keeps the record of every call (design v3 §1).
 package toolloop
 
 import (
@@ -30,14 +30,15 @@ const (
 	KindModel     = "model"
 	ToolWebSearch = "web-search"
 	ToolWebFetch  = "web-fetch"
+	ToolFileParse = "file-parse"
 	// ToolDatetime is no tool row and no Call's kind: the gateway answers it
 	// itself. It is a metric label.
 	ToolDatetime = "datetime"
 )
 
 // State is where one call ended: a row of design v3 §1.2 (a model round) or
-// §1.3 (a tool call). Whether it was charged, what the request's x_0g_trace
-// says of it and what the request does next all follow from it and from
+// §1.3 (a tool call) or §1.4 (a file-parse call). Whether it was charged, what
+// the request's x_0g_trace says of it and what the request does next all follow from it and from
 // whether the call was sent and answered (Call), never from anywhere else
 // (design v3 §0 item 1, S1).
 type State string
@@ -73,6 +74,25 @@ const (
 	STSibling State = "S14"
 )
 
+// File-parse calls (design v3 §1.4), made before round 1. SF1 and SF2, a PDF's
+// text from the cache and a text file, are never a Call; one that ends with the
+// request's time, or with the caller, is ST9, as another tool's.
+const (
+	SF3  State = "SF3"  // the gateway's own PDF slots are full: not sent
+	SF4  State = "SF4"  // 429 tool_busy: not charged
+	SF5  State = "SF5"  // file-parse refused the file: not charged
+	SF6  State = "SF6"  // a 2xx it could use
+	SF7  State = "SF7"  // a 2xx it could not use
+	SF8  State = "SF8"  // sent, no answer in the call's time, or one its end cut off
+	SF8a State = "SF8a" // the call's time ran out before it was sent
+	SF9a State = "SF9a" // no provider of file-parse: not sent
+	SF9b State = "SF9b" // the router or the tool refused it: not charged
+	// SF9c is SF9b with a 5xx that may come after the charge (§1.4 has the two
+	// in one row).
+	SF9c State = "SF9c"
+	SF10 State = "SF10" // sent, no answer, or one that broke off
+)
+
 // Charge is what a call may have cost (design v3 S2).
 type Charge int
 
@@ -89,7 +109,7 @@ const (
 // x_0g_trace (Summary) and its charge follow from.
 type Call struct {
 	Kind  string // KindModel, or a tool's name
-	Round int    // the model round it belongs to (1–6)
+	Round int    // the model round it belongs to (1–6); 0 for file-parse
 	State State
 	// Sent: the request was sealed and about to go out (core's notify, design
 	// v3 1.1); Answered: it got a status code back.
@@ -121,18 +141,20 @@ type Call struct {
 	// InputRefused: the tool refused what it was asked (400
 	// invalid_tool_input), and would again; another 400 is not about that.
 	InputRefused bool
+	// Code is the error.code of an SF5: which refusal of the file it was.
+	Code string
 }
 
 // Charge is what this call may have cost: fixed by its state, and for a call
 // cut short (SM8, SM9, ST9, S14), by whether it was sent. A state not of
-// §1.2 / §1.3 is taken as a call cut short: maybe charged once sent.
+// §1.2 to §1.4 is taken as a call cut short: maybe charged once sent.
 func (c Call) Charge() Charge {
 	switch c.State {
-	case SM4, SM5, ST5, ST6, ST7:
+	case SM4, SM5, ST5, ST6, ST7, SF6, SF7:
 		return ChargeCharged
-	case SM3a, SM6, SM7, ST4, ST8:
+	case SM3a, SM6, SM7, ST4, ST8, SF8, SF9c, SF10:
 		return ChargeMaybe
-	case SM1, SM3, ST2, ST3, ST8a:
+	case SM1, SM3, ST2, ST3, ST8a, SF3, SF4, SF5, SF8a, SF9a, SF9b:
 		return ChargeNone
 	}
 	if c.Sent {
@@ -296,15 +318,16 @@ type summary struct {
 }
 
 // summaryBilling is what a request's calls cost together, in the smallest
-// unit of Currency. As in the router's trace, the search and fetch fees are part
-// of InputCost and TotalCost, and WebSearchCost and WebFetchCost say how much of
-// them each is.
+// unit of Currency. As in the router's trace, the tools' fees are part of
+// InputCost and TotalCost, and WebSearchCost, WebFetchCost and FileParseCost say
+// how much of them each is.
 type summaryBilling struct {
 	InputCost     string `json:"input_cost"`
 	OutputCost    string `json:"output_cost"`
 	TotalCost     string `json:"total_cost"`
 	WebSearchCost string `json:"web_search_cost,omitempty"`
 	WebFetchCost  string `json:"web_fetch_cost,omitempty"`
+	FileParseCost string `json:"file_parse_cost,omitempty"`
 	Currency      string `json:"currency"`
 }
 
@@ -346,7 +369,7 @@ func Summary(calls []Call) any {
 // answered included) or two were charged in different currencies. A partial sum
 // would read as the whole price.
 func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
-	var in, out, total, search, fetch big.Int
+	var in, out, total, search, fetch, parse big.Int
 	currency := ""
 	for _, c := range calls {
 		if !c.Billed {
@@ -373,6 +396,8 @@ func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
 			addCost(&search, c.TotalCost)
 		case ToolWebFetch:
 			addCost(&fetch, c.TotalCost)
+		case ToolFileParse:
+			addCost(&parse, c.TotalCost)
 		}
 	}
 	if currency == "" {
@@ -385,6 +410,9 @@ func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
 	}
 	if fetch.Sign() > 0 {
 		b.WebFetchCost = fetch.String()
+	}
+	if parse.Sign() > 0 {
+		b.FileParseCost = parse.String()
 	}
 	return b, false
 }

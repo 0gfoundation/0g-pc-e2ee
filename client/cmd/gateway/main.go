@@ -87,6 +87,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 )
 
 // defaultRouterURL is what -router-url falls back to: the router's OWN name,
@@ -246,24 +247,27 @@ func main() {
 			"0 disables the cap (load-test rigs measuring the unbounded knee) (env ZG_GATEWAY_MAX_INFLIGHT)")
 	// The tool loop's own ceilings and its cache of parsed PDF text (design v3
 	// K20). None turns a tool on (only a `tool:` entry of -seal-models does), and
-	// with no tool on none is used. For the two caps 0 means no cap of the
+	// with no tool on none is used. For the four caps 0 means no cap of the
 	// loop's own (-max-inflight still bounds every sealed request); for the
 	// cache's TTL or size, 0 turns it off. A negative cap fails startup.
 	toolLoopMaxInFlight := flag.Int("tool-loop-max-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT", defaultToolLoopMaxInFlight),
-		"configures the tool loop (0G server tools; this build runs Web Search, Web Fetch and datetime): "+
+		"configures the tool loop (0G server tools): "+
 			"max concurrent sealed requests it serves; excess is refused with 503 + Retry-After. "+
 			"0: no cap beyond -max-inflight (env ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT)")
 	toolLoopMaxPerCaller := flag.Int("tool-loop-max-per-caller", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER", defaultToolLoopMaxPerCaller),
 		"configures the tool loop: max concurrent sealed requests it serves for one API key; excess is refused with 429 + Retry-After. "+
 			"0: no cap per key (env ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER)")
 	toolLoopMaxPDF := flag.Int("tool-loop-max-pdf-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT", defaultToolLoopMaxPDF),
-		"configures the tool loop's file parsing, which this build does not run yet: max PDFs it parses at once across requests; "+
+		"configures the tool loop's file parsing: max PDFs it parses at once across requests; one past it is retried for 3 seconds, then refused with 429 + Retry-After. "+
 			"0: no cap (env ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT)")
+	toolLoopMaxPDFPerCaller := flag.Int("tool-loop-max-pdf-per-caller", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER", defaultToolLoopMaxPDFPerCaller),
+		"configures the tool loop's file parsing: max PDFs it parses at once for one API key; one past it is retried and refused as one past -tool-loop-max-pdf-inflight. "+
+			"0: no cap per key (env ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER)")
 	fileCacheTTL := flag.String("file-cache-ttl", envOrNonEmpty("ZG_GATEWAY_FILE_CACHE_TTL", defaultFileCacheTTL.String()),
-		"configures the tool loop's file parsing, which this build does not run yet: how long it keeps a parsed PDF's text, "+
+		"configures the tool loop's file parsing: how long it keeps a parsed PDF's text, "+
 			"as a Go duration (1h, 30m); 0 turns the cache off (env ZG_GATEWAY_FILE_CACHE_TTL)")
 	fileCacheBytes := flag.Int64("file-cache-bytes", int64(proxycli.EnvIntOr("ZG_GATEWAY_FILE_CACHE_BYTES", defaultFileCacheBytes)),
-		"configures the tool loop's file parsing, which this build does not run yet: how much parsed PDF text it keeps in all, "+
+		"configures the tool loop's file parsing: how much parsed PDF text it keeps in all, "+
 			"in bytes; 0 turns the cache off (env ZG_GATEWAY_FILE_CACHE_BYTES)")
 	// Mount the Go runtime profiler on the metrics listener. OFF by default and
 	// deliberately not a production knob: it is the fastest way to find where a
@@ -395,12 +399,14 @@ func main() {
 		logger.Error("invalid -seal-models", "value", *sealModelsCSV, "err", err)
 		exit(1)
 	}
-	toolLimits, err := parseToolLoopLimits(*toolLoopMaxInFlight, *toolLoopMaxPerCaller, *toolLoopMaxPDF)
+	toolLimits, err := parseToolLoopLimits(toolLoopLimits{requests: *toolLoopMaxInFlight, perCaller: *toolLoopMaxPerCaller,
+		pdfs: *toolLoopMaxPDF, pdfsPerCaller: *toolLoopMaxPDFPerCaller})
 	if err != nil {
 		logger.Error("invalid tool loop limit", "err", err)
 		exit(1)
 	}
-	if _, err := parseFileCacheConfig(*fileCacheTTL, *fileCacheBytes); err != nil {
+	fileCache, err := parseFileCacheConfig(*fileCacheTTL, *fileCacheBytes)
+	if err != nil {
 		logger.Error("invalid file cache setting", "err", err)
 		exit(1)
 	}
@@ -409,16 +415,22 @@ func main() {
 	// The tool loop (design v3 K19, K4): which tools are on, by name only, for
 	// checking after a deploy; and, when it cannot run, what is missing.
 	toolLoop, toolsUnavailable := toolLoopFor(sealModelsList, f.VerifiesResponses(), built.VerifiesQuotes(), built.RouterMode(),
-		built.ToolClients, toolLimits)
+		built.ToolClients, toolLimits, fileCache)
 	if toolLoop != nil {
-		logger.Info("tool loop: tools on", "tools", toolLoopNames(toolLoop))
+		logger.Info("tool loop: tools on", "tools", toolLoopNames(toolLoop), "max_pdf_inflight", toolLoop.MaxPDFInFlight,
+			"max_pdf_per_caller", toolLoop.MaxPDFPerCaller,
+			"file_cache_ttl", toolLoop.FileCacheTTL.String(), "file_cache_bytes", toolLoop.FileCacheBytes)
+		if toolLoop.On[toolloop.NameFileParse] && fileCache.tooSmall() {
+			logger.Warn("the file cache cannot keep every PDF's text: -file-cache-bytes is less than one may take, and a PDF not kept is parsed, and charged, each time it is sent",
+				"file_cache_bytes", fileCache.bytes)
+		}
 		switch {
 		case toolsUnavailable == "":
 		case toolLoop.Runs():
-			logger.Warn("tool loop: some tools cannot run; a sealed chat or messages request listing one of them, with no file part, is refused with 501 tools_not_enabled unless its caller sent X-0G-Encrypted-Transit: preferred",
+			logger.Warn("tool loop: some tools cannot run; a sealed chat or messages request listing one of them, or attaching a file when file_parse is one, is refused with 501 tools_not_enabled unless its caller sent X-0G-Encrypted-Transit: preferred; with file_parse off, one with a file is served as without the loop",
 				"missing", toolsUnavailable)
 		default:
-			logger.Warn("tool loop: cannot run; a sealed chat or messages request listing a tool that is on, with no file part, is refused with 501 tools_not_enabled unless its caller sent X-0G-Encrypted-Transit: preferred",
+			logger.Warn("tool loop: cannot run; a sealed chat or messages request listing a tool that is on, or with file_parse on attaching a file, is refused with 501 tools_not_enabled unless its caller sent X-0G-Encrypted-Transit: preferred; with file_parse off, one with a file is served as without the loop",
 				"missing", toolsUnavailable)
 		}
 	}
@@ -589,6 +601,15 @@ func main() {
 	if toolLoop != nil && toolsUnavailable == "" && toolLimits.sharesAll(*maxInFlight) {
 		logger.Warn("the tool loop may take every sealed-inference slot: -tool-loop-max-inflight is not below -max-inflight",
 			"tool_loop_max_inflight", toolLimits.requests, "max_inflight", *maxInFlight)
+	}
+
+	if toolLoop != nil && toolsUnavailable == "" && toolLimits.oneCallerTakesAll() {
+		logger.Warn("one API key may take every tool loop slot: -tool-loop-max-per-caller is not below -tool-loop-max-inflight, or is 0 (no cap)",
+			"tool_loop_max_per_caller", toolLimits.perCaller, "tool_loop_max_inflight", toolLimits.requests)
+	}
+	if toolLoop != nil && toolsUnavailable == "" && toolLoop.On[toolloop.NameFileParse] && toolLimits.oneCallerTakesAllPDFs() {
+		logger.Warn("one API key may take every PDF slot of the tool loop: -tool-loop-max-pdf-per-caller is not below -tool-loop-max-pdf-inflight, or is 0 (no cap)",
+			"tool_loop_max_pdf_per_caller", toolLimits.pdfsPerCaller, "tool_loop_max_pdf_inflight", toolLimits.pdfs)
 	}
 
 	srv := &http.Server{
