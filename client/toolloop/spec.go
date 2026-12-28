@@ -119,6 +119,12 @@ func ListedTools(tools json.RawMessage) map[string]bool {
 // at a time: the entry passed to fn is reused for the next one, so what it
 // holds does not grow with the number of entries.
 func eachEntry(tools json.RawMessage, fn func(json.RawMessage)) (n int, list bool) {
+	return eachEntryUntil(tools, func(e json.RawMessage) bool { fn(e); return true })
+}
+
+// eachEntryUntil is eachEntry, ending at the entry fn returns false for: n does
+// not count that one, nor what follows.
+func eachEntryUntil(tools json.RawMessage, fn func(json.RawMessage) bool) (n int, list bool) {
 	if !json.Valid(tools) {
 		return 0, false
 	}
@@ -139,7 +145,9 @@ func eachEntry(tools json.RawMessage, fn func(json.RawMessage)) (n int, list boo
 			// Not reached: tools is valid JSON.
 			return n, false
 		}
-		fn(entry)
+		if !fn(entry) {
+			break
+		}
 		n++
 	}
 	return n, true
