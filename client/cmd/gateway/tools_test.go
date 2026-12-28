@@ -489,10 +489,11 @@ func TestComposeToolLoopDefaults(t *testing.T) {
 	}
 }
 
-// The first deploy to turn a tool on is Phala staging, with Web Search alone;
+// The first deploy to turn a tool on is Phala staging, with Web Search and
+// datetime;
 // mainnet and tapp turn none on until staging has been checked (design v3
 // K4). Every `tool:` entry of each deploy env file is listed.
-func TestDeployedSealListsTurnOnOnlyWebSearchOnStaging(t *testing.T) {
+func TestDeployedSealListsTurnToolsOnOnlyOnStaging(t *testing.T) {
 	var envs []string
 	for _, target := range []string{"phala", "tapp"} {
 		m, _ := filepath.Glob(filepath.Join("../../../deploy", target, "env", "*.env"))
@@ -521,7 +522,7 @@ func TestDeployedSealListsTurnOnOnlyWebSearchOnStaging(t *testing.T) {
 		}
 		want := []string(nil)
 		if filepath.ToSlash(p) == "../../../deploy/phala/env/staging.env" {
-			want = []string{"tool:web_search"}
+			want = []string{"tool:web_search", "tool:datetime"}
 		}
 		if !slices.Equal(tools, want) {
 			t.Errorf("%s: the seal list's tool entries are %v, want %v", p, tools, want)
