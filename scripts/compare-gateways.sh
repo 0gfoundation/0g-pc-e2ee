@@ -31,9 +31,17 @@
 #         signature is fetched and checked as -verify-responses does;
 #         TestToolLoopOnLeavesOtherRequestsAsOff is what they check of the
 #         requests it leaves).
-# Each must show no difference but the expected ones (gwcompare's expected:
-# the /v1/tools namespace, which the new build closes; and, in the tool pair,
-# those 501s).
+# Each must show no difference but those 501s, in the tool pair, and the ones a
+# change records (gwcompare's expected).
+#
+# A protocol change that the base and this checkout's mockupstream do not both
+# speak cannot be compared: its sealed cases are BROKEN whatever is listed.
+#
+# WHAT IT DOES NOT SHOW
+# The tool loop's answers, response verification, attestation and the on-chain
+# check, all off here; CORS; when the parts of a stream arrive; logs and
+# metrics. And both sides run against this checkout's mockupstream: a change to
+# it can hide what the same change does to the gateway, so read it by hand.
 #
 # A CHANGE THAT IS MEANT
 # CI runs this on every pull request (ci.yml, compare-gateways). One that means
@@ -42,15 +50,20 @@
 # new-tool), the cases, what the new build answers, the headers that change,
 # and in `why` the reason. The run then prints it as explained, and fails if it
 # is not there on a gateway named. Once merged, the base answers so too and the
-# entry explains nothing; it can go.
-# `expected` is not enough for what a case itself requires. Loosen that too, in
-# the same pull request, to take the old answer (this one's base) and the new
-# (every later one's): a base it does not take is BROKEN (exit 3), and this
-# pull request may pass without it. That is a scripted upstream status answered with
-# another (X-0G-Mock-Status, checkBaseline), a 5xx (mayFail), a dropped
-# connection (mayDrop), a request that must reach the router (forwarded), and
-# the unsealable model's way out in the clear (inClear), all in cases.go but
-# the check; and the 501s of the tool pair (notEnabledFor).
+# entry explains nothing: take it out in the next pull request that touches
+# `expected`, and at the latest in one that changes an answer it covers. Left
+# in, it passes in that pull request and fails every later one, on both sides
+# alike. (With it gone, a --base from before the change shows it as DIFFERS.)
+# `expected` is not enough for what a case itself requires; loosen that too, in
+# the same pull request:
+#   - of the base (checkBaseline): the scripted upstream status
+#     (X-0G-Mock-Status), no 5xx (mayFail), no dropped connection (mayDrop),
+#     the unsealable model's way out in the clear (inClear) or its refusal
+#     (refused). Take the old answer, this one's base, and the new, every later
+#     one's: a base it does not take is BROKEN (exit 3), and this pull request
+#     may pass without it.
+#   - of every gateway: that the request reaches the router (forwarded).
+#   - of the new one, in the tool pair: the 501s (notEnabledFor).
 #
 # USAGE
 #   ./scripts/compare-gateways.sh                 # base = merge-base with origin/main
@@ -201,8 +214,10 @@ if [ "$status" -eq 1 ]; then
 	echo "compare-gateways: each DIFFERS line above is an answer of this checkout's that is not the base's. One that" >&2
 	echo "this change means (not one already on main, with an older --base) goes in \`expected\`, with its reason, in" >&2
 	echo "client/cmd/gwcompare/main.go: see \"A CHANGE THAT IS MEANT\" in this script's header." >&2
+	echo "\"An expected difference is missing\" is the reverse: an entry there to remove or narrow." >&2
 elif [ "$status" -eq 3 ]; then
 	echo "compare-gateways: the base's answer to each BROKEN case above is not one to compare with. If a change already" >&2
-	echo "merged meant it, the case must follow: see \"A CHANGE THAT IS MEANT\" in this script's header." >&2
+	echo "merged meant it, the case must follow: see \"A CHANGE THAT IS MEANT\" in this script's header. If this one" >&2
+	echo "changes the protocol and mockupstream with it, the base cannot be compared with it." >&2
 fi
 exit "$status"

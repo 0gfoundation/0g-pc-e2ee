@@ -325,10 +325,11 @@ const autoPlainModel = "plain-model"
 
 // unsealableModel's one provider serves no encryption key (nothing answers
 // under its endpoint), so a gateway that seals the model has none to seal to,
-// and what it does with a caller's preferred shows.
+// and what it does with a caller's preferred shows. Its address is not a
+// supply line's, which the gateway drops without asking for a key.
 const (
 	unsealableModel   = "unsealable-model"
-	unsealableAddress = "0x00000000000000000000000000000000000000bb"
+	unsealableAddress = "0x20000000000000000000000000000000000000bb"
 )
 
 func (s *server) handleProviders(w http.ResponseWriter, r *http.Request) {

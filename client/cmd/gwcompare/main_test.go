@@ -133,6 +133,18 @@ func init() {
 	}}
 }
 
+// notFound reports whether r is the gateway's own 404 not_found: a 404 whose
+// error code is not_found and whose _0g.source is "gateway".
+func notFound(r record) bool {
+	if r.Status != http.StatusNotFound {
+		return false
+	}
+	body, _ := r.Body.(map[string]any)
+	e, _ := body["error"].(map[string]any)
+	src, _ := body["_0g"].(map[string]any)
+	return e["code"] == "not_found" && src["source"] == "gateway"
+}
+
 // An expected difference must be there, anchored to its answer: the
 // gateway's own 404 not_found, not any difference, and only on the gateway it
 // names. Where the baseline already answers so (a base that has the change),
@@ -437,17 +449,54 @@ func TestCheckBaselineInClear(t *testing.T) {
 	}
 }
 
-// Each unsealable case is a preferred caller's that lists a server tool, and is
-// spared the 501 a sealed request listing it gets: it must match the baseline.
-func TestUnsealableCases(t *testing.T) {
-	cs := unsealableCases("u")
-	if len(cs) != 12 {
-		t.Errorf("%d cases", len(cs))
+// A baseline that answers a request it is to refuse is not one to compare with.
+func TestCheckBaselineRefused(t *testing.T) {
+	c := tcase{refused: true}
+	transit := func(s string) map[string][]string {
+		return map[string][]string{"X-0g-Encrypted-Transit-Status": {s}}
 	}
-	for _, c := range cs {
-		if c.header["X-0G-Encrypted-Transit"] != "preferred" || c.loop || !c.inClear || !strings.Contains(c.body, `"model":"u"`) ||
-			!strings.Contains(c.body, `"tools":[{"type":"`) || notEnabledFor(c, false, true, nil) {
+	for _, tc := range []struct {
+		name string
+		r    record
+		ok   bool
+	}{
+		{"its provider's key answered 404", record{Status: 404, Header: transit("encrypted")}, true},
+		{"nothing to seal to", record{Status: 503, Header: transit("encrypted")}, true},
+		{"let out", record{Status: 200, Header: transit("plaintext")}, false},
+		{"let out, and an error", record{Status: 404, Header: transit("plaintext")}, false},
+		{"answered", record{Status: 200, Header: transit("encrypted")}, false},
+		{"does not say", record{Status: 404}, false},
+	} {
+		if why := checkBaseline(c, tc.r); (why == "") != tc.ok {
+			t.Errorf("%s: %q", tc.name, why)
+		}
+	}
+}
+
+// An unsealable case goes out in the clear for a preferred caller alone; any
+// other's is refused, and with a server tool on gets the 501.
+func TestUnsealableCases(t *testing.T) {
+	names, clear, plain := map[string]bool{}, 0, 0
+	for _, c := range unsealableCases("u") {
+		names[c.name] = true
+		if want := map[string]string{"chat": chatPath, "messages": messagesPath}[strings.Split(c.name, "/")[0]]; c.path != want ||
+			strings.Contains(c.name, "/stream/") != strings.Contains(c.body, `"stream":true`) {
+			t.Errorf("%s: sent to %s: %s", c.name, c.path, c.body)
+		}
+		preferred := c.header["X-0G-Encrypted-Transit"] == "preferred"
+		tool := strings.Contains(c.body, `"tools"`)
+		if preferred {
+			clear++
+		}
+		if !tool {
+			plain++
+		}
+		if c.inClear != preferred || c.refused == preferred || !strings.Contains(c.body, `"model":"u"`) ||
+			c.loop != (tool && !preferred) || notEnabledFor(c, false, true, nil) != (tool && !preferred) {
 			t.Errorf("%+v", c)
 		}
+	}
+	if len(names) != 48 || clear != 16 || plain != 12 {
+		t.Errorf("%d cases, %d preferred, %d with no tool", len(names), clear, plain)
 	}
 }

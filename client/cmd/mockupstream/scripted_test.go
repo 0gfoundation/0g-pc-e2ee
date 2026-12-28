@@ -327,7 +327,8 @@ func TestScriptedCatalogEcho(t *testing.T) {
 }
 
 // A preview for unsealable-model offers a provider whose key cannot be read;
-// one for any other model, providers whose key can.
+// one for any other model, providers whose key can. None has a supply line's
+// address, which a gateway drops without asking for its key.
 func TestUnsealableModel(t *testing.T) {
 	s, err := newServer(testConfig())
 	if err != nil {
@@ -342,6 +343,7 @@ func TestUnsealableModel(t *testing.T) {
 		}
 		var out struct {
 			Providers []struct {
+				Address  string `json:"address"`
 				Endpoint string `json:"endpoint"`
 			} `json:"providers"`
 		}
@@ -349,6 +351,9 @@ func TestUnsealableModel(t *testing.T) {
 		resp.Body.Close()
 		if err != nil || len(out.Providers) == 0 {
 			t.Fatalf("%s: %+v (%v)", model, out, err)
+		}
+		if a := out.Providers[0].Address; strings.HasPrefix(a, "0x00000000") {
+			t.Errorf("%s: its provider's address %s is a supply line's", model, a)
 		}
 		key, err := http.Get(out.Providers[0].Endpoint + "/v1/e2ee/pubkey")
 		if err != nil {
