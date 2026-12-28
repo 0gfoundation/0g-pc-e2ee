@@ -163,9 +163,10 @@ build): each model round and each search
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`).
 The answer, and an error after a call was answered, carry one `x_0g_trace` for the
-whole request, in the format of the router's own: the `request_id` of
-the last model round that was answered, the model rounds' `provider` and `provider_identity`, and in `billing` what the calls
-cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
+whole request, in the format of the router's own: the `request_id` of the last model
+round that was answered, the `provider` the gateway sealed the model rounds to (not the
+router's claim of who served them) and its `provider_identity`, and in `billing` what the
+calls cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
 micro-USD). A search's fee is part of `input_cost` and `total_cost`, and
 `web_search_cost` says how much of them it is. `billing` is all or nothing: it is left
 out when nothing was charged, when any call's cost is not known (one sent and never

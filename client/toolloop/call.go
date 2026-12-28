@@ -94,9 +94,11 @@ type Call struct {
 	// RequestID, TotalCost and Currency come from the router (Trace, and the
 	// answer's X-Request-ID when the trace names none).
 	RequestID, TotalCost, Currency string
-	// InputCost and OutputCost are the parts of a model round's TotalCost;
-	// Provider and ProviderIdentity are who the router says served it.
-	InputCost, OutputCost, Provider, ProviderIdentity string
+	// InputCost and OutputCost are the parts of a model round's TotalCost.
+	InputCost, OutputCost string
+	// Provider and ProviderIdentity are the provider a model round was sealed
+	// to, once a 200 came (SetProvider).
+	Provider, ProviderIdentity string
 	// AnswerID is the X-Request-ID header of the call's answer, which an
 	// error the call ends the request with carries (design v3 E11, E14, E15);
 	// not in the x_0g_trace.
@@ -145,7 +147,6 @@ func (c *Call) SetTrace(raw json.RawMessage) {
 	}
 	c.TotalCost, c.Currency = t.TotalCost, t.Currency
 	c.InputCost, c.OutputCost = t.InputCost, t.OutputCost
-	c.Provider, c.ProviderIdentity = t.Provider, t.ProviderIdentity
 	c.Trace, c.Billed = t.Present, t.Billed
 	c.NoBilling = t.Present && BillingAbsent(raw)
 }
@@ -160,13 +161,31 @@ type Trace struct {
 	// InputCost and OutputCost are as written when TotalCost is set and each
 	// has its shape, else "".
 	InputCost, OutputCost string
-	// Provider and ProviderIdentity are of a request id's shape, or "".
-	Provider, ProviderIdentity string
 	// Present: there was a trace; Billed: it had a billing that passed.
 	Present, Billed bool
 }
 
-// maxTraceID bounds a router request id, or a provider's name, passed on.
+// SetProvider records the provider the gateway sealed the call to and pinned it
+// to: its address, and its identity, nil when the router named none to pin. The
+// address is never the one trace, the router's, says: nothing authenticates
+// that. An identity the router did not name before is taken from trace (it names
+// its default, "0g", only there), if trace is about the same address.
+func (c *Call) SetProvider(address string, identity *string, trace json.RawMessage) {
+	c.Provider = address
+	if identity != nil {
+		c.ProviderIdentity = *identity
+		return
+	}
+	var t struct {
+		Provider         string `json:"provider"`
+		ProviderIdentity string `json:"provider_identity"`
+	}
+	if json.Unmarshal(trace, &t) == nil && address != "" && strings.EqualFold(t.Provider, address) {
+		c.ProviderIdentity = SafeRequestID(t.ProviderIdentity)
+	}
+}
+
+// maxTraceID bounds a router request id, or a provider's identity, passed on.
 const maxTraceID = 128
 
 // maxTraceCost bounds a total_cost, in characters (design v3 L6): a longer
@@ -190,12 +209,9 @@ func ReadTrace(raw json.RawMessage) Trace {
 		return Trace{}
 	}
 	out := Trace{Present: true}
-	safe := func(name string) string {
-		var v string
-		_ = json.Unmarshal(t[name], &v)
-		return SafeRequestID(v)
-	}
-	out.RequestID, out.Provider, out.ProviderIdentity = safe("request_id"), safe("provider"), safe("provider_identity")
+	var id string
+	_ = json.Unmarshal(t["request_id"], &id)
+	out.RequestID = SafeRequestID(id)
 	var b struct {
 		InputCost  any `json:"input_cost"`
 		OutputCost any `json:"output_cost"`
@@ -268,10 +284,10 @@ type summaryBilling struct {
 }
 
 // Summary is x_0g_trace for a request that made calls, or nil when none was
-// answered: the last answered model round's request id, the model rounds'
-// provider (one: later rounds are pinned to round 1's), and what the calls
-// cost together, when that is known (billingOf). All of it is the router's own
-// report, which the gateway cannot verify.
+// answered: the last answered model round's request id, the provider the model
+// rounds were sealed to (one: later rounds are pinned to round 1's), and what
+// the calls cost together, when that is known (billingOf). The id and the costs
+// are the router's own report, which the gateway cannot verify.
 func Summary(calls []Call) any {
 	var s summary
 	answered := false

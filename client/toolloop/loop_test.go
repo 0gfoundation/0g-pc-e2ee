@@ -867,12 +867,16 @@ func TestCallChargeAndListing(t *testing.T) {
 
 // billedTrace is a router trace of one call, its costs in cur.
 func billedTrace(id, in, out, total, cur string) string {
-	return fmt.Sprintf(`{"request_id":%q,"provider":"0xp","provider_identity":"who","billing":{"input_cost":%q,"output_cost":%q,"total_cost":%q,"currency":%q}}`, id, in, out, total, cur)
+	return fmt.Sprintf(`{"request_id":%q,"provider":"0xrouter","provider_identity":"the router's","billing":{"input_cost":%q,"output_cost":%q,"total_cost":%q,"currency":%q}}`, id, in, out, total, cur)
 }
 
-// tracedCall is an answered call of kind that ended in st, with the router's trace.
+// tracedCall is an answered call of kind that ended in st, with the router's
+// trace; a model round's names the provider it was sealed to, a tool call's none.
 func tracedCall(kind string, st State, trace string) Call {
 	c := Call{Kind: kind, Round: 1, State: st, Sent: true, Answered: true}
+	if kind == KindModel {
+		c.Provider, c.ProviderIdentity = "0xp", "who"
+	}
 	c.SetTrace(json.RawMessage(trace))
 	return c
 }
@@ -897,7 +901,8 @@ func TestSetTrace(t *testing.T) {
 		`{"request_id":"r","billing":null}`: {RequestID: "r", NoBilling: true},
 		`{"request_id":"r","billing":"x"}`:  {RequestID: "r"},
 		// Printable ASCII, the space included, of at most 128 bytes.
-		`{"request_id":"an id ~","provider":"0xp","provider_identity":"who"}`:       {RequestID: "an id ~", Provider: "0xp", ProviderIdentity: "who", NoBilling: true},
+		// The provider it names is not kept: the gateway's own is (Call.Provider).
+		`{"request_id":"an id ~","provider":"0xp","provider_identity":"who"}`:       {RequestID: "an id ~", NoBilling: true},
 		`{"request_id":"bad\tid","provider":"\u007f","provider_identity":"\u00e9"}`: {NoBilling: true},
 		`{"request_id":"` + strings.Repeat("a", 128) + `"}`:                         {RequestID: strings.Repeat("a", 128), NoBilling: true},
 		`{"request_id":"` + strings.Repeat("a", 129) + `"}`:                         {NoBilling: true},
@@ -915,8 +920,34 @@ func TestSetTrace(t *testing.T) {
 	}
 }
 
-// What a request's x_0g_trace says: the last answered round's id, the rounds'
-// provider, and what its calls cost together, all or nothing.
+// The address is the gateway's own; the identity too, or the router's word when
+// it named none to pin and its trace is about that address.
+func TestSetProvider(t *testing.T) {
+	pinned, none := "aliyun", ""
+	const same, other = `{"provider":"0xAB","provider_identity":"0g"}`, `{"provider":"0xcd","provider_identity":"0g"}`
+	for _, tc := range []struct {
+		name, address string
+		identity      *string
+		trace, want   string
+	}{
+		{"pinned", "0xab", &pinned, same, "aliyun"},
+		{"pinned, empty", "0xab", &none, same, ""},
+		{"not named before", "0xab", nil, same, "0g"},
+		{"a trace of another provider", "0xab", nil, other, ""},
+		{"no trace", "0xab", nil, ``, ""},
+		{"no 200 came", "", nil, `{"provider_identity":"0g"}`, ""},
+		{"an identity not of its shape", "0xab", nil, `{"provider":"0xab","provider_identity":"a\tb"}`, ""},
+	} {
+		var c Call
+		c.SetProvider(tc.address, tc.identity, json.RawMessage(tc.trace))
+		if c.Provider != tc.address || c.ProviderIdentity != tc.want {
+			t.Errorf("%s: %q %q, want %q", tc.name, c.Provider, c.ProviderIdentity, tc.want)
+		}
+	}
+}
+
+// What a request's x_0g_trace says: the last answered round's id, the provider
+// the rounds were sealed to (never the router's claim), and what its calls cost together, all or nothing.
 func TestSummary(t *testing.T) {
 	model := tracedCall(KindModel, SM4, billedTrace("m1", "7", "3", "10", "usd"))
 	last := tracedCall(KindModel, SM4, billedTrace("m2", "70", "30", "100", "usd"))

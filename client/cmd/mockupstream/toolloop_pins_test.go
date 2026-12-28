@@ -325,7 +325,7 @@ func TestToolLoopTraceTotals(t *testing.T) {
 						continue
 					}
 					tr, _ := decode(t, []byte(d))["x_0g_trace"].(map[string]any)
-					if got, _ := json.Marshal(tr["billing"]); string(got) != tc.want || tr["provider"] != mockTraceProvider {
+					if got, _ := json.Marshal(tr["billing"]); string(got) != tc.want || tr["provider"] != tp.to(path)[0].header.Get("X-0G-Provider-Address") {
 						t.Errorf("%s %s stream %v: trace %v, want billing %s", tc.name, path, stream, tr, tc.want)
 					}
 				}

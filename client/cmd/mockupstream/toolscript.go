@@ -213,7 +213,8 @@ const (
 	mockSearchFee   = 20000
 )
 
-// The provider a scripted round's trace names.
+// The provider a scripted round's trace names: not the one that served it, so
+// a test sees that the loop's own trace does not repeat it.
 const (
 	mockTraceProvider = "0x00000000000000000000000000000000000000aa"
 	mockTraceIdentity = "mock-identity"

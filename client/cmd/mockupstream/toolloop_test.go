@@ -467,9 +467,15 @@ func TestToolLoopSearchThenAnswer(t *testing.T) {
 			t.Errorf("%s: calls %q", tc.path, got)
 		}
 		ids := callIDs(tp)
+		// The provider is the one the round was pinned to, not the one the
+		// router's trace names (mockTraceProvider).
+		pinned := tp.to(tc.path)[0].header.Get("X-0G-Provider-Address")
+		if pinned == "" || pinned == mockTraceProvider {
+			t.Errorf("%s: pinned to %q", tc.path, pinned)
+		}
 		trace, _ := json.Marshal(body["x_0g_trace"])
 		if want := `{"billing":{"currency":"usd","input_cost":"21400","output_cost":"600","total_cost":"22000","web_search_cost":"20000"},` +
-			`"provider":"` + mockTraceProvider + `","provider_identity":"` + mockTraceIdentity + `","request_id":"` + ids[len(ids)-1] + `"}`; len(ids) != 3 || string(trace) != want {
+			`"provider":"` + pinned + `","request_id":"` + ids[len(ids)-1] + `"}`; len(ids) != 3 || string(trace) != want {
 			t.Errorf("%s: trace\n%s\nwant\n%s", tc.path, trace, want)
 		}
 		if _, ok := body["x_0g_tools"]; ok {
@@ -884,6 +890,9 @@ func TestToolLoopPinsTheProviderIdentity(t *testing.T) {
 			if !tc.change {
 				if resp.StatusCode != http.StatusOK {
 					t.Fatalf("got %d %s", resp.StatusCode, raw)
+				}
+				if tr, _ := decode(t, raw)["x_0g_trace"].(map[string]any); tr["provider_identity"] != "aliyun" {
+					t.Errorf("x_0g_trace %v, want the identity the rounds were pinned to", tr)
 				}
 				return
 			}

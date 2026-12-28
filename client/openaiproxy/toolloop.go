@@ -1144,6 +1144,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			// named, its request_id kept, as any answer is.
 			call := classifyRound(callerCtx, runCtx, err, sent.Load(), meta, chatStream, usageSeen)
 			call.AnswerID = headerRequestID(meta)
+			call.SetProvider(meta.Provider, meta.RouterProviderIdentity, meta.Trace)
 			if decodeErr != nil && call.State == toolloop.SM4 {
 				call.State = toolloop.SM7
 				err = decodeErr
