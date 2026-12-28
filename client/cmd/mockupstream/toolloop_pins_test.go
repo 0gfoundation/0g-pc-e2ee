@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -227,7 +228,8 @@ func TestToolLoopFrameRefusedAfterTheUsageChunk(t *testing.T) {
 }
 
 // L4: a completed request's access-log line names its last model round: its
-// status and its router request id, as x_0g_trace names it.
+// status and its router request id, as x_0g_trace names it; and the ids of all
+// its calls, once each, as each is a charge at the router.
 func TestToolLoopAccessLogOfACompletedRequest(t *testing.T) {
 	gw, tp, lines := loggedLoopGateway(t, loopOpts{}, nil)
 	req, _ := http.NewRequest(http.MethodPost, gw.URL()+endpoint.Chat.Path, strings.NewReader(chatBody(searchIn(1, "q"), searchTool)))
@@ -249,8 +251,8 @@ func TestToolLoopAccessLogOfACompletedRequest(t *testing.T) {
 	if len(ls) != 1 {
 		t.Fatalf("lines %v", ls)
 	}
-	if l := ls[0]; l["upstream_status"] != 200.0 || l["router_request_id"] != ids[2] || l["tool_request_ids"] != nil {
-		t.Errorf("line %v, want round 2's id %q", l, ids[2])
+	if l := ls[0]; l["upstream_status"] != 200.0 || l["router_request_id"] != ids[2] || !reflect.DeepEqual(l["tool_request_ids"], []any{ids[0], ids[1], ids[2]}) {
+		t.Errorf("line %v, want round 2's id and all of %q", l, ids)
 	}
 }
 

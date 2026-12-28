@@ -1215,7 +1215,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 
 	if err == nil {
 		lr.result, lr.failure = metrics.ToolLoopCompleted, ""
-		noteLoopOutcome(ctx, lastOf(res.Calls, toolloop.KindModel), nil)
+		noteLoopOutcome(ctx, lastOf(res.Calls, toolloop.KindModel), res.Calls)
 		writeLoopAnswer(callerCtx, w, f, out, cs, res, lr)
 		if lr.result == metrics.ToolLoopCompleted {
 			// Counted once the answer went out: one that could not be

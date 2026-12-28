@@ -1405,8 +1405,8 @@ func TestToolLoopAccessLog(t *testing.T) {
 	if len(ids) != 2 || first["upstream_status"] != 200.0 || first["router_request_id"] == "" {
 		t.Errorf("failed request's line: %s", lines[0])
 	}
-	if second := decode(t, []byte(lines[1])); second["tool_request_ids"] != nil {
-		t.Errorf("a completed request lists ids: %s", lines[1])
+	if ids, _ := decode(t, []byte(lines[1]))["tool_request_ids"].([]any); len(ids) != 3 {
+		t.Errorf("completed request's line: %s", lines[1])
 	}
 }
 

@@ -175,7 +175,8 @@ no `billing` cost nothing. The router's `total_cost_usd_micro` and its separate 
 other than the search's are not in it. A whole answer has `x_0g_trace` at its top level; a chat
 stream, in its last chunk before `[DONE]`, whose `choices` is empty and which carries
 the `usage` too when asked for; a messages stream, in its `message_delta`. The calls are
-not listed one by one. A search result whose link is not an `http` or
+not listed one by one: the access log has the request id of each that was answered
+(`tool_request_ids`), to match the router's charges by. A search result whose link is not an `http` or
 `https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
 dropped, or a time limit ran out before its status came) may have been charged, and so makes
 a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for

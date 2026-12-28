@@ -313,9 +313,9 @@ type requestLog struct {
 	// a call whose failure went to the model as its result is in no other
 	// field, and may have been charged (ST4, ST8).
 	toolFailures []map[string]any
-	// toolRequestIDs are the router request ids of every call a tool-loop
-	// request listed, kept when it failed after something may have been
-	// charged (design v3 L4): ids only, for reconciling with the router.
+	// toolRequestIDs are the router request ids of every call of a tool-loop
+	// request that was answered, completed or failed, once something may have
+	// been charged (design v3 L4): ids only, for reconciling with the router.
 	toolRequestIDs []string
 }
 
@@ -592,8 +592,11 @@ func noteLoopFailure(ctx context.Context, code string) {
 
 // noteLoopOutcome records what decided a tool-loop request (design v3 L4):
 // the status and router request id of decisive, its last model round when it
-// completed or the call it failed with; and, when calls are given (it failed)
-// and one may have been charged, the request id of every call listed.
+// completed or the call it failed with; and, when one of calls may have been
+// charged, the request id of every call the router answered: the answer's
+// x_0g_trace names only one, and each is a charge of its own at the router.
+// Called again for a request (its answer could not be written), it replaces
+// what it recorded.
 func noteLoopOutcome(ctx context.Context, decisive *toolloop.Call, calls []toolloop.Call) {
 	l := logFrom(ctx)
 	if l == nil {
@@ -605,6 +608,7 @@ func noteLoopOutcome(ctx context.Context, decisive *toolloop.Call, calls []tooll
 	if toolloop.ChargeOf(calls) == toolloop.ChargeNone {
 		return
 	}
+	l.toolRequestIDs = nil
 	for _, c := range calls {
 		if c.Listed() && c.RequestID != "" {
 			l.toolRequestIDs = append(l.toolRequestIDs, c.RequestID)
