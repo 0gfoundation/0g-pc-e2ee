@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -183,7 +184,7 @@ func TestClassifyTool(t *testing.T) {
 		if c.State != tc.state || (c.State == toolloop.ST5) != (err == nil) {
 			t.Errorf("%s: %s %v", tc.name, c.State, err)
 		}
-		if c.State == toolloop.ST5 && (c.Units == nil || !c.Answered) {
+		if c.State == toolloop.ST5 && !c.Answered {
 			t.Errorf("%s: %+v", tc.name, c)
 		}
 	}
@@ -405,13 +406,24 @@ func TestFailedCostPastFloatRangeIsUnknown(t *testing.T) {
 	}
 	unknown := `tool_loop_failed_cost_unknown_calls_total{kind="web-search"}`
 	before := metric(unknown)
-	units := int64(1)
 	lr := &loopRun{format: metrics.ToolFormatChat, result: metrics.ToolLoopFailedResult, failure: "E14", round: 1,
-		calls: []toolloop.Call{{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST6, Sent: true, Answered: true, Units: &units,
+		calls: []toolloop.Call{{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST6, Sent: true, Answered: true,
 			Billed: true, Currency: "0g", TotalCost: "1" + strings.Repeat("0", 400)}}}
 	lr.count()
 	if got := metric(unknown) - before; got != 1 {
 		t.Errorf("unknown cost counted %v times, want 1", got)
+	}
+	// A trace with no billing: a search that cost nothing, but a model round the
+	// router could not price.
+	unknownModel := `tool_loop_failed_cost_unknown_calls_total{kind="model"}`
+	before, beforeModel := metric(unknown), metric(unknownModel)
+	lr.calls = []toolloop.Call{
+		{Kind: toolloop.ToolWebSearch, State: toolloop.ST6, Sent: true, Answered: true, Trace: true, NoBilling: true},
+		{Kind: toolloop.KindModel, State: toolloop.SM4, Sent: true, Answered: true, Trace: true, NoBilling: true},
+	}
+	lr.count()
+	if s, m := metric(unknown)-before, metric(unknownModel)-beforeModel; s != 0 || m != 1 {
+		t.Errorf("with no billing: search unknown +%v, model unknown +%v, want 0 and 1", s, m)
 	}
 }
 
@@ -494,6 +506,27 @@ func TestNoteLoopOutcomeLogsListedCallsOnly(t *testing.T) {
 	noteLoopOutcome(r.Context(), &calls[1], calls)
 	if strings.Join(rl.toolRequestIDs, ",") != "listed" {
 		t.Errorf("logged %v", rl.toolRequestIDs)
+	}
+	// Set, not added to, when the outcome is noted again.
+	noteLoopOutcome(r.Context(), &calls[1], calls)
+	line := func() string { return fmt.Sprint(rl.appendAttrs(nil, r, http.Header{})) }
+	if !strings.Contains(line(), "tool_calls_without_id=1") {
+		t.Errorf("line %s", line())
+	}
+	// One answered with no id counts, and one that panicked (not marked sent);
+	// one never sent, or refused, does not.
+	noteLoopOutcome(r.Context(), &calls[0], []toolloop.Call{calls[0],
+		{Kind: toolloop.ToolWebSearch, State: toolloop.ST4, Sent: true, Answered: true},
+		{Kind: toolloop.ToolWebSearch, State: toolloop.ST8},
+		{Kind: toolloop.ToolWebSearch, State: toolloop.ST2},
+		{Kind: toolloop.ToolWebSearch, State: toolloop.ST8a},
+		{Kind: toolloop.ToolWebSearch, State: toolloop.ST3, Sent: true, Answered: true}})
+	if !strings.Contains(line(), "tool_calls_without_id=2") {
+		t.Errorf("line %s", line())
+	}
+	noteLoopOutcome(r.Context(), &calls[0], calls[:1])
+	if strings.Contains(line(), "tool_calls_without_id") {
+		t.Errorf("line %s", line())
 	}
 }
 

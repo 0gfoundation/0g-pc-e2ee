@@ -448,10 +448,8 @@ func (st *state) search(ctx context.Context, round, seq int, q string) (result, 
 		if p, state, why := parseSearchOutput(out); state != ST5 {
 			// Verified, charged, and not shaped as web-search's (design v3
 			// ST7, D4, E15) or past its bounds (F13: ST6, E14): the request
-			// ends. Its units are dropped though it was charged: a call has
-			// units for a usable answer only, and the charge is the state's
-			// (S2).
-			c.State, c.Units = state, nil
+			// ends. The charge is the state's (S2).
+			c.State = state
 			err = fmt.Errorf("web-search output: %s", why)
 			st.refused(RefusalInvalidOutput)
 		} else {

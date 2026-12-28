@@ -163,9 +163,10 @@ build): each model round and each search
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
 sent `preferred`: see the end of this section).
-The answer, and an error body (not a stream's error frame, below) after a call was answered, carry one `x_0g_trace` for the
+The answer, and an error body (not a stream's error frame, below) once a call was answered or may have been charged, carry one `x_0g_trace` for the
 whole request, in the format of the router's own: the `request_id` of the last model
-round that was answered, the `provider` the gateway sealed the model rounds to (not the
+round that was answered, `request_ids`, those of the answered calls in order (the router
+lists what it charged for a call under its id; one that cost nothing is there too), the `provider` the gateway sealed the model rounds to (not the
 router's claim of who served them; left out when round 1 got no `200`) and its
 `provider_identity` (the router's word: from before the round, or else from the round's
 own trace if that names the same provider), and in `billing` what the
@@ -174,14 +175,18 @@ micro-USD). A search's fee is part of `input_cost` and `total_cost`, and
 `web_search_cost` says how much of them it is. `billing` is all or nothing: it is left
 out when nothing was charged, when any call's cost is not known (one sent and never
 answered, one that may have been charged, a model round the router gave no `billing`
-for), and when the calls were charged in two currencies. So a missing
-`billing` does not say that the request was free. A search whose own trace has
+for), and when the calls were charged in two currencies. When something
+was or may have been charged but no total can be given, two currencies included,
+`billing_unknown` is `true`, and is all there is when no call was answered; an `x_0g_trace` with
+neither says that nothing was charged. An error frame, with no `x_0g_trace`, says nothing of the cost. A search whose own trace has
 no `billing` cost nothing. The router's `total_cost_usd_micro` and its separate fees
 other than the search's are not in it. A whole answer has `x_0g_trace` at its top level; a chat
 stream, in its last chunk before `[DONE]`, whose `choices` is empty and which carries
 the `usage` too when asked for; a messages stream, in its `message_delta`. The calls are
-not listed one by one: when any may have been charged, the access log has the
-request id of each that was answered (`tool_request_ids`), to match the router's charges by. A search result whose link is not an `http` or
+not listed with their costs. When any may have been charged, the access log has the
+same ids (`tool_request_ids`), to match the router's charges by, and how many more calls
+may have been charged under an id the gateway does not know (`tool_calls_without_id`):
+never answered, or answered without one. A search result whose link is not an `http` or
 `https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
 dropped, or a time limit ran out before its status came) may have been charged, and so makes
 a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for

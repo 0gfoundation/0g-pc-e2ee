@@ -475,7 +475,7 @@ func TestToolLoopSearchThenAnswer(t *testing.T) {
 		}
 		trace, _ := json.Marshal(body["x_0g_trace"])
 		if want := `{"billing":{"currency":"usd","input_cost":"21400","output_cost":"600","total_cost":"22000","web_search_cost":"20000"},` +
-			`"provider":"` + pinned + `","request_id":"` + ids[len(ids)-1] + `"}`; len(ids) != 3 || string(trace) != want {
+			`"provider":"` + pinned + `","request_id":"` + ids[len(ids)-1] + `","request_ids":["` + strings.Join(ids, `","`) + `"]}`; len(ids) != 3 || string(trace) != want {
 			t.Errorf("%s: trace\n%s\nwant\n%s", tc.path, trace, want)
 		}
 		if _, ok := body["x_0g_tools"]; ok {
@@ -1038,8 +1038,8 @@ func TestToolLoopModelRoundFailures(t *testing.T) {
 	}
 }
 
-// A committed stream's failure is an error frame in the router's shape, the
-// calls listed, no [DONE] (E2).
+// A committed stream's failure is an error frame in the router's shape, with no
+// x_0g_trace and no [DONE] (E2).
 func TestToolLoopStreamErrorAfterCommit(t *testing.T) {
 	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
 		gw, tp := loopGateway(t, loopOpts{})
@@ -1149,7 +1149,7 @@ func TestToolLoopCallerGone(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if ids, _ := line["tool_request_ids"].([]any); line["status"] != 499.0 || len(ids) != 1 {
+	if ids, _ := line["tool_request_ids"].([]any); line["status"] != 499.0 || len(ids) != 1 || line["tool_calls_without_id"] != 1.0 {
 		t.Errorf("log line %v", line)
 	}
 }
@@ -1760,8 +1760,8 @@ func TestToolLoopSearchOutputAtItsBounds(t *testing.T) {
 
 // T1, T2, E13: the loop's deadline running out while a model round waits for
 // its answer is the request's time (504 tool_loop_timeout), not the round's
-// own failure to answer (E12); the round, sent and unanswered, is not listed
-// and may have been charged.
+// own failure to answer (E12); the round, sent and unanswered, has no id
+// and may have been charged, which the x_0g_trace says.
 func TestToolLoopDeadlineInAModelRound(t *testing.T) {
 	defer openaiproxy.SetLoopLimitsForTest(200*time.Millisecond, 200*time.Millisecond)()
 	for _, tc := range []struct{ path, body string }{
@@ -1782,8 +1782,8 @@ func TestToolLoopDeadlineInAModelRound(t *testing.T) {
 		if resp.StatusCode != http.StatusGatewayTimeout || e["code"] != "tool_loop_timeout" || resp.Header.Get("X-Should-Retry") != "false" {
 			t.Errorf("%s %s: %d %v %s", tc.path, tc.body, resp.StatusCode, resp.Header, raw)
 		}
-		if _, ok := body["x_0g_trace"]; ok {
-			t.Errorf("%s: lists %s", tc.path, raw)
+		if trace, _ := json.Marshal(body["x_0g_trace"]); string(trace) != `{"billing_unknown":true}` {
+			t.Errorf("%s: %s", tc.path, raw)
 		}
 	}
 }
@@ -1872,7 +1872,7 @@ func (p *panickingWriter) Write(b []byte) (int, error) {
 }
 
 // E18, L4: a panic of serveLoop's own (here, writing a completed answer) is
-// recovered there: 500 gateway_error, the calls listed and X-Should-Retry:
+// recovered there: 500 gateway_error, x_0g_trace and X-Should-Retry:
 // false, counted as E18 in the round it was in, and logged with the ids of
 // the calls that may have been charged.
 func TestToolLoopRecoversItsOwnPanic(t *testing.T) {

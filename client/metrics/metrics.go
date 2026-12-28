@@ -734,9 +734,9 @@ func ToolLoopFailedCall(kind, charge, currency string, cost float64) {
 	toolLoopFailedCost.WithLabelValues(kind, currency).Add(cost)
 }
 
-// ToolLoopFailedFreeCall counts one call of such a request whose router trace
-// had no billing at all: the router writes one only when there was something
-// to charge, so it cost nothing (design v3 L7), which is not a cost unknown.
+// ToolLoopFailedFreeCall counts one tool call of such a request whose router
+// trace had no billing at all: it cost nothing (toolloop.Call.Free), which is
+// not a cost unknown.
 func ToolLoopFailedFreeCall(kind, charge string) {
 	toolLoopFailedCalls.WithLabelValues(inSet(toolKinds, kind), inSet(toolCharges, charge)).Inc()
 }
