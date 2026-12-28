@@ -118,6 +118,10 @@ type tcase struct {
 	// inClear: the baseline sends the request in the clear because no provider
 	// can be sealed to (checkBaseline), else the case tests nothing.
 	inClear bool
+	// refused: the baseline answers the request with an error, sent nowhere in
+	// the clear, because no provider can be sealed to and its caller permitted
+	// nothing else (checkBaseline).
+	refused bool
 	// serverTool is the server tool a sealed request lists, as spelled
 	// ("0g:web_fetch"), "" for none, or for a preferred caller's, which gets
 	// no 501 (notEnabledFor).
@@ -206,31 +210,10 @@ const (
 	newToolGateway = "new-tool"
 )
 
-var expected = []expectation{{
-	gateway: regexp.MustCompile(`^(` + newGateway + `|` + newStarGateway + `|` + newToolGateway + `)$`),
-	cas:     regexp.MustCompile(`^tools/(run|web-search|catalog-slash|catalog-post|catalog-delete|encoded)$`),
-	answers: notFound,
-	answer:  "404 with error code not_found, from the gateway",
-	// The headers of the router's answer, and of the gateway's forwarding of
-	// it, which a refusal that forwards nothing does not have.
-	headers: map[string]bool{"Content-Type": true, "X-Content-Type-Options": true, "X-0g-E2ee": true,
-		"X-0g-Encrypted-Transit-Status": true, "X-0g-Mock-Echo": true, "X-0g-Params-Ignored": true,
-		"X-Ratelimit-Remaining-Requests": true, "X-Request-Id": true, "Zg-Res-Key": true},
-	why: "the gateway serves no tool endpoint (contract v2 §1): a request in /v1/tools other than GET or HEAD " +
-		"of exactly /v1/tools is its own 404 not_found (cmd/gateway toolsGuard), where the baseline forwarded it to the router",
-}}
-
-// notFound reports whether r is the gateway's own 404 not_found: a 404 whose
-// error code is not_found and whose _0g.source is "gateway".
-func notFound(r record) bool {
-	if r.Status != http.StatusNotFound {
-		return false
-	}
-	body, _ := r.Body.(map[string]any)
-	e, _ := body["error"].(map[string]any)
-	src, _ := body["_0g"].(map[string]any)
-	return e["code"] == "not_found" && src["source"] == "gateway"
-}
+// expected are the changes on purpose of the change under test. One already on
+// main explains nothing and is to be taken out
+// (scripts/compare-gateways.sh, "A CHANGE THAT IS MEANT").
+var expected []expectation
 
 // Exit statuses.
 const (
@@ -393,7 +376,7 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 			}
 			if missing := missingExpected(g.name, c.name, base, recs[g.name]); len(missing) > 0 && !(c.loop && on[g.name]) {
 				failed++
-				fmt.Fprintf(stdout, "DIFFERS   %-40s %s: an expected difference is missing\n", c.name, g.name)
+				fmt.Fprintf(stdout, "DIFFERS   %-40s %s: an expected difference is missing (if this answer changed again on purpose, the entry in `expected` is out of date: remove or narrow it)\n", c.name, g.name)
 				for _, why := range missing {
 					fmt.Fprintf(stdout, "            %s\n", why)
 				}
@@ -538,7 +521,8 @@ const transitReason = "X-0g-Encrypted-Transit-Reason"
 // or "": a scripted error case must get the status it scripted, any other
 // case no 5xx, unless it is expected to (mayFail), and a body read to its end,
 // unless the upstream drops it (mayDrop). A case about the way out in the
-// clear (inClear) must have gone that way.
+// clear (inClear) must have gone that way, and one that is to be refused
+// (refused) must have been.
 func checkBaseline(c tcase, base record) string {
 	if base.ReadError != "" && !c.mayDrop {
 		return fmt.Sprintf("its body could not be read (%s)", base.ReadError)
@@ -546,6 +530,12 @@ func checkBaseline(c tcase, base record) string {
 	if want := c.header["X-0G-Mock-Status"]; want != "" {
 		if strconv.Itoa(base.Status) != want {
 			return fmt.Sprintf("answered %d where the upstream scripted %s", base.Status, want)
+		}
+		return ""
+	}
+	if c.refused {
+		if transit := base.Header["X-0g-Encrypted-Transit-Status"]; base.Status < 400 || !slices.Equal(transit, []string{"encrypted"}) {
+			return fmt.Sprintf("answered %d, transit status %q, want an error and encrypted: its caller did not permit the clear", base.Status, transit)
 		}
 		return ""
 	}
