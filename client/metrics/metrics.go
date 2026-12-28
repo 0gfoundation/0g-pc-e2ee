@@ -582,6 +582,7 @@ const (
 	ToolCallSuccess     = "success"
 	ToolCallToolError   = "tool_error"
 	ToolCallLinkRefused = "link_refused"
+	ToolCallPageUnread  = "page_unread" // a web fetch answered that the page could not be read
 	ToolCallBusy        = "busy"
 	ToolCallFailed      = "failed"
 
@@ -617,7 +618,7 @@ const (
 var (
 	toolKinds       = labelSet(ToolKindModel, ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
 	toolOnlyKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
-	toolOutcomes    = labelSet(ToolCallSuccess, ToolCallToolError, ToolCallLinkRefused, ToolCallBusy, ToolCallFailed)
+	toolOutcomes    = labelSet(ToolCallSuccess, ToolCallToolError, ToolCallLinkRefused, ToolCallPageUnread, ToolCallBusy, ToolCallFailed)
 	toolResults     = labelSet(ToolLoopCompleted, ToolLoopFailedResult, ToolLoopClientGone, ToolLoopPlaintext, ToolLoopShedResult, ToolLoopRejected, ToolLoopMisconfigured)
 	toolCharges     = labelSet(ToolChargeCharged, ToolChargeMaybe)
 	toolFormats     = labelSet(ToolFormatChat, ToolFormatMessages)
@@ -665,7 +666,7 @@ var (
 	toolLoopCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_calls_total",
 		Help: "Tool calls the tool loop made, by tool (web-search|web-fetch|file-parse), outcome " +
-			"(success|tool_error|link_refused|busy|failed) and model round (0 for files).",
+			"(success|tool_error|link_refused|page_unread|busy|failed) and model round (0 for files).",
 	}, []string{"tool", "outcome", "round"})
 	toolLoopResults = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_results_total",

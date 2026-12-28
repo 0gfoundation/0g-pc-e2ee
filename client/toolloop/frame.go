@@ -197,18 +197,19 @@ type ChatStream struct {
 // 2xx body as read from the router, sealed (core.WithResponseLimit).
 const MaxRoundBytes = 16 << 20
 
-// MaxRoundToolCalls bounds the distinct tool-call indexes of a streamed chat
-// round (design v3 L5): each one is a call the loop assembles and holds, even
-// one whose fragments carry nothing but the index.
+// MaxRoundToolCalls bounds a round's tool calls (design v3 L5): a buffered
+// round's (CheckRound), and the distinct tool-call indexes of a streamed chat
+// one, each of which is a call the loop assembles and holds, even one whose
+// fragments carry nothing but the index.
 const MaxRoundToolCalls = 64
 
 // maxFrameField bounds the first frame's id and model (design v3 L5), which
 // every chunk of the stream is given.
 const maxFrameField = 256
 
-// ErrRoundRefused is a streamed round's 200 the loop cannot use (design v3
-// L5, F4: SM7, or SM5 once its usage chunk came; E11): past its bounds, or a
-// frame it cannot take. Every error of Frame is one but three: its Emit's,
+// ErrRoundRefused is a round's 200 the loop cannot use (design v3
+// L5, F4: SM7, or SM5 once a stream's usage chunk came; E11): past its bounds,
+// or a frame it cannot take. Every error of Frame is one but three: its Emit's,
 // returned as it is; a ChatStream without Emit; and a chunk that does not
 // encode, which a frame decoded from JSON never makes.
 var ErrRoundRefused = errors.New("the model round cannot be used")
@@ -217,9 +218,36 @@ var ErrRoundRefused = errors.New("the model round cannot be used")
 // one ErrRoundRefused.
 var ErrProviderError = fmt.Errorf("%w: the provider reported an error", ErrRoundRefused)
 
-// ErrRoundTooLarge is a streamed round past MaxRoundBytes, or past
+// ErrRoundTooLarge is a streamed round past MaxRoundBytes, or a round past
 // MaxRoundToolCalls tool calls: one ErrRoundRefused.
 var ErrRoundTooLarge = fmt.Errorf("%w: it is larger than the gateway takes", ErrRoundRefused)
+
+// CheckRound refuses (ErrRoundTooLarge) a buffered round's answer of more than
+// MaxRoundToolCalls tool calls, the caller's own tools' included, as a streamed
+// round is refused for them.
+func CheckRound(f Format, resp map[string]any) error {
+	n := 0
+	if f == FormatAnthropic {
+		blocks, _ := resp["content"].([]any)
+		for _, b := range blocks {
+			if b, _ := b.(map[string]any); b["type"] == "tool_use" {
+				n++
+			}
+		}
+	} else {
+		choices, _ := resp["choices"].([]any)
+		for _, c := range choices {
+			c, _ := c.(map[string]any)
+			msg, _ := c["message"].(map[string]any)
+			tcs, _ := msg["tool_calls"].([]any)
+			n += len(tcs)
+		}
+	}
+	if n > MaxRoundToolCalls {
+		return ErrRoundTooLarge
+	}
+	return nil
+}
 
 // chatRound is what one round's frames add up to.
 type chatRound struct {

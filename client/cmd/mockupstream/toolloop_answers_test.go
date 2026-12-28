@@ -15,6 +15,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 )
 
 // loggedLoopGateway is loopGateway behind LogRequests, inner (when given)
@@ -249,6 +250,39 @@ func TestToolLoopConflictFromToolAddition(t *testing.T) {
 	}
 	if got := len(tp.all()) - before; got != 0 {
 		t.Errorf("%d calls to the router", got)
+	}
+}
+
+// K6: a tool that is not on is refused as the caller's own when a tool_addition
+// adds it to a request of the loop's, before any call: declared, it would cost
+// the caller a round for a call that cannot be made.
+func TestToolLoopToolAdditionOfAToolOff(t *testing.T) {
+	gw, tp := loopGateway(t, loopOpts{})
+	body := `{"model":"mock-model","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"hi"},` +
+		`{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"0g:web_fetch","name":"web_fetch_x"}}}]}]` + searchTool + `}`
+	rejected := `tool_loop_results_total{failure="E8",format="messages",result="rejected",round="0",stream="false"}`
+	n := scrape(t, rejected)
+	resp, raw := post(t, gw, endpoint.Anthropic.Path, body)
+	e, _ := decode(t, raw)["error"].(map[string]any)
+	if msg, _ := e["message"].(string); resp.StatusCode != 501 || e["code"] != "tools_not_enabled" || !strings.HasSuffix(msg, ": web_fetch") ||
+		resp.Header.Get("X-Should-Retry") != "false" || len(tp.all()) != 0 || scrape(t, rejected)-n != 1 {
+		t.Errorf("%d %v, %d calls: %s", resp.StatusCode, resp.Header, len(tp.all()), raw)
+	}
+	streamed := strings.Replace(rejected, `stream="false"`, `stream="true"`, 1)
+	n = scrape(t, streamed)
+	if resp, raw := post(t, gw, endpoint.Anthropic.Path, strings.Replace(body, "{", `{"stream":true,`, 1)); resp.StatusCode != 501 || scrape(t, streamed)-n != 1 {
+		t.Errorf("streamed: %d %s", resp.StatusCode, raw)
+	}
+	// A caller's preferred leaves the loop for it, as for a tool of its own that
+	// is not on: sealed as sent, one call.
+	gw, tp = loopGateway(t, loopOpts{})
+	if resp, raw := post(t, gw, endpoint.Anthropic.Path, body, "X-0G-Encrypted-Transit", "preferred"); resp.StatusCode != 200 ||
+		len(tp.to(endpoint.Anthropic.Path)) != 1 || strings.Contains(string(raw), "x_0g_trace") {
+		t.Errorf("preferred: %d, %d calls: %s", resp.StatusCode, len(tp.all()), raw)
+	}
+	gw, _ = loopGateway(t, loopOpts{on: map[string]bool{toolloop.NameWebSearch: true, toolloop.NameWebFetch: true}})
+	if resp, raw := post(t, gw, endpoint.Anthropic.Path, body); resp.StatusCode != 200 || !strings.Contains(string(raw), "x_0g_trace") {
+		t.Errorf("on: %d %s", resp.StatusCode, raw)
 	}
 }
 

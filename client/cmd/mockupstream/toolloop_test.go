@@ -235,7 +235,8 @@ func loopGateway(t *testing.T, o loopOpts) (*httptest.Server, *tap) {
 	if o.tool != nil {
 		toolClient = o.tool(up)
 	}
-	loop := &openaiproxy.ToolLoop{On: o.on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: toolClient},
+	loop := &openaiproxy.ToolLoop{On: o.on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: toolClient,
+		endpoint.WebFetch.Tool: verifying(up, endpoint.WebFetch)},
 		MaxInFlight: o.maxInFlight, MaxPerCaller: o.maxPerCaller, Unavailable: o.unavailable}
 	mux := http.NewServeMux()
 	for _, ep := range []endpoint.Endpoint{endpoint.Chat, endpoint.Anthropic} {
@@ -312,7 +313,8 @@ func anthropicText(m map[string]any) string {
 }
 
 // chargesOf is what a body's x_0g_trace says the request's calls cost, as how
-// many model rounds and web searches were charged ("model*2 web-search*1"),
+// many model rounds, web searches and web fetches were charged ("model*2
+// web-search*1 web-fetch*1"),
 // which the fixture's fixed prices tell (mockTrace); "no billing" when the
 // trace has none, "no trace" when there is no trace. Amounts that do not add
 // up, or in another currency, are given as they are.
@@ -330,14 +332,17 @@ func chargesOf(body map[string]any) string {
 		n, _ := strconv.Atoi(s)
 		return n
 	}
-	rounds, searches := amount("output_cost")/mockRoundOutput, amount("web_search_cost")/mockSearchFee
+	rounds, searches, fetches := amount("output_cost")/mockRoundOutput, amount("web_search_cost")/mockSearchFee, amount("web_fetch_cost")/mockFetchFee
 	if b["currency"] != "usd" || amount("output_cost") != rounds*mockRoundOutput || amount("web_search_cost") != searches*mockSearchFee ||
-		amount("input_cost") != rounds*mockRoundInput+searches*mockSearchFee || amount("total_cost") != amount("input_cost")+amount("output_cost") {
+		amount("web_fetch_cost") != fetches*mockFetchFee || amount("input_cost") != rounds*mockRoundInput+searches*mockSearchFee+fetches*mockFetchFee || amount("total_cost") != amount("input_cost")+amount("output_cost") {
 		return fmt.Sprint(b)
 	}
 	out := fmt.Sprintf("model*%d", rounds)
 	if searches > 0 {
 		out += fmt.Sprintf(" web-search*%d", searches)
+	}
+	if fetches > 0 {
+		out += fmt.Sprintf(" web-fetch*%d", fetches)
 	}
 	return out
 }
@@ -1211,6 +1216,10 @@ func TestToolLoopCallerSlots(t *testing.T) {
 	e, _ := decode(t, raw)["error"].(map[string]any)
 	if resp.StatusCode != 429 || e["code"] != "tool_loop_caller_limit" || e["type"] != "rate_limit_error" || resp.Header.Get("Retry-After") == "" {
 		t.Errorf("the caller at its cap: %d %s", resp.StatusCode, raw)
+	}
+	// The same key, its scheme written another way, is the same caller.
+	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "bearer  sk-a"); resp.StatusCode != 429 {
+		t.Errorf("the caller at its cap, by another spelling: %d %s", resp.StatusCode, raw)
 	}
 	if resp, raw := post(t, gw, endpoint.Chat.Path, chatBody("hi", searchTool), "Authorization", "Bearer sk-b"); resp.StatusCode != 200 {
 		t.Errorf("another caller: %d %s", resp.StatusCode, raw)

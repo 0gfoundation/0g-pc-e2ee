@@ -1,9 +1,9 @@
 // Package toolloop runs the server-side tools of a sealed chat or messages
-// request inside the gateway (contract v2 §5, design v3): the 0g:web_search
-// tool a caller lists. Each model round and each tool call is its own sealed,
-// verified request through the router, made by the caller of this package
-// (openaiproxy): this package decides what is sent and what the answers mean,
-// and keeps the record of every call (design v3 §1).
+// request inside the gateway (contract v2 §5, design v3): the 0g:web_search and
+// 0g:web_fetch tools a caller lists. Each model round and each tool call is its
+// own sealed, verified request through the router, made by the caller of this
+// package (openaiproxy): this package decides what is sent and what the answers
+// mean, and keeps the record of every call (design v3 §1).
 package toolloop
 
 import (
@@ -28,6 +28,7 @@ const (
 const (
 	KindModel     = "model"
 	ToolWebSearch = "web-search"
+	ToolWebFetch  = "web-fetch"
 )
 
 // State is where one call ended: a row of design v3 §1.2 (a model round) or
@@ -110,6 +111,12 @@ type Call struct {
 	// refusals, for the model's result and the call's metric, and is the
 	// access log's upstream_status.
 	Status int
+	// PageUnread: a web fetch answered (ST5) that its page could not be read
+	// (fetch_error).
+	PageUnread bool
+	// InputRefused: the tool refused what it was asked (400
+	// invalid_tool_input), and would again; another 400 is not about that.
+	InputRefused bool
 }
 
 // Charge is what this call may have cost: fixed by its state, and for a call
@@ -285,13 +292,15 @@ type summary struct {
 }
 
 // summaryBilling is what a request's calls cost together, in the smallest
-// unit of Currency. As in the router's trace, the search fee is part of
-// InputCost and TotalCost, and WebSearchCost says how much of them it is.
+// unit of Currency. As in the router's trace, the search and fetch fees are part
+// of InputCost and TotalCost, and WebSearchCost and WebFetchCost say how much of
+// them each is.
 type summaryBilling struct {
 	InputCost     string `json:"input_cost"`
 	OutputCost    string `json:"output_cost"`
 	TotalCost     string `json:"total_cost"`
 	WebSearchCost string `json:"web_search_cost,omitempty"`
+	WebFetchCost  string `json:"web_fetch_cost,omitempty"`
 	Currency      string `json:"currency"`
 }
 
@@ -333,7 +342,7 @@ func Summary(calls []Call) any {
 // answered included) or two were charged in different currencies. A partial sum
 // would read as the whole price.
 func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
-	var in, out, total, search big.Int
+	var in, out, total, search, fetch big.Int
 	currency := ""
 	for _, c := range calls {
 		if !c.Billed {
@@ -355,8 +364,11 @@ func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
 		if !addCost(&in, c.TotalCost) || !addCost(&total, c.TotalCost) {
 			return nil, true
 		}
-		if c.Kind == ToolWebSearch {
+		switch c.Kind {
+		case ToolWebSearch:
 			addCost(&search, c.TotalCost)
+		case ToolWebFetch:
+			addCost(&fetch, c.TotalCost)
 		}
 	}
 	if currency == "" {
@@ -366,6 +378,9 @@ func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
 		TotalCost: total.String(), Currency: currency}
 	if search.Sign() > 0 {
 		b.WebSearchCost = search.String()
+	}
+	if fetch.Sign() > 0 {
+		b.WebFetchCost = fetch.String()
 	}
 	return b, false
 }

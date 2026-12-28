@@ -88,7 +88,7 @@ func refExtractTools(conv map[string]any, rawTools json.RawMessage) (spec, error
 
 // refToolType, refSearchNameTaken and refListedTools are the readers of a
 // tools entry as they were before they read the list one entry at a time
-// (eachTool): the list decoded whole, then each entry with encoding/json into
+// (eachEntry): the list decoded whole, then each entry with encoding/json into
 // the router's structs. They are the reference the readers must answer like.
 func refToolType(raw json.RawMessage) string {
 	var h struct {

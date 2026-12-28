@@ -23,7 +23,7 @@ import (
 )
 
 // The gateway's tool loop (contract v2 §5, design v3) on the chat and
-// messages surfaces: a sealed request that lists 0g:web_search is served by
+// messages surfaces: a sealed request that lists 0g:web_search or 0g:web_fetch is served by
 // model rounds and tool calls the gateway makes itself, each a sealed,
 // verified request through the router. What is sent and what the answers mean
 // is client/toolloop; this is its HTTP side: which requests are the loop's,
@@ -82,10 +82,13 @@ func WithToolLoop(cfg *ToolLoop) Option {
 
 // loopTools maps a tool's -seal-models name to its tool row. The tools this
 // build runs: one turned on that is not here cannot run.
-var loopTools = map[string]string{toolloop.NameWebSearch: toolloop.ToolWebSearch}
+var loopTools = map[string]string{
+	toolloop.NameWebSearch: toolloop.ToolWebSearch,
+	toolloop.NameWebFetch:  toolloop.ToolWebFetch,
+}
 
 // loopRows are the tool rows of loopTools: the keys a ToolLoop's Tools may have.
-var loopRows = map[string]bool{toolloop.ToolWebSearch: true}
+var loopRows = map[string]bool{toolloop.ToolWebSearch: true, toolloop.ToolWebFetch: true}
 
 func (cfg *ToolLoop) config() *loopConfig {
 	cfg.once.Do(func() {
@@ -112,8 +115,8 @@ func (cfg *ToolLoop) config() *loopConfig {
 		slices.Sort(rows)
 		for _, row := range rows {
 			if !loopRows[row] {
-				l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("Tools has a client for %q, which is no tool row of this build (tool rows are named as %q)",
-					row, toolloop.ToolWebSearch))
+				l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("Tools has a client for %q, which is no tool row of this build (tool rows are named as %q, %q)",
+					row, toolloop.ToolWebSearch, toolloop.ToolWebFetch))
 			}
 		}
 		for _, name := range names {
@@ -303,22 +306,14 @@ func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloo
 		writeErrorObject(w, status, codedEnvelope(typ, code, msg))
 		return false, true
 	}
-	var off []string
-	for name := range listed {
-		if !l.on[name] {
-			off = append(off, name)
-		}
-	}
-	slices.Sort(off)
+	off := l.off(listed)
 	if (len(off) > 0 || l.unavailable != "") && callerTransit(r) == core.TransitPreferred {
 		return false, false
 	}
 	switch {
-	case len(off) > 0:
-		// K6: before any file is read. A configuration answer: sending it
-		// again changes nothing.
-		return refuse(metrics.ToolLoopRejected, "E8", http.StatusNotImplemented, "gateway_error", codeToolsNotEnabled,
-			"0G server tools not enabled on this gateway for encrypted requests: "+strings.Join(off, ", "), true)
+	case len(off) > 0: // K6: before any file is read
+		refuseOff(w, r, f, off, stream)
+		return false, true
 	case HasFilePart(req):
 		// K7: with file_parse off, a file part is served as without the loop.
 		return false, false
@@ -335,11 +330,50 @@ func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloo
 	return true, false
 }
 
+// off is the tools of listed that are not on, sorted.
+func (l *loopConfig) off(listed map[string]bool) []string {
+	var off []string
+	for name := range listed {
+		if !l.on[name] {
+			off = append(off, name)
+		}
+	}
+	slices.Sort(off)
+	return off
+}
+
+// refuseOff answers, and counts as rejected (E8), a request listing the tools
+// off, which are not on (design v3 K6). A configuration answer: sending the
+// request again changes nothing.
+func refuseOff(w http.ResponseWriter, r *http.Request, f toolloop.Format, off []string, stream bool) {
+	metrics.ToolLoopResult(metrics.ToolLoopRejected, "E8", 0, stream, metricFormat(f))
+	w.Header().Set(headerShouldRetry, "false")
+	noteNotRetriable(r.Context())
+	writeErrorObject(w, http.StatusNotImplemented, codedEnvelope("gateway_error", codeToolsNotEnabled,
+		"0G server tools not enabled on this gateway for encrypted requests: "+strings.Join(off, ", ")))
+}
+
+// admitAdded decides again, for a request admitLoop let in, once its surface's
+// PreSeal has added to its tools (a messages tool_addition), as for the
+// caller's own: a tool that is not on is a 501 (K6), but leaves the loop for a
+// caller that sent preferred, and a name conflict is refused (E8a). Before a
+// slot is taken or any file read.
+func (l *loopConfig) admitAdded(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) (in, handled bool) {
+	if off := l.off(toolloop.ListedTools(req["tools"])); len(off) > 0 {
+		if callerTransit(r) == core.TransitPreferred {
+			return false, false
+		}
+		refuseOff(w, r, f, off, stream)
+		return false, true
+	}
+	if l.refuseTools(w, r, f, req, stream) {
+		return false, true
+	}
+	return true, false
+}
+
 // refuseTools answers, and counts as rejected (E8a), a request whose tools the
 // loop refuses before any round (toolloop.Check), and reports whether it did.
-// It is asked again of the request a surface's PreSeal made, which may add
-// tools (a messages tool_addition): a name conflict it creates is refused
-// before a slot is taken, as one the caller wrote.
 func (l *loopConfig) refuseTools(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) bool {
 	err := toolloop.Check(req)
 	if err == nil {
@@ -524,7 +558,7 @@ func answerStatus(ce *core.Error) int {
 }
 
 // maxToolUnits is the most units one call of a tool may report (contract §6).
-var maxToolUnits = map[string]int64{toolloop.ToolWebSearch: 1}
+var maxToolUnits = map[string]int64{toolloop.ToolWebSearch: 1, toolloop.ToolWebFetch: 1}
 
 // classifyTool is a tool call's state (design v3 §1.3, S1, T2), and its
 // output when it is usable (ST5). It checks a 2xx is the tool's own answer
@@ -568,6 +602,7 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 	c.Answered = sent && ce != nil && (ce.Answer || ce.Unusable || ce.Unfinished)
 	if c.Answered {
 		c.Status = answerStatus(ce)
+		c.InputRefused = c.Status == http.StatusBadRequest && errorCode(ce.Body) == "invalid_tool_input"
 	}
 	switch {
 	case c.Answered && ce.Unfinished:
@@ -1145,7 +1180,9 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 				if wr, err = c.Complete(rctx, rq); err == nil {
 					var b []byte
 					if b, decodeErr = json.Marshal(wr); decodeErr == nil {
-						resp, decodeErr = toolloop.Decode(b)
+						if resp, decodeErr = toolloop.Decode(b); decodeErr == nil {
+							decodeErr = toolloop.CheckRound(f, resp)
+						}
 					}
 					if decodeErr == nil && out != nil && toolloop.IsProviderError(resp) {
 						// Framed as a stream it would be an empty answer. A
@@ -1155,8 +1192,9 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 				}
 			}
 			// The state is core's answer alone; a verified answer that does
-			// not decode as an object, or that is an error to be framed as a
-			// stream, is unusable for the loop (SM7), and is
+			// not decode as an object, that has more tool calls than a round may
+			// (L5), or that is an error to be framed as a stream, is unusable
+			// for the loop (SM7), and is
 			// named, its request_id kept, as any answer is.
 			call := classifyRound(callerCtx, runCtx, err, sent.Load(), meta, chatStream, usageSeen)
 			call.AnswerID = headerRequestID(meta)
@@ -1396,7 +1434,11 @@ type loopFailure struct {
 	noRetry    bool           // E5's own: whatever S2 says
 	clientGone bool
 	coreErr    error
-	call       *toolloop.Call // the call the request ended with (L4)
+	// tooLarge: a round was past the loop's bounds (toolloop.ErrRoundTooLarge,
+	// or core.ErrResponseTooLarge for a buffered one's size), which the
+	// caller's answer does not tell from one that did not verify.
+	tooLarge bool
+	call     *toolloop.Call // the call the request ended with (L4)
 }
 
 // classifyLoopFailure maps a failed loop to its row of §2.2 (E20: one place).
@@ -1458,6 +1500,7 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 			if errors.Is(roundErr, toolloop.ErrProviderError) {
 				lf.env = codedEnvelope("api_error", codeProviderError, "the model's provider reported an error; the answer is not complete")
 			}
+			lf.tooLarge = errors.Is(rf.Err, toolloop.ErrRoundTooLarge) || errors.Is(roundErr, core.ErrResponseTooLarge)
 			if lf.call != nil {
 				lf.requestID = lf.call.AnswerID
 			}
@@ -1509,6 +1552,9 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 // unseen and a cut-off answer pass for a whole one.
 func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f toolloop.Format, out *loopWriter, committed bool,
 	lf loopFailure, calls []toolloop.Call) {
+	if lf.tooLarge {
+		noteRoundTooLarge(r.Context())
+	}
 	env := lf.env
 	if env == nil {
 		// A router or core error passed on as the sealed path passes it on.

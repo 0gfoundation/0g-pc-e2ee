@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func TestWriteInChunks(t *testing.T) {
 }
 
 // L4: every failed tool call is logged, but not a usable one (ST5) nor one a
-// sibling's failure cancelled (S14), nor a model round.
+// sibling's failure cancelled (S14), nor a model round; a page that could not be read is, though its call is ST5.
 func TestNoteToolFailuresLogsOnlyFailures(t *testing.T) {
 	l := &requestLog{}
 	ctx := context.WithValue(context.Background(), requestLogKey{}, l)
@@ -62,9 +63,12 @@ func TestNoteToolFailuresLogsOnlyFailures(t *testing.T) {
 		{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST5, Status: 200},
 		{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.STSibling},
 		{Kind: toolloop.ToolWebSearch, Round: 2, State: toolloop.ST4, Status: 500},
+		{Kind: toolloop.ToolWebFetch, Round: 2, State: toolloop.ST5, Status: 200},
+		{Kind: toolloop.ToolWebFetch, Round: 3, State: toolloop.ST5, Status: 200, PageUnread: true},
 	})
-	if len(l.toolFailures) != 1 || l.toolFailures[0]["state"] != "ST4" || l.toolFailures[0]["round"] != 2 {
-		t.Errorf("logged %v, want the ST4 call alone", l.toolFailures)
+	if len(l.toolFailures) != 2 || l.toolFailures[0]["state"] != "ST4" || l.toolFailures[0]["round"] != 2 || l.toolFailures[0]["page_unread"] != nil ||
+		l.toolFailures[1]["round"] != 3 || l.toolFailures[1]["page_unread"] != true {
+		t.Errorf("logged %v, want the ST4 call and the page not read", l.toolFailures)
 	}
 }
 
@@ -109,5 +113,15 @@ func TestCallerSlots(t *testing.T) {
 	rb()
 	if len(s.held) != 0 {
 		t.Errorf("%d callers kept with nothing in progress", len(s.held))
+	}
+}
+
+// K6: a refusal names the tools that are not on, the same way each time.
+func TestToolsOffAreSorted(t *testing.T) {
+	l := &loopConfig{on: map[string]bool{"b": true}}
+	for range 20 {
+		if got := strings.Join(l.off(map[string]bool{"d": true, "b": true, "c": true, "a": true}), " "); got != "a c d" {
+			t.Fatalf("off %q", got)
+		}
 	}
 }

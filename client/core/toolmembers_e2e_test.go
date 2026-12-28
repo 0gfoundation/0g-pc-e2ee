@@ -239,7 +239,7 @@ func TestResponseLimit(t *testing.T) {
 	hits.Store(0)
 	_, err = c.Complete(limited, req)
 	var ce *core.Error
-	if !errors.As(err, &ce) || !ce.Unusable || !strings.Contains(err.Error(), "larger than") || hits.Load() != 1 {
+	if !errors.As(err, &ce) || !ce.Unusable || !errors.Is(err, core.ErrResponseTooLarge) || hits.Load() != 1 {
 		t.Errorf("a byte past the limit: %v (%d requests), want one unusable 200", err, hits.Load())
 	}
 	// Unset, a model row's 200 is read whole, past 16 MiB too.
