@@ -9,6 +9,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
@@ -36,9 +37,9 @@ func TestHasFilePart(t *testing.T) {
 }
 
 // A list with an element or part that is not an object holds no file part for
-// HasFilePart, as on main (it decides sealing outside the loop); the loop's
-// trigger reads it as the router and the file processor do, skipping it.
-func TestHasFilePartLenient(t *testing.T) {
+// HasFilePart, as on main (it decides sealing outside the loop); the loop
+// (toolloop.HasFiles) reads it as the router does, skipping it.
+func TestHasFilePartStrict(t *testing.T) {
 	for _, body := range []string{
 		`{"messages":["not an object",{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]}]}`,
 		`{"messages":[{"role":"user","content":["hi",{"type":"file","file":{"file_data":"data:application/pdf;base64,AA=="}}]}]}`,
@@ -57,8 +58,9 @@ func TestHasFilePartLenient(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
-		if HasFilePart(req) || !hasFilePart(req, true) {
-			t.Errorf("%s: strict %v, lenient %v", body, HasFilePart(req), hasFilePart(req, true))
+		lenient := toolloop.HasFiles(req["messages"]) || toolloop.HasFiles(req["input"])
+		if HasFilePart(req) || !lenient {
+			t.Errorf("%s: HasFilePart %v, HasFiles %v", body, HasFilePart(req), lenient)
 		}
 	}
 }

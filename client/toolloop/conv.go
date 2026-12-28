@@ -133,13 +133,14 @@ func decodeValue(raw json.RawMessage) (any, error) {
 // conversation is the request as the loop sends it, round after round. What the
 // caller wrote stays the bytes it came in: decoded, a conversation of many small
 // values takes many times its size, and the loop holds it to the end of the
-// request. Only what the loop adds is built, after the caller's own entries.
+// request. Only what the loop adds is built, after the caller's own entries; and
+// a message with a file is written again, with the file's text (replaceFiles).
 type conversation struct {
 	// members is the request's own members, but for messages and tools once the
 	// loop changed them.
 	members wire.Request
-	// messages and tools are nil until the loop changes them: then the request's
-	// member is sent as the caller wrote it.
+	// messages and tools are nil until the loop adds to them or takes from them:
+	// until then the member in members is sent.
 	messages, tools *rawList
 }
 
