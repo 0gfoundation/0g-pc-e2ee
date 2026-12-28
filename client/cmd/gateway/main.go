@@ -1345,8 +1345,15 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// ROUTER's status instead of ours.
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Cache-Control", "no-store")
 		if ready != nil {
 			if err := ready(); err != nil {
+				// An explicit emergency probe changes only this response. Chain
+				// failures, including simultaneous failures, always return 503.
+				if _, onlyTee := err.(*proxycli.TeeTLSReadinessError); onlyTee && r.URL.RawQuery == "ignore_teetls=1" {
+					_, _ = w.Write([]byte("ready (TeeTLS readiness ignored)\n"))
+					return
+				}
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = fmt.Fprintf(w, "not ready: %v\n", err)
 				return

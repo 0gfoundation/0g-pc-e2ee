@@ -341,6 +341,26 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 				return body.Measurement, body.ReportData, nil
 			}))
 			router := testTeeRouter(t, teeCatalogServer(t, origin, "").URL, lines)
+			if tc.name == "valid" {
+				t.Run("app-id parser panic is isolated", func(t *testing.T) {
+					saved := loggedAppID
+					defer func() { loggedAppID = saved }()
+					loggedAppID = func([]byte, [evidence.RTMRLen]byte) (string, error) { panic("test app-id parser") }
+					router.WarmOnce(t.Context(), nil)
+					if router.WarmState().Ready != 0 {
+						t.Fatal("accepted quote after parser panic")
+					}
+					active := lines.snapshot()[l.Address]
+					url, _ := deriveQuoteURL(active.Endpoint)
+					if _, ok := active.verifier.quoteCache.get(url); ok {
+						t.Fatal("cached failed quote")
+					}
+					if _, _, err := active.verifier.verifiedProviderCached(t.Context(), active.Endpoint); !errors.Is(err, errReaderFailed) {
+						t.Fatalf("panic did not become a reader error: %v", err)
+					}
+					hits.Store(0)
+				})
+			}
 			router.WarmOnce(t.Context(), nil)
 			active := lines.snapshot()[l.Address]
 			state := router.WarmState()
@@ -378,6 +398,30 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 			if _, err := router.materializeLine(t.Context(), active, previewProvider{Address: l.Address, ProviderIdentity: &vendor}, "https://router.example", nil); err == nil {
 				t.Fatal("served cached identity after failed refresh")
 			}
+			// No client requests or full sweep should be needed to restore
+			// the cleartext route and readiness after a transient failure.
+			gate := router.CleartextProviders(discardLogger())
+			before := router.WarmState()
+			if !slices.Contains(gate.Blocked(), l.Address) {
+				t.Fatal("failed line unblocked")
+			}
+			fail.Store(false)
+			router.recheckTeeLines(t.Context(), true)
+			if after := router.WarmState(); after.Ready != 1 || after.At != before.At || after.Started != before.Started || slices.Contains(gate.Blocked(), l.Address) {
+				t.Fatalf("partial recovery changed sweep age or did not restore readiness: %+v", after)
+			}
+			router.recheckTeeLines(t.Context(), true)
+			if hits.Load() != 4 {
+				t.Fatalf("healthy line fetched again: %d", hits.Load())
+			}
+			t.Run("cached quote cannot replace enforcement", func(t *testing.T) {
+				router.providerEnforce = false
+				defer func() { router.providerEnforce = true }()
+				if ready, total := router.countReadyTeeLines(); ready != 0 || total != 1 {
+					t.Fatalf("ready=%d total=%d without enforcement", ready, total)
+				}
+			})
+			fail.Store(true)
 			if !tc.stream {
 				t.Run("mixed readiness", func(t *testing.T) {
 					testMixedWarmRecovery(t, lines, &fail)

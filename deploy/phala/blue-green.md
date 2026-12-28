@@ -1150,6 +1150,10 @@ source. Check the Router catalog, Quote and PC Trust approvals if the TeeTLS
 sweep has no ready lines. The existing `warmer_ready_providers` gauge tracks
 the chain sweep in this mode. A positive value alone cannot confirm cutover readiness.
 
+For an urgent, unrelated Gateway fix during a TeeTLS outage, see the
+[emergency cutover procedure](../../client/route/TEETLS.md#emergency-cutover-during-a-teetls-outage).
+It skips only the TeeTLS readiness check for the specified operation.
+
 `/healthz` is deliberately *not* widened to cover provider reachability. Because
 compose gates the ingress's startup on it, a side booting during an upstream
 outage would never bring its ingress up — no traffic, and no ACME certificate

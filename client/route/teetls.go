@@ -140,7 +140,12 @@ func (d *TeeLines) publish(origins map[string]string) {
 
 func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 	d := r.lines
-	_, err, _ := d.refresh.Do("providers", func() (any, error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The fetch belongs to everyone sharing it, including the scheduled
+	// warmer. Each waiter can leave without cancelling someone else's work.
+	ch := d.refresh.DoChan("providers", func() (any, error) {
 		d.mu.Lock()
 		if !scheduled && time.Since(d.attempted) < teeRefreshCooldown {
 			d.mu.Unlock()
@@ -148,7 +153,7 @@ func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 		}
 		d.attempted = time.Now()
 		d.mu.Unlock()
-		ctx, cancel := context.WithTimeout(ctx, r.attemptTimeout())
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.attemptTimeout())
 		defer cancel()
 		pl, err := r.fetchProviderList(ctx, r.providersURL, 8<<20)
 		if err != nil {
@@ -188,7 +193,12 @@ func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 		d.publish(origins)
 		return nil, nil
 	})
-	return err
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
 }
 
 func validVendor(id *string) bool {
@@ -285,7 +295,10 @@ func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.Co
 
 	// An approved compose may run in several CVMs. Do not accept a
 	// signed quote relayed from a different Phala application.
-	appID, err := evidence.LoggedAppID(q.body, rtmr3)
+	appID, err := l.verifier.readAppID(q.body, rtmr3, l.Endpoint)
+	if errors.Is(err, errReaderFailed) {
+		return err
+	}
 	if err != nil || !strings.HasPrefix(l.Endpoint, "https://"+appID+"-") {
 		return errors.New("TeeTLS endpoint does not match attested app-id")
 	}

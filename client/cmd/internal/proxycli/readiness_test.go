@@ -2,6 +2,7 @@ package proxycli
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,9 @@ func TestReadinessRequiresBothSweepsWhenTeeTLSEnabled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := readinessFromSweeps(tc.chain, tc.tee, interval)
+			if _, onlyTee := errors.AsType[*TeeTLSReadinessError](err); onlyTee != strings.HasPrefix(tc.want, "TeeTLS:") {
+				t.Fatalf("misclassified emergency cutover gate: %v", err)
+			}
 			if (err == nil) != (tc.want == "") || err != nil && !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}

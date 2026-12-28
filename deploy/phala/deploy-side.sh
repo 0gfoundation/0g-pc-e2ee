@@ -117,6 +117,9 @@
 # Flags:
 #   --compose PATH   the release's docker-compose.release.yml (required)
 #   --release TAG    the release it came from; checked against matched_release
+#   --ignore-teetls-readiness
+#                    emergency only: still require on-chain readiness and all
+#                    other gates. Repeat this flag separately when switching.
 #   --dry-run        run the preflight and print what would be created
 #   --yes            do not prompt for confirmation
 #   --env-file PATH  load config from PATH instead of ./deploy.env next to this script
@@ -657,11 +660,11 @@ check_ready() {
   [ -n "$base" ] || stop "side ${SIDE}'s serving CNAME is no longer _.<cluster>: ${raw}"
   host="${APP_ID}-443s.${base}"
   side_cert_ok "$host" || { echo "no valid certificate for ${DOMAIN} at ${host} yet"; return 1; }
-  code="$(http_status "https://${host}/readyz")"
+  code="$(http_status "https://${host}${READY_PATH}")"
   case "$code" in
     2*) echo "$base"; return 0 ;;
-    404) stop "${host}/readyz answered 404: this build predates /readyz, or the -443s route reaches something else" ;;
-    *) echo "/readyz answered ${code} at ${host}"; return 1 ;;
+    404) stop "${host}${READY_PATH} answered 404: this build predates /readyz, or the -443s route reaches something else" ;;
+    *) echo "${READY_PATH} answered ${code} at ${host}"; return 1 ;;
   esac
 }
 
@@ -683,10 +686,12 @@ check_identity() {
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+READY_PATH=/readyz
 POSITIONAL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)    DRY_RUN=1 ;;
+    --ignore-teetls-readiness) READY_PATH='/readyz?ignore_teetls=1' ;;
     --yes|-y)     ASSUME_YES=1 ;;
     --compose)    COMPOSE="${2:?--compose needs a path}"; shift ;;
     --compose=*)  COMPOSE="${1#*=}" ;;
@@ -706,6 +711,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+readonly READY_PATH
+if [ "$READY_PATH" != /readyz ]; then
+  [ "$RESOLVE_SIDE" = 0 ] || die "--ignore-teetls-readiness does not apply to --resolve-side"
+  warn "emergency deployment: ignoring TeeTLS readiness only; on-chain readiness is still required"
+fi
 [ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
 case "${POSITIONAL[0]}" in
   a|b|c|inactive) SIDE="${POSITIONAL[0]}" ;;
@@ -1033,13 +1043,13 @@ info "created ${NAME}: app_id ${APP_ID}, compose_hash ${COMPOSE_HASH}"
 # --- wait ----------------------------------------------------------------------
 wait_for "$WAIT_PUBLISH" check_published "side ${SIDE}'s records"
 info "published: $(addr_target "$SIDE") -> ${APP_ID}, ${DOMAIN}.${SIDE}.${DELEGATION_ZONE} -> _.${WAIT_RESULT}"
-wait_for "$WAIT_READY" check_ready "the side's /readyz"
+wait_for "$WAIT_READY" check_ready "the side's ${READY_PATH}"
 # The side's cluster: the one it was just found ready on (check_ready's result,
 # not a fresh lookup) — what switch.sh will read, and where the checks below go.
 BASE="$WAIT_RESULT"
 [[ "$BASE" == *.* ]] || die "internal: check_ready reported no cluster (${BASE:-empty})"
 HOST="${APP_ID}-443s.${BASE}"
-info "ready: https://${HOST}/readyz"
+info "ready: https://${HOST}${READY_PATH}"
 if [ -n "$EXPECTED" ] && [ "$BASE" != "$EXPECTED" ]; then
   warn "side ${SIDE} runs in ${BASE}, not $(expected_var "$SIDE")=${EXPECTED}: the platform put node ${NODE}'s new CVM there."
   warn "  switch.sh follows the side, so nothing breaks; update $(expected_var "$SIDE") if the move is permanent."

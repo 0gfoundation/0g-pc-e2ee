@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/0gfoundation/0g-pc-e2ee/client/cmd/internal/proxycli"
 )
 
 // readyzBody returns the status and body of GET /readyz against a handler built
@@ -105,5 +107,40 @@ func TestHealthz_UnaffectedByReadiness(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("/healthz status = %d, want 200 even while not ready", resp.StatusCode)
+	}
+}
+
+func TestEmergencyReadinessOnlyIgnoresTeeTLS(t *testing.T) {
+	const emergency = "/readyz?ignore_teetls=1"
+	chain := errors.New("on-chain providers: unavailable")
+	tee := &proxycli.TeeTLSReadinessError{Cause: errors.New("no warm quote")}
+	var state error
+	h := newHandler(sealedClients(routeClient(), nil), mustURL(t, "http://router.unused"),
+		testOrigins(), "", "", noInFlightCap, nil, nil, func() error { return state }, discardLogger())
+	for _, tc := range []struct {
+		path   string
+		err    error
+		status int
+	}{
+		{"/readyz", tee, 503},
+		{emergency, tee, 200},
+		{"/readyz", tee, 503}, // No persistent bypass.
+		{"/readyz?ignore_teetls=0", tee, 503},
+		{"/readyz?ignore_teetls=1&ignore_teetls=0", tee, 503},
+		{emergency, chain, 503},
+		{emergency, errors.Join(chain, tee), 503},
+		{emergency, errors.New("TeeTLS: not a typed verdict"), 503},
+		{emergency, nil, 200},
+		{"/healthz", chain, 200},
+	} {
+		state = tc.err
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		if w.Code != tc.status {
+			t.Errorf("%s with %v returned %d, want %d", tc.path, state, w.Code, tc.status)
+		}
+		if tc.path == emergency && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("emergency result must not be cached")
+		}
 	}
 }

@@ -319,15 +319,23 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	wg.Wait()
 }
 
+const teeWarmWorkers = 4
+
 func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, lineOnly bool) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	// Use one schedule so the 30-second recheck and a four-minute sweep
+	// never fire back to back for the same failed line.
+	var nextSweep time.Time
 	for ctx.Err() == nil {
-		r.warmTeeLines(ctx, lineOnly)
+		if now := time.Now(); !now.Before(nextSweep) {
+			nextSweep = now.Add(interval)
+			r.warmTeeLines(ctx, lineOnly)
+		} else {
+			r.recheckTeeLines(ctx, lineOnly)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(min(cleartextRecheck, time.Until(nextSweep))):
 		}
 	}
 }
@@ -340,39 +348,90 @@ func (r *Router) warmTeeLines(ctx context.Context, lineOnly bool) {
 	if err := r.refreshTeeCatalog(ctx, true); err != nil && ctx.Err() == nil {
 		r.lines.logger.Warn("warmer: TeeTLS catalog unavailable", "err", err)
 	}
-	ready := 0
-	lines := r.lines.snapshot()
-	for addr, line := range lines {
-		if line == nil {
-			continue
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		q, _, err := line.verifier.refreshQuote(ctx, line.Endpoint)
-		if err == nil {
-			err = r.approveLine(ctx, line, q.facts)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			metrics.WarmerProviderRefresh("verify_failed")
-			line.verifier.logger.Warn("warmer: TeeTLS quote verification failed", "line", addr, "err", err)
-			continue
-		}
-		metrics.WarmerProviderRefresh("ok")
-		ready++
-	}
+	r.verifyTeeLines(ctx, true)
 	if ctx.Err() != nil {
 		return
 	}
+	ready, total := r.countReadyTeeLines()
 	if lineOnly {
 		metrics.WarmerSweep("ok")
 		metrics.WarmerSweepSucceeded()
 		metrics.WarmerReadyProviders(ready)
 	}
-	r.finishSweep(&r.teeWarmState, ready, len(lines))
+	r.finishSweep(&r.teeWarmState, ready, total)
+}
+
+// Retry cold lines between sweeps without reloading the directory, forcing
+// healthy quotes or extending the readiness lifetime of the last full sweep.
+func (r *Router) recheckTeeLines(ctx context.Context, lineOnly bool) {
+	r.verifyTeeLines(ctx, false)
+	if ctx.Err() != nil {
+		return
+	}
+	ready, total := r.countReadyTeeLines()
+	r.warmMu.Lock()
+	r.teeWarmState.Ready, r.teeWarmState.Total = ready, total
+	r.warmMu.Unlock()
+	if lineOnly {
+		metrics.WarmerReadyProviders(ready)
+	}
+}
+
+// Judge the current directory after waiting. A line can be replaced or its
+// cached quote can expire while other verifications are still running.
+func (r *Router) countReadyTeeLines() (int, int) {
+	lines := r.lines.snapshot()
+	if !r.teeEnforced() {
+		return 0, len(lines)
+	}
+	ready := 0
+	for _, line := range lines {
+		if line != nil && r.lineReady(line) {
+			ready++
+		}
+	}
+	return ready, len(lines)
+}
+
+func (r *Router) verifyTeeLines(ctx context.Context, full bool) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, teeWarmWorkers)
+	for addr, line := range r.lines.snapshot() {
+		if line == nil || (!full && r.lineReady(line)) {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case slots <- struct{}{}:
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
+				return
+			}
+			var q quoteResult
+			var err error
+			if full {
+				q, _, err = line.verifier.refreshQuote(ctx, line.Endpoint)
+			} else {
+				q, _, err = line.verifier.verifiedProviderCached(ctx, line.Endpoint)
+			}
+			if err == nil {
+				err = r.approveLine(ctx, line, q.facts)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				metrics.WarmerProviderRefresh("verify_failed")
+				line.verifier.logger.Warn("warmer: TeeTLS quote verification failed", "line", addr, "err", err)
+				return
+			}
+			metrics.WarmerProviderRefresh("ok")
+		})
+	}
 }
 
 // warmChain enumerates provider addresses from the router catalog and

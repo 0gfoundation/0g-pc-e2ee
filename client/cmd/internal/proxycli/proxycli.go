@@ -808,6 +808,13 @@ func (b *Built) Readiness() func() error {
 	}
 }
 
+// TeeTLSReadinessError means the chain sweep passed and only the TeeTLS
+// sweep failed. Emergency cutovers can distinguish it without parsing text.
+type TeeTLSReadinessError struct{ Cause error }
+
+func (e *TeeTLSReadinessError) Error() string { return "TeeTLS: " + e.Cause.Error() }
+func (e *TeeTLSReadinessError) Unwrap() error { return e.Cause }
+
 func readinessFromSweeps(chain route.WarmState, tee *route.WarmState, interval time.Duration) error {
 	if tee == nil {
 		return readinessFromWarmState(chain, interval)
@@ -816,7 +823,7 @@ func readinessFromSweeps(chain route.WarmState, tee *route.WarmState, interval t
 		return fmt.Errorf("on-chain providers: %w", err)
 	}
 	if err := readinessFromWarmState(*tee, interval); err != nil {
-		return fmt.Errorf("TeeTLS: %w", err)
+		return &TeeTLSReadinessError{Cause: err}
 	}
 	return nil
 }

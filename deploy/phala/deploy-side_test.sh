@@ -251,6 +251,7 @@ app="${host%%-443s.*}"; base="${host#*-443s.}"
 cluster="$(cat "$S/cluster" 2>/dev/null || echo in1.phala.network)"
 [ "$base" = "$cluster" ] || { [ -n "$wfmt" ] && printf 000; exit 0; }
 case "$path" in
+  '/readyz?ignore_teetls=1') printf '%s' "$(cat "$S/chain_readyz" 2>/dev/null || echo 200)" ;;
   /readyz) printf '%s' "$(cat "$S/readyz" 2>/dev/null || echo 200)" ;;
   /v1/gateway/identity)
     jq -n --arg a "$app" --arg r "$(cat "$S/release" 2>/dev/null || true)" \
@@ -794,6 +795,20 @@ check "…and the side is found there" [ "$OUT" = $'app_id='"$NEW_APP"$'\nurl=ht
 fresh; echo 503 >"$S/readyz"
 run b --compose "$COMPOSE" --yes
 expect_err "fails when /readyz never answers 200" "/readyz answered 503"
+
+fresh; echo 503 >"$S/readyz"
+run b --compose "$COMPOSE" --yes --ignore-teetls-readiness
+expect_rc "emergency deployment can proceed with only chain readiness" 0
+check "emergency probe is explicit" err_has "ignoring TeeTLS readiness only"
+check_not "probe override never enters the CVM" grep -qF "ignore_teetls" "$S/deploy.env"
+
+fresh; echo 503 >"$S/chain_readyz"
+run b --compose "$COMPOSE" --yes --ignore-teetls-readiness
+expect_err "emergency deployment still requires on-chain readiness" "/readyz?ignore_teetls=1 answered 503"
+
+fresh; touch "$S/untrusted"
+run b --compose "$COMPOSE" --yes --ignore-teetls-readiness
+expect_err "emergency deployment still checks the certificate" "no valid certificate"
 
 fresh; touch "$S/untrusted"
 run b --compose "$COMPOSE" --yes
