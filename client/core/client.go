@@ -378,6 +378,7 @@ type Client struct {
 	// (resolveBudget by default). A field so a test can scale it down; see
 	// candidateWalk.
 	resolveBudgetTO time.Duration
+	contextFallback bool // see WithContextFallback
 }
 
 // MetricsHook receives redaction-safe counters for core events, letting a caller
@@ -418,9 +419,10 @@ type MetricsHook interface {
 	WalkBudgetExhausted()
 	// CandidateFallback is called each time the client gives up on a candidate and
 	// moves to the next, with reason FallbackUpstream (an attempt failed
-	// transiently and is re-sealed to the next candidate) or FallbackMaterialize
-	// (the candidate could not be prepared at all). Sustained fallback is the only
-	// signal that the ranking the untrusted router hands us puts bad providers
+	// transiently and is re-sealed to the next candidate), FallbackMaterialize
+	// (the candidate could not be prepared at all) or FallbackContextLength (it
+	// refused the request as too long and a larger one follows). Sustained fallback
+	// for either of the first two is the only signal that the ranking the untrusted router hands us puts bad providers
 	// first — invisible in the request outcome, which the fallback repaired.
 	CandidateFallback(reason string)
 	// KeyRefresh is called each time a provider rejected a request for a stale enc
@@ -479,6 +481,9 @@ const (
 
 	FallbackUpstream    = "upstream"
 	FallbackMaterialize = "materialize"
+	// FallbackContextLength: the request did not fit the candidate's context
+	// window (WithContextFallback). It says nothing about the candidate's health.
+	FallbackContextLength = "context_length"
 )
 
 // upstreamStatusOutcome classifies a non-2xx provider status into its attempt
@@ -853,6 +858,9 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 	unwanted := 0      // candidates WithCandidateFilter's filter refused
 	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
 	for i := 0; i < cands.Len(); i++ {
+		if walk.tooSmall(i) {
+			continue
+		}
 		// On a tool row, one the preview names under another tool is skipped
 		// before it is prepared (see otherToolUnprepared, and the same skip
 		// after preparing below).
@@ -919,7 +927,7 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 				retry bool
 				err   error
 			)
-			out, retry, err = c.completeOnce(ctx, p, req, ephPub, ephPriv)
+			out, retry, err = c.completeOnce(ctx, p, req, ephPub, ephPriv, c.wider(ctx, &walk, cands, i))
 			return retry, err
 		})
 		if err == nil {
@@ -936,7 +944,7 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 				c.metricWalkBudgetBlockedFallback(i, cands.Len())
 				break
 			}
-			c.metricFallback(FallbackUpstream, i, cands.Len())
+			c.metricFallback(walk.fallbackReason(i), i, cands.Len())
 			continue
 		}
 		return nil, err
@@ -1052,12 +1060,13 @@ var ErrCandidatesFiltered = errors.New("the route preview offered no provider th
 //   - false (terminal): a request-level seal failure, a 4xx (client fault), or a
 //     transport failure that never reached the provider (the same router fronts
 //     every candidate, so it recurs).
-//   - true (fall back): a transient status (429 / 5xx), a response whose body
+//   - true (fall back): a transient status (429 / 5xx), a length refusal wider
+//     finds a larger candidate for (contextfallback.go), a response whose body
 //     dropped mid-read, or a 2xx whose sealed body will not decode/open — all
 //     provider-side failures with nothing yet returned to the caller. Except on
 //     a tool row, and under WithoutRetryAfterAnswer (the tool loop's model
 //     rounds), where anything after a 200 is terminal (see retry below).
-func (c *Client) completeOnce(parent context.Context, provider Provider, req wire.Request, ephPub []byte, ephPriv crypto.PrivateKey) (wire.Response, bool, error) {
+func (c *Client) completeOnce(parent context.Context, provider Provider, req wire.Request, ephPub []byte, ephPriv crypto.PrivateKey, wider widerFunc) (wire.Response, bool, error) {
 	ctx, cancel := context.WithTimeout(parent, bufferedTimeout)
 	defer cancel()
 
@@ -1109,7 +1118,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		case noRetryAfterAnswer(parent):
 			retry = retry && modelRowMayFallBack(resp.StatusCode, body)
 		}
-		return nil, retry, e
+		return nil, retry || wider.refusedStatus(resp.StatusCode, body), e
 	}
 
 	// From here on there is a 200, and a tool call that got one is not tried on

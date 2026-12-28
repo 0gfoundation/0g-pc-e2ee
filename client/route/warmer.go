@@ -27,12 +27,13 @@ type EndpointResolver interface {
 	Services(ctx context.Context) ([]chain.Service, error)
 }
 
-// providerListResponse is the subset of GET /v1/providers the warmer reads — the
-// provider on-chain addresses. Every other field is ignored.
+// providerListResponse is the subset of GET /v1/providers read here — the
+// provider on-chain addresses and, for ContextLengths, the windows. Every other field is ignored.
 type providerListResponse struct {
 	Data []struct {
-		Address     string `json:"address"`
-		CanonicalID string `json:"canonical_id"`
+		Address       string `json:"address"`
+		CanonicalID   string `json:"canonical_id"`
+		ContextLength int64  `json:"context_length"`
 	} `json:"data"`
 }
 
@@ -106,6 +107,29 @@ func (r *Router) listProviderAddrs(ctx context.Context) ([]string, error) {
 // canonical_id is not that one, or is missing, is dropped here too, should the
 // catalog not filter on it.
 func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType, canonicalID string) ([]string, error) {
+	pl, err := r.listProviders(ctx, serviceType, canonicalID)
+	if err != nil {
+		return nil, err
+	}
+	addrs := make([]string, 0, len(pl.Data))
+	seen := make(map[string]bool, len(pl.Data))
+	for _, p := range pl.Data {
+		if p.Address == "" || (canonicalID != "" && p.CanonicalID != canonicalID) {
+			continue
+		}
+		key := strings.ToLower(p.Address)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		addrs = append(addrs, p.Address)
+	}
+	return addrs, nil
+}
+
+// listProviders reads GET /v1/providers for serviceType and, when set,
+// canonicalID. The catalog may not filter on the latter: check each entry.
+func (r *Router) listProviders(ctx context.Context, serviceType, canonicalID string) (*providerListResponse, error) {
 	u := r.providersURL + "?service_type=" + url.QueryEscape(serviceType)
 	if canonicalID != "" {
 		u += "&canonical_id=" + url.QueryEscape(canonicalID)
@@ -130,20 +154,7 @@ func (r *Router) listProviderAddrsFor(ctx context.Context, serviceType, canonica
 	if err := json.Unmarshal(body, &pl); err != nil {
 		return nil, fmt.Errorf("decode providers list: %w", err)
 	}
-	addrs := make([]string, 0, len(pl.Data))
-	seen := make(map[string]bool, len(pl.Data))
-	for _, p := range pl.Data {
-		if p.Address == "" || (canonicalID != "" && p.CanonicalID != canonicalID) {
-			continue
-		}
-		key := strings.ToLower(p.Address)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		addrs = append(addrs, p.Address)
-	}
-	return addrs, nil
+	return &pl, nil
 }
 
 // refreshQuote forces a (singleflighted) re-verification of endpoint and updates

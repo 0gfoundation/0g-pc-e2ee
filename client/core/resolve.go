@@ -128,6 +128,22 @@ type candidateWalk struct {
 	// caller narrowed the walk; that nothing was left to seal to is not that
 	// nothing could be sealed). See downgradeUnsent.
 	sealedOnly bool
+	// larger, once a candidate refused the request as too long, marks the ones
+	// that can hold it; the rest are skipped (contextfallback.go).
+	larger []bool
+	// refusedBy is the candidate whose refusal set larger.
+	refusedBy int
+}
+
+// tooSmall reports whether candidate i is known not to hold the request.
+func (w *candidateWalk) tooSmall(i int) bool { return w.larger != nil && !w.larger[i] }
+
+// fallbackReason is the metric reason for leaving candidate i, which was tried.
+func (w *candidateWalk) fallbackReason(i int) string {
+	if w.larger != nil && w.refusedBy == i {
+		return FallbackContextLength
+	}
+	return FallbackUpstream
 }
 
 // limit is the walk's budget, defaulted.

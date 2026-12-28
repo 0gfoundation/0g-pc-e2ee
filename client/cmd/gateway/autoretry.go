@@ -10,9 +10,9 @@ import (
 	"maps"
 	"net/http"
 	"runtime/debug"
-	"strconv"
 	"strings"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
@@ -56,16 +56,13 @@ import (
 // (retryMayUse) before anything is sent.
 
 const (
-	retryReasonContextLength        = "context_length"
+	retryReasonContextLength        = core.RefusalContextLength
 	retryReasonUnsupportedParameter = "unsupported_parameter"
 
 	// maxRefusalBody is how much of a refusal is held back to read its reason.
 	// The router's error bodies are a few hundred bytes; one larger than this
 	// is passed on as it comes, and not retried.
 	maxRefusalBody = 64 << 10
-	// maxRetryContextTokens bounds requested_tokens: a larger value is not a
-	// real request's size, and is not passed on.
-	maxRetryContextTokens = 100_000_000
 )
 
 // retryAllowed reports whether the caller left room for another model: no
@@ -439,50 +436,11 @@ func refusalOf(h http.Header, body []byte) (reason string, tokens int64) {
 			return "", 0
 		}
 	}
-	// Maps all the way down, for the exact keys: a struct field would also match
-	// an upstream's "Metadata" or "Error", which the router passes on untouched.
-	// Values are left undecoded, as an upstream's own may be anything.
-	var top, e, metadata map[string]json.RawMessage
-	if json.Unmarshal(body, &top) != nil || json.Unmarshal(top["error"], &e) != nil ||
-		json.Unmarshal(e["metadata"], &metadata) != nil {
-		return "", 0
-	}
-	_ = json.Unmarshal(metadata["refusal_reason"], &reason)
-	switch reason {
-	case retryReasonContextLength:
-		var requested any
-		_ = json.Unmarshal(metadata["requested_tokens"], &requested)
-		return reason, positiveTokens(requested)
-	case retryReasonUnsupportedParameter:
-		return reason, 0
+	switch r := core.ReadRefusal(body); r.Reason {
+	case retryReasonContextLength, retryReasonUnsupportedParameter:
+		return r.Reason, r.Requested
 	}
 	return "", 0
-}
-
-// positiveTokens reads requested_tokens — a decimal string by the router's
-// contract, a JSON number tolerated — as a hint: 0 unless it is a whole number
-// in 1..maxRetryContextTokens.
-func positiveTokens(v any) int64 {
-	var n int64
-	switch t := v.(type) {
-	case string:
-		p, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
-		if err != nil {
-			return 0
-		}
-		n = p
-	case float64:
-		if t != float64(int64(t)) {
-			return 0
-		}
-		n = int64(t)
-	default:
-		return 0
-	}
-	if n < 1 || n > maxRetryContextTokens {
-		return 0
-	}
-	return n
 }
 
 // setHeader makes h a copy of to.

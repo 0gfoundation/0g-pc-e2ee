@@ -370,9 +370,10 @@ var (
 	candidateFallbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "candidate_fallbacks_total",
 		Help: "Times the client moved on to the next provider candidate, by reason: upstream (an " +
-			"attempt failed transiently and was re-sealed to the next) or materialize (the candidate " +
-			"could not be prepared at all — its quote, key or on-chain grounding failed). Sustained " +
-			"either way means the ranking the router hands us is putting bad providers first.",
+			"attempt failed transiently and was re-sealed to the next), materialize (the candidate " +
+			"could not be prepared at all — its quote, key or on-chain grounding failed) or " +
+			"context_length (the request was too long for it and went to one with a larger context " +
+			"window; -context-fallback). Sustained upstream or materialize means the ranking the router hands us is putting bad providers first.",
 	}, []string{"reason"})
 
 	keyRefreshes = prometheus.NewCounterVec(prometheus.CounterOpts{

@@ -211,6 +211,7 @@ type Flags struct {
 	providerReg     *string
 	providerRegRPC  *string
 	respBind        *bool
+	contextFallback *bool
 }
 
 // defaultWarmInterval is the refresh-ahead period of the background quote-cache
@@ -235,7 +236,7 @@ const defaultCollateralTTL = time.Hour
 // default: <envPrefix>_LISTEN, _ROUTER_URL, _PROVIDER_URL,
 // _ATTEST, _ATTEST_ENFORCE, _ONCHAIN, _ONCHAIN_ENFORCE, _NETWORK,
 // _CHAIN_RPC_URL, _SERVING_CONTRACT, _WARM, _PCCS_URL, _RUNTIME_RELEASES,
-// _PROVIDER_ENFORCE, _RESP_BIND.
+// _PROVIDER_ENFORCE, _RESP_BIND, _CONTEXT_FALLBACK.
 // defaultListen is the built-in listen address used when neither the flag nor
 // <envPrefix>_LISTEN is set.
 //
@@ -282,6 +283,8 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 			fmt.Sprintf("JSON-RPC endpoint of the -provider-registry environment's chain. Empty: its public endpoint (env %s)", env("PROVIDER_REGISTRY_RPC_URL"))),
 		respBind: fs.Bool("resp-bind", envBool(env("RESP_BIND"), true),
 			fmt.Sprintf("seal requests with the response binding (SPEC §7.6) to every provider whose quote, read by the -warm warmer at the provider's on-chain URL, advertises it, so a stream the router substitutes is refused at its first frame instead of after the whole stream; inert without -warm, which is the only source it trusts. false is the kill switch (env %s)", env("RESP_BIND"))),
+		contextFallback: fs.Bool("context-fallback", envBool(env("CONTEXT_FALLBACK"), false),
+			fmt.Sprintf("when a provider refuses a sealed request as longer than its context window, seal it again to the next provider of the same model with a larger one, if the route preview offered one; the refusal is returned as it is otherwise (env %s)", env("CONTEXT_FALLBACK"))),
 	}
 }
 
@@ -682,6 +685,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		// importing client/metrics directly (they already pull heavy deps); core stays
 		// metrics-library-free via this hook, mirroring WithDebugLogger.
 		core.WithMetrics(metrics.CoreMetrics{}),
+	}
+	if *f.contextFallback {
+		coreOpts = append(coreOpts, core.WithContextFallback())
+		logger.Info("context fallback enabled: a request refused as too long goes to a larger candidate", "label", label)
 	}
 	if *f.verifyResponses {
 		// Fetch the signature straight from the provider's broker endpoint (the

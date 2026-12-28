@@ -699,6 +699,16 @@ for models listed in `ZG_GATEWAY_SEAL_MODELS` (SPEC §7.5):
   (`CVM_ENV_ZG_GATEWAY_AUTO_RETRY` in `env/<target>.env`). The compose and
   `allowed_envs` name it either way, so the measured compose does not say whether it
   is on.
+- With `ZG_GATEWAY_CONTEXT_FALLBACK=true` (`CVM_ENV_ZG_GATEWAY_CONTEXT_FALLBACK` in
+  `env/<target>.env`; off by default) a sealed request its provider refused as longer
+  than its context window is sealed again to the next provider of the same model with a
+  larger one, never in the clear. The windows come from the router's `GET /v1/providers`,
+  so a provider's broker must declare its real `contextLength`. For a refusal that comes
+  as an HTTP status the router must tag it (`error.metadata.refusal_reason`, 0g-router
+  2d974d194); an older router's `400` is returned as it came, with no log line. The
+  variable is in the compose and in `allowed_envs`, so the release that adds it needs its
+  own GATEWAY record ([blue-green.md](./blue-green.md)); its value is not measured. To
+  turn it off, set the value to `false` and redeploy.
 - A job id without a key segment is polled in the clear, as before. Async image
   edits and video are not sealed.
 
