@@ -123,7 +123,11 @@ func TestToolLoopRoundSignatureFetchPastTheDeadline(t *testing.T) {
 			}
 		}
 		e, _ := m["error"].(map[string]any)
-		if e["code"] != "tool_loop_timeout" || chargesOf(m) != "no billing" {
+		want := "no billing"
+		if tc.stream {
+			want = "no trace"
+		}
+		if e["code"] != "tool_loop_timeout" || chargesOf(m) != want {
 			t.Errorf("%s: %s", tc.body, raw)
 		}
 	}
@@ -158,7 +162,7 @@ func TestToolLoopToolBodyCutByADeadline(t *testing.T) {
 	if e, _ := body["error"].(map[string]any); resp.StatusCode != http.StatusGatewayTimeout || e["code"] != "tool_loop_timeout" ||
 		chargesOf(body) != "no billing" || resp.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("L1: %d %s", resp.StatusCode, raw)
-	} else if msg, _ := e["message"].(string); !strings.Contains(msg, "x_0g_trace has what its calls cost, when that is known") {
+	} else if msg, _ := e["message"].(string); !strings.Contains(msg, "calls it made may have been charged") {
 		// The message says where the cost is, and that it may not be known.
 		t.Errorf("L1: message %q", msg)
 	}
@@ -182,7 +186,7 @@ func TestToolLoopToolCallIndexBound(t *testing.T) {
 		if n == 64 && (!done || e != nil || strings.Count(string(raw), `"name":"f`) != 64) {
 			t.Errorf("64 calls: %.400s", raw)
 		}
-		if n == 65 && (done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no billing") {
+		if n == 65 && (done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no trace") {
 			t.Errorf("65 calls: %v, [DONE] %v", m, done)
 		}
 	}
@@ -203,7 +207,7 @@ func TestToolLoopFirstFrameBound(t *testing.T) {
 		if n == 256 && (!done || e != nil) {
 			t.Errorf("256: %.300s", raw)
 		}
-		if n == 257 && (done || e["code"] != "invalid_sealed_response" || e["type"] != "api_error" || chargesOf(m) != "no billing" ||
+		if n == 257 && (done || e["code"] != "invalid_sealed_response" || e["type"] != "api_error" || chargesOf(m) != "no trace" ||
 			strings.Contains(string(raw), "first frame")) {
 			t.Errorf("257: %s", raw)
 		}

@@ -1407,7 +1407,7 @@ func classifyLoopFailure(callerCtx context.Context, err, roundErr error, calls [
 // classifyFailure is the row of a failure for a caller still there.
 func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 	timeout := loopFailure{code: "E13", status: http.StatusGatewayTimeout,
-		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; x_0g_trace has what its calls cost, when that is known")}
+		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; calls it made may have been charged")}
 	var (
 		rf *toolloop.RoundFailure
 		tf *toolloop.ToolFailure
@@ -1493,9 +1493,11 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 
 // writeLoopFailure is the one writer of a loop's error (design v3 E20):
 // before the stream is committed a status and a body, after it an error frame
-// in the router's shape, without [DONE] (E2). Either carries the request's
-// x_0g_trace (toolloop.Summary), and says X-Should-Retry: false whenever a call
-// may have been charged (S2, E5).
+// in the router's shape, without [DONE] (E2). The body carries the request's
+// x_0g_trace (toolloop.Summary) and says X-Should-Retry: false whenever a call
+// may have been charged (S2, E5). The frame has no x_0g_trace, for now: the web
+// UI skips the rest of a frame that has one, so the error in it would go
+// unseen and a cut-off answer pass for a whole one.
 func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f toolloop.Format, out *loopWriter, committed bool,
 	lf loopFailure, calls []toolloop.Call) {
 	env := lf.env
@@ -1503,12 +1505,8 @@ func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f tooll
 		// A router or core error passed on as the sealed path passes it on.
 		env = o.errorEnvelope(r, lf.coreErr)
 	}
-	trace := toolloop.Summary(calls)
 	if committed {
 		frame := map[string]any{"error": errorObject(env)}
-		if trace != nil {
-			frame[toolloop.FieldTrace] = trace
-		}
 		name := ""
 		if f == toolloop.FormatAnthropic {
 			name, frame["type"] = "error", "error"
@@ -1526,7 +1524,7 @@ func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f tooll
 	if lf.noRetry || toolloop.ChargeOf(calls) != toolloop.ChargeNone {
 		w.Header().Set(headerShouldRetry, "false")
 	}
-	if trace != nil {
+	if trace := toolloop.Summary(calls); trace != nil {
 		env[toolloop.FieldTrace] = trace
 	}
 	extendWriteDeadline(w) // P2a

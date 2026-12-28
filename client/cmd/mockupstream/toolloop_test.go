@@ -1065,7 +1065,7 @@ func TestToolLoopStreamErrorAfterCommit(t *testing.T) {
 		last := data[len(data)-1]
 		m := decode(t, []byte(last))
 		e, _ := m["error"].(map[string]any)
-		if e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1 web-search*1" || strings.Contains(string(raw), "[DONE]") {
+		if e["code"] != "invalid_sealed_response" || chargesOf(m) != "no trace" || strings.Contains(string(raw), "[DONE]") {
 			t.Errorf("%s: last frame %s", path, last)
 		}
 		if path == endpoint.Anthropic.Path && (events[len(events)-1] != "error" || m["type"] != "error") {
@@ -2190,7 +2190,7 @@ func TestToolLoopStreamWithoutUsageChunk(t *testing.T) {
 		}
 		m, done := lastFrame(t, raw)
 		e, _ := m["error"].(map[string]any)
-		if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1" {
+		if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no trace" {
 			t.Errorf("%s: last frame %v, [DONE] %v", marker, m, done)
 		}
 		if scrape(t, series)-before != 1 {
@@ -2432,7 +2432,7 @@ func TestToolLoopRoundBound(t *testing.T) {
 		if extra == 0 && (!done || e != nil) {
 			t.Errorf("at the bound: %v", m)
 		}
-		if extra == 1 && (done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no billing") {
+		if extra == 1 && (done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no trace") {
 			t.Errorf("past the bound: %v, [DONE] %v", m, done)
 		}
 	}

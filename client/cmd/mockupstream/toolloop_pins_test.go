@@ -116,7 +116,7 @@ func TestToolLoopSM5AfterTheUsageChunk(t *testing.T) {
 	}
 	m, done := lastFrame(t, raw)
 	e, _ := m["error"].(map[string]any)
-	if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1" {
+	if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no trace" {
 		t.Errorf("last frame %v, [DONE] %v", m, done)
 	}
 	if scrape(t, charged)-before != 1 || scrape(t, maybe) != beforeMaybe {
@@ -219,7 +219,7 @@ func TestToolLoopFrameRefusedAfterTheUsageChunk(t *testing.T) {
 	}
 	m, done := lastFrame(t, raw)
 	e, _ := m["error"].(map[string]any)
-	if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "model*1" {
+	if done || e["code"] != "invalid_sealed_response" || chargesOf(m) != "no trace" {
 		t.Errorf("last frame %v, [DONE] %v", m, done)
 	}
 	if scrape(t, charged)-before != 1 || scrape(t, maybe) != beforeMaybe {
@@ -367,6 +367,13 @@ func TestToolLoopTraceProvider(t *testing.T) {
 				}
 				want := `"provider":"` + sealedTo + `","provider_identity":"0g"`
 				_, trace, _ := strings.Cut(string(raw), `"x_0g_trace":`)
+				if refused && stream && path == endpoint.Anthropic.Path {
+					// Committed before round 1: an error frame, which has no trace.
+					if trace != "" || !strings.Contains(string(raw), `"error"`) {
+						t.Errorf("%s: %s", path, raw)
+					}
+					continue
+				}
 				if trace == "" || refused && strings.Contains(trace, `"provider`) || !refused && !strings.Contains(trace, want) {
 					t.Errorf("%s stream %v refused %v: %s", path, stream, refused, raw)
 				}

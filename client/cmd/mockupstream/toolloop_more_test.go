@@ -341,7 +341,7 @@ func (p *panickingFlusher) Flush() { p.ResponseWriter.(http.Flusher).Flush() }
 func (p *panickingFlusher) Unwrap() http.ResponseWriter { return p.ResponseWriter }
 
 // E18 after the commit: a panic of the loop's own once the stream is
-// committed is an error frame (gateway_error), the calls listed, no [DONE],
+// committed is an error frame (gateway_error), with no x_0g_trace and no [DONE],
 // counted as E18.
 func TestToolLoopPanicAfterCommitIsAnErrorFrame(t *testing.T) {
 	gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler {
@@ -357,7 +357,7 @@ func TestToolLoopPanicAfterCommitIsAnErrorFrame(t *testing.T) {
 	}
 	m, done := lastFrame(t, raw)
 	e, _ := m["error"].(map[string]any)
-	if done || e["type"] != "gateway_error" || e["message"] != "the request could not be completed" || chargesOf(m) != "model*2 web-search*1" {
+	if done || e["type"] != "gateway_error" || e["message"] != "the request could not be completed" || chargesOf(m) != "no trace" {
 		t.Errorf("last frame %v, [DONE] %v", m, done)
 	}
 	if d := scrape(t, series) - before; d != 1 {

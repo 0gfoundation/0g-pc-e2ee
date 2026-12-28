@@ -163,7 +163,7 @@ build): each model round and each search
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
 sent `preferred`: see the end of this section).
-The answer, and an error after a call was answered, carry one `x_0g_trace` for the
+The answer, and an error body (not a stream's error frame, below) after a call was answered, carry one `x_0g_trace` for the
 whole request, in the format of the router's own: the `request_id` of the last model
 round that was answered, the `provider` the gateway sealed the model rounds to (not the
 router's claim of who served them; left out when round 1 got no `200`) and its
@@ -196,7 +196,9 @@ failure before the answer is committed is a status code, as the same failure of
 round 1 would be, with `X-Should-Retry: false` once anything may have been charged.
 A streamed answer is committed when round 1 is sent (messages) or its first frame
 comes (chat); a failure after that, a later round's included, ends the `200` stream
-with an error frame (the same `error` object, and `x_0g_trace`) and no `[DONE]`.
+with an error frame (the same `error` object) and no `[DONE]`. That frame has no
+`x_0g_trace` for now: the web UI's stream reader skips the rest of a frame that has
+one, and would miss the error. It can come back once the web UI is fixed.
 A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls
 streamed: a streamed round counts the answer's opened content, a buffered one
 the sealed body as it comes from the router. Past either, it is

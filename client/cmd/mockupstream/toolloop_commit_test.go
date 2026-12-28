@@ -120,7 +120,7 @@ func TestToolLoopMessagesRoundOneFailureIsAnErrorFrame(t *testing.T) {
 		m := decode(t, []byte(data[0]))
 		e, _ := m["error"].(map[string]any)
 		code, _ := e["code"].(string)
-		if m["type"] != "error" || e == nil || code != tc.code || chargesOf(m) != "no billing" {
+		if m["type"] != "error" || e == nil || code != tc.code || chargesOf(m) != "no trace" {
 			t.Errorf("%s: error frame %s", tc.name, data[0])
 		}
 	}
