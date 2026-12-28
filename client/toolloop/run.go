@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
@@ -59,6 +60,8 @@ type Loop struct {
 	// (design v3 T1: its deadline), and how to cancel it. Unset, a call runs
 	// under its round's context.
 	CallContext func(ctx context.Context) (context.Context, context.CancelFunc)
+	// clock is what the datetime tool tells the time by: time.Now when nil.
+	clock func() time.Time
 }
 
 // Outcomes of a tool call, for metrics (design v3 L2): a fixed set, the same
@@ -367,8 +370,16 @@ type job struct {
 	run func(context.Context) (result, error)
 }
 
+func (st *state) now() time.Time {
+	if st.l.clock != nil {
+		return st.l.clock()
+	}
+	return time.Now()
+}
+
 // plan settles a round's calls in call order (design v3 S7): those the gateway
-// does not send are answered in results (ST1), and the rest are the jobs.
+// does not send are answered in results (ST1; every datetime call), and the
+// rest are the jobs.
 func (st *state) plan(ctx context.Context, round int, calls []call, results []result) []job {
 	var jobs []job
 	refuse := func(i int, why string) { results[i] = result{text: why, isErr: true} }
@@ -397,6 +408,14 @@ func (st *state) plan(ctx context.Context, round int, calls []call, results []re
 
 	fetching := map[string]int{} // link → index into jobs
 	for i, c := range calls {
+		if c.name == datetimeFunction {
+			// Answered here, however often it is asked for: nothing goes out.
+			results[i] = st.spec.datetime.now(st.now())
+			if st.l.Observe != nil {
+				st.l.Observe(ToolDatetime, OutcomeSuccess, round)
+			}
+			continue
+		}
 		if c.name == webFetchFunction {
 			if c.arg == "" {
 				refuse(i, resultNoURL)

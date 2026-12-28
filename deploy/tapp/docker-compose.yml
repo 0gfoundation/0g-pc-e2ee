@@ -151,7 +151,7 @@ services:
       # means is there). None turns a tool on: only a tool: entry of
       # ZG_GATEWAY_SEAL_MODELS would.
       #
-      # The first release is Web Search alone: do not add tool:web_fetch to .env.
+      # The first release has no Web Fetch: do not add tool:web_fetch to .env.
       # tool:file_parse and tool:* fail startup in this build (design v3 K1a).
       #
       # .env is measured (README "Measured"): changing any of these values there,

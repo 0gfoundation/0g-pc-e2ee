@@ -26,20 +26,13 @@ type fetchSpec struct {
 // fetched stay the user's and the searches', whatever it says), and of a list the
 // entries that are not strings are passed over.
 func parseFetchOptions(entry json.RawMessage) *fetchSpec {
-	var h struct {
-		Parameters json.RawMessage `json:"parameters"`
-	}
-	opts := entry
-	if json.Unmarshal(entry, &h) == nil && len(h.Parameters) > 0 {
-		opts = h.Parameters
-	}
 	var o struct {
 		MaxUses          json.Number `json:"max_uses"`
 		MaxContentTokens json.Number `json:"max_content_tokens"`
 		AllowedDomains   []string    `json:"allowed_domains"`
 		BlockedDomains   []string    `json:"blocked_domains"`
 	}
-	_ = json.Unmarshal(opts, &o)
+	_ = json.Unmarshal(entryOptions(entry), &o)
 	s := &fetchSpec{maxUses: webFetchDefaultUses, maxChars: webFetchDefaultChars,
 		allowed: normalizeDomains(o.AllowedDomains), blocked: normalizeDomains(o.BlockedDomains)}
 	if n, ok := jsonInt(o.MaxUses); ok {
@@ -49,6 +42,18 @@ func parseFetchOptions(entry json.RawMessage) *fetchSpec {
 		s.maxChars = min(max(n, 1)*4, webFetchMaxChars)
 	}
 	return s
+}
+
+// entryOptions is where a server-tool entry has its options: its "parameters"
+// whenever that is there at all, else the entry itself (extractWebFetchTool).
+func entryOptions(entry json.RawMessage) json.RawMessage {
+	var h struct {
+		Parameters json.RawMessage `json:"parameters"`
+	}
+	if json.Unmarshal(entry, &h) == nil && len(h.Parameters) > 0 {
+		return h.Parameters
+	}
+	return entry
 }
 
 func jsonInt(n json.Number) (int, bool) {

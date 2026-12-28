@@ -400,7 +400,7 @@ func TestServerToolCases(t *testing.T) {
 				t.Errorf("all-sealed %v, %s: serverTool %q loop %v", allSealed, c.name, c.serverTool, c.loop)
 			}
 		}
-		if n != 12 {
+		if n != 16 {
 			t.Errorf("all-sealed %v: %d server-tool cases", allSealed, n)
 		}
 	}
@@ -408,7 +408,7 @@ func TestServerToolCases(t *testing.T) {
 
 // -tools takes the -seal-models names of the tools it has cases for.
 func TestCheckTools(t *testing.T) {
-	for in, ok := range map[string]bool{"web_search": true, "web_search, web_fetch": true, "": true, "web-search": false, "file_parse": false} {
+	for in, ok := range map[string]bool{"web_search": true, "web_search, web_fetch": true, "datetime": true, "": true, "web-search": false, "file_parse": false} {
 		if _, err := checkTools(in); (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
 		}
@@ -505,7 +505,7 @@ func TestUnsealableCases(t *testing.T) {
 			t.Errorf("%+v", c)
 		}
 	}
-	if len(names) != 48 || clear != 16 || plain != 12 {
+	if len(names) != 60 || clear != 20 || plain != 12 {
 		t.Errorf("%d cases, %d preferred, %d with no tool", len(names), clear, plain)
 	}
 }

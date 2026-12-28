@@ -140,30 +140,31 @@ browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path onl
 
 ### 5.5 Server-side tools: what is in place
 
-Server tools (`0g:web_search`, `0g:web_fetch`, files) are to run in the gateway's
+Server tools (`0g:web_search`, `0g:web_fetch`, `0g:datetime`, files) are to run in the gateway's
 own tool loop, so that for a sealed request neither the conversation, the queries,
 the pages nor the files reach the router in the clear (contract v2). This build runs
-the loop for Web Search and Web Fetch; files are not in it. What is, and what it changes:
+the loop for Web Search, Web Fetch and datetime; files are not in it. What is, and what it changes:
 
 **Turning a tool on.** Only by name, in `-seal-models` (`ZG_GATEWAY_SEAL_MODELS`):
-`tool:web_search`, `tool:web_fetch`, `tool:file_parse`, or `tool:*` for all three,
-beside the chat models it is for. `*` turns on no tool, and may stand beside `tool:`
+`tool:web_search`, `tool:web_fetch`, `tool:file_parse`, `tool:datetime`, or `tool:*` for
+all of them, beside the chat models it is for. `*` turns on no tool, and may stand beside `tool:`
 entries (`*,tool:web_search`: every model sealed, Web Search on) though still
 not beside a model. A `tool:` entry is never a model name, and any other entry is one,
 `0g:web_search` included, read as before. Startup fails for a `tool:`
 name it does not know, for `tool:` entries beside nothing that seals chat or messages
 (`tool:web_search` alone, `embedding:*,tool:web_search`), and for a tool this build
-cannot run: `tool:file_parse` and `tool:*` in this build. No deployment turns on more
-than Web Search. A list with no `tool:` entry, the
+cannot run: `tool:file_parse` and `tool:*` in this build. No deployment turns on
+Web Fetch. A list with no `tool:` entry, the
 default `*` included, means what it did.
 
 **The loop.** With its tool on, a sealed chat or messages request that lists
-`0g:web_search`, `0g:web_fetch` or `openrouter:web_fetch` and carries no file part is
+`0g:web_search`, `0g:web_fetch`, `openrouter:web_fetch` or `0g:datetime` and carries no file part is
 served by the gateway (one with a file part is served as it would be without the loop:
-`tool:file_parse` is not in this build): each model round and each tool call
+`tool:file_parse` is not in this build): each model round and each tool call (but datetime's, below)
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
-sent `preferred`: see the end of this section).
+sent `preferred`: see the end of this section). A tool that is on but has no client here
+is `501` alone, by name: requests that do not list it are served.
 The answer, and an error body (not a stream's error frame, below) once a call was answered or may have been charged, carry one `x_0g_trace` for the
 whole request, in the format of the router's own: the `request_id` of the last model
 round that was answered, `request_ids`, those of the answered calls in order (the router
@@ -257,6 +258,23 @@ the user did write, and the model is then told that the page cannot be read: one
 password, a parameter that looks like a credential (`?token=`, a pre-signed link's
 signature), or a host that is not public.
 
+**Datetime.** `0g:datetime` lets the model ask for the current date and time, through a
+function `current_datetime` that takes nothing. The gateway answers it itself: no request
+goes out for it, it costs nothing beyond the model rounds, and it is not in
+`x_0g_trace`, nor a comment in a stream. It counts towards the rounds that may call a
+tool, not towards any limit of its own. The model is given
+`{"datetime": "2026-07-15T14:30:05.007-04:00", "timezone": "America/New_York"}`, in the
+entry's `timezone`: an IANA name, under `parameters` when the entry has that, else beside
+`type`; of several entries, the last one's. A name that is none, `Local` included, is
+`UTC`, and the answer's `timezone` says so. The model cannot choose the zone. The time is the
+CVM's clock, which its host can set: a wrong clock gives the model a wrong time, and
+nothing else. OpenRouter's `openrouter:datetime` is not read as this tool, and goes to the
+provider as written. The router has no such tool: a request that goes out in the clear
+takes `0g:datetime` to the provider as written too. An `0g/auto` request that lists it, unlike
+one that lists the web tools, may be given a sealed model or not: with a sealed one it
+runs the loop (or is `501` when another tool is on and this one is not), and with any
+other the tool does not run. A caller that needs the tool names a sealed model.
+
 **`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
 forwarded through the catch-all as before. Every other method, path and spelling in
 the namespace (`POST /v1/tools`, `/v1/tools/run`, `/v1/tools/`, `/V1/tools`, `//v1/tools`,
@@ -288,7 +306,7 @@ that turning a tool on later is a change of env file alone; adding them changed 
 measured compose files, and so their hashes.
 
 **Tool clients.** With a tool on and `-verify-responses`, the gateway builds a client
-for each tool turned on (`endpoint.WebSearch`, `WebFetch`, and in a later build
+for each tool turned on but datetime, which needs none (`endpoint.WebSearch`, `WebFetch`, and in a later build
 `FileParse`: sealed under the `tool` profile, `POST /v1/tools/run`), and with `-warm`
 the warmer prepares the providers of the
 tools turned on, and no other tool's (`service_type=tool`, `canonical_id=<tool>`; an

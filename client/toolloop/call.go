@@ -1,9 +1,10 @@
 // Package toolloop runs the server-side tools of a sealed chat or messages
-// request inside the gateway (contract v2 §5, design v3): the 0g:web_search and
-// 0g:web_fetch tools a caller lists. Each model round and each tool call is its
-// own sealed, verified request through the router, made by the caller of this
-// package (openaiproxy): this package decides what is sent and what the answers
-// mean, and keeps the record of every call (design v3 §1).
+// request inside the gateway (contract v2 §5, design v3): the 0g:web_search,
+// 0g:web_fetch and 0g:datetime tools a caller lists. Each model round and each
+// tool call (but datetime's, answered here) is its own sealed, verified request
+// through the router, made by the caller of this package (openaiproxy): this
+// package decides what is sent and what the answers mean, and keeps the record
+// of every call (design v3 §1).
 package toolloop
 
 import (
@@ -29,6 +30,9 @@ const (
 	KindModel     = "model"
 	ToolWebSearch = "web-search"
 	ToolWebFetch  = "web-fetch"
+	// ToolDatetime is no tool row and no Call's kind: the gateway answers it
+	// itself. It is a metric label.
+	ToolDatetime = "datetime"
 )
 
 // State is where one call ended: a row of design v3 §1.2 (a model round) or

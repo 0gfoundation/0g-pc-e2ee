@@ -120,8 +120,8 @@ func envOrNonEmpty(key, def string) string {
 // tool row is built: its providers would be warmed for a loop that cannot run.
 func gatewayBuildOptions(s sealModels, verify bool) []proxycli.BuildOption {
 	opts := []proxycli.BuildOption{proxycli.Serves(endpoint.All...)}
-	if s.toolsOn() && verify {
-		opts = append(opts, proxycli.ServesTools(s.toolNames()...))
+	if rows := s.toolRows(); len(rows) > 0 && verify {
+		opts = append(opts, proxycli.ServesTools(rows...))
 	}
 	return opts
 }
@@ -130,25 +130,20 @@ func gatewayBuildOptions(s sealModels, verify bool) []proxycli.BuildOption {
 // (design v3 K6a: then nothing of the loop is mounted). unavailable is why
 // the loop cannot run on this gateway, "" when it can (K3, K19): responses
 // not verified (-verify-responses), quotes not verified (-attest), no router
-// to reach the tools (direct-broker mode), or a tool's client missing. A
-// request the loop would serve is then refused with 501 (E8), unless its caller
-// sent X-0G-Encrypted-Transit: preferred.
+// to reach the tools (direct-broker mode), or a tool's client missing, which
+// is said of the requests listing that tool alone. A request the loop would
+// serve is then refused with 501 (E8), unless its caller sent
+// X-0G-Encrypted-Transit: preferred.
 func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string]*core.Client, limits toolLoopLimits) (loop *openaiproxy.ToolLoop, unavailable string) {
 	if !s.toolsOn() {
 		return nil, ""
 	}
 	on := map[string]bool{}
-	var missing []string
 	for name, row := range toolEntryNames {
-		if !s.tools[row] {
-			continue
-		}
-		on[name] = true
-		if tools[row] == nil {
-			missing = append(missing, toolPrefix+name)
+		if s.tools[row] {
+			on[name] = true
 		}
 	}
-	slices.Sort(missing)
 	switch {
 	case !verify:
 		unavailable = "-verify-responses is off"
@@ -156,12 +151,10 @@ func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string
 		unavailable = "-attest is off"
 	case !routerMode:
 		unavailable = "direct-broker mode (-provider-url): there is no router to reach the tools"
-	case len(missing) > 0:
-		unavailable = "no client for " + strings.Join(missing, ", ")
 	}
 	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, MaxPerCaller: limits.perCaller, Unavailable: unavailable}
 	// The reason is the loop's own, whichever it refuses on: those checked
-	// here, or one only the loop checks (unreachable from main today).
+	// here, or one the loop checks (a tool's client missing among them).
 	return loop, loop.Reason()
 }
 

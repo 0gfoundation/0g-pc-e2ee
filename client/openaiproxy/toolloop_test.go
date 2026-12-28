@@ -307,6 +307,79 @@ func TestToolLoopConfig(t *testing.T) {
 	}
 }
 
+// A tool that cannot run (no client of its row) is refused alone, and named at
+// startup: a request that does not list it is served. A caller that sent
+// preferred gets no 501, and one the tool is added for by a tool_addition does.
+// datetime needs no client.
+func TestToolLoopOneToolCannotRun(t *testing.T) {
+	model := func(ep endpoint.Endpoint) *core.Client {
+		return core.New(core.Provider{}, core.WithEndpoint(ep), core.WithResponseVerification(noSigs{}, noRecover))
+	}
+	fetch := core.New(core.Provider{}, core.WithEndpoint(endpoint.WebFetch), core.WithResponseVerification(noSigs{}, noRecover))
+	cfg := &ToolLoop{On: map[string]bool{toolloop.NameWebSearch: true, toolloop.NameWebFetch: true, toolloop.NameDatetime: true},
+		Tools: map[string]*core.Client{endpoint.WebFetch.Tool: fetch}}
+	if got := cfg.Reason(); got != "no client for the tool web_search" {
+		t.Errorf("reason %q", got)
+	}
+	if got := (&ToolLoop{On: map[string]bool{toolloop.NameDatetime: true}}).Reason(); got != "" {
+		t.Errorf("datetime alone: reason %q", got)
+	}
+	if none := (&ToolLoop{On: map[string]bool{toolloop.NameWebSearch: true, toolloop.NameWebFetch: true}}); none.Runs() || !cfg.Runs() ||
+		none.Reason() != "no client for the tool web_fetch; no client for the tool web_search" {
+		t.Errorf("runs %v and %v, reason %q", none.Runs(), cfg.Runs(), none.Reason())
+	}
+	// The cap is reported while any tool can run, and 0 when none can.
+	for want, on := range map[string]map[string]bool{
+		"5": {toolloop.NameWebSearch: true, toolloop.NameDatetime: true},
+		"0": {toolloop.NameWebSearch: true, toolloop.NameWebFetch: true},
+	} {
+		(&ToolLoop{On: on, MaxInFlight: 5}).Reason()
+		rec := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if !strings.Contains(rec.Body.String(), "\nzg_gateway_tool_loop_inflight_limit "+want+"\n") {
+			t.Errorf("%v: the cap reported is not %s", on, want)
+		}
+	}
+	mux := http.NewServeMux()
+	Register(mux, endpoint.Chat, model(endpoint.Chat), WithToolLoop(cfg))
+	Register(mux, endpoint.Anthropic, model(endpoint.Anthropic), WithToolLoop(cfg))
+	const user = `{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"tools":[`
+	for _, tc := range []struct {
+		name, path, body, transit string
+		served, refused           bool // by the loop
+	}{
+		{"datetime", endpoint.Chat.Path, user + `{"type":"0g:datetime"}]}`, "", true, false},
+		{"web_fetch", endpoint.Chat.Path, user + `{"type":"0g:web_fetch"},{"type":"0g:datetime"}]}`, "", true, false},
+		{"web_search", endpoint.Chat.Path, user + `{"type":"0g:web_search"}]}`, "", false, true},
+		{"both", endpoint.Chat.Path, user + `{"type":"0g:datetime"},{"type":"0g:web_search"}]}`, "", false, true},
+		{"preferred", endpoint.Chat.Path, user + `{"type":"0g:datetime"},{"type":"0g:web_search"}]}`, "preferred", false, false},
+		{"added", endpoint.Anthropic.Path, addsWebSearch, "", false, true},
+		{"added, preferred", endpoint.Anthropic.Path, addsWebSearch, "preferred", false, false},
+	} {
+		format := map[string]string{endpoint.Chat.Path: "chat", endpoint.Anthropic.Path: "messages"}[tc.path]
+		misconfigured := `failure="E8",format="` + format + `",result="misconfigured",round="0",stream="false"}`
+		allBefore, before := loopResults(t, misconfigured)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer sk-test")
+		if tc.transit != "" {
+			r.Header.Set(HeaderEncryptedTransit, tc.transit)
+		}
+		mux.ServeHTTP(w, r)
+		all, after := loopResults(t, misconfigured)
+		refused := w.Code == http.StatusNotImplemented && strings.Contains(w.Body.String(), codeToolsNotEnabled) && w.Header().Get(headerShouldRetry) == "false" &&
+			strings.Contains(w.Body.String(), `encrypted requests: web_search"`)
+		if refused != tc.refused || (after-before == 1) != tc.refused || (all-allBefore == 1) != (tc.served || tc.refused) {
+			t.Errorf("%s: %d %s, loop counted %v, misconfigured %v", tc.name, w.Code, w.Body, all-allBefore, after-before)
+		}
+	}
+}
+
+// addsWebSearch lists datetime, and web_search by a tool_addition.
+const addsWebSearch = `{"model":"m","max_tokens":9,"tools":[{"type":"0g:datetime"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"},` +
+	`{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"0g:web_search","name":"web_search_x"}}}]}]}`
+
 // The loop is the chat and messages surfaces' alone: on any other, a body
 // listing a 0g tool is that surface's request as before, never the loop's
 // (here, a loop that could only refuse).

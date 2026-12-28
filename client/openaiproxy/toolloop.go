@@ -23,9 +23,10 @@ import (
 )
 
 // The gateway's tool loop (contract v2 §5, design v3) on the chat and
-// messages surfaces: a sealed request that lists 0g:web_search or 0g:web_fetch is served by
-// model rounds and tool calls the gateway makes itself, each a sealed,
-// verified request through the router. What is sent and what the answers mean
+// messages surfaces: a sealed request that lists a 0g tool
+// (toolloop.ListedTools) is served by model rounds and tool calls the gateway
+// makes itself, each (but datetime's, which it answers) a sealed, verified
+// request through the router. What is sent and what the answers mean
 // is client/toolloop; this is its HTTP side: which requests are the loop's,
 // each call's state from what core reported (design v3 S1), the time limits
 // (§3), the loop's slots (§7), and the one writer of a loop's error (E20).
@@ -38,10 +39,12 @@ import (
 // used: its first use (WithToolLoop, Reason) reads it once for good.
 //
 // It checks what it can see for itself: every tool on is one this build runs,
-// with a client of that tool's row that verifies responses, a model client
-// that verifies them on each surface, and a MaxInFlight that is not negative
-// (design v3 K2, K21). What it cannot see (quotes verified, a router to reach)
-// is its caller's to say, in Unavailable (K19).
+// with a client of that tool's row that verifies responses (but datetime, which
+// the gateway runs itself), a model client that verifies them on each surface,
+// and a MaxInFlight that is not negative (design v3 K2, K21). A tool that fails
+// its own check is refused alone: requests that do not list it are served.
+// What it cannot see (quotes verified, a router to reach) is its caller's to
+// say, in Unavailable (K19).
 type ToolLoop struct {
 	// On are the tools -seal-models turned on, by name (toolloop.NameWebSearch,
 	// "web_search"): a name mapped to false is not on. None on: WithToolLoop
@@ -49,9 +52,10 @@ type ToolLoop struct {
 	On map[string]bool
 	// Tools are the clients of the tool rows, by tool row name
 	// (endpoint.WebSearch.Tool, "web-search", not On's "web_search"). Every
-	// tool on needs one that verifies responses (design v3 K2, K21); checked
-	// here, not trusted. A key that is no tool row this build runs makes the
-	// loop unavailable, so a mixed-up key is said at startup (Reason).
+	// tool on but datetime needs one that verifies responses (design v3 K2,
+	// K21); checked here, not trusted. A key that is no tool row this build
+	// runs makes the loop unavailable, so a mixed-up key is said at startup
+	// (Reason).
 	Tools map[string]*core.Client
 	// MaxInFlight caps the loop requests served at once (design v3 P1); 0 is
 	// no cap of its own. A negative one makes the loop unavailable.
@@ -81,10 +85,12 @@ func WithToolLoop(cfg *ToolLoop) Option {
 }
 
 // loopTools maps a tool's -seal-models name to its tool row. The tools this
-// build runs: one turned on that is not here cannot run.
+// build runs: one turned on that is not here cannot run. "" is a tool with no
+// row, which the gateway runs itself.
 var loopTools = map[string]string{
 	toolloop.NameWebSearch: toolloop.ToolWebSearch,
 	toolloop.NameWebFetch:  toolloop.ToolWebFetch,
+	toolloop.NameDatetime:  "",
 }
 
 // loopRows are the tool rows of loopTools: the keys a ToolLoop's Tools may have.
@@ -102,7 +108,7 @@ func (cfg *ToolLoop) config() *loopConfig {
 		if len(on) == 0 {
 			return
 		}
-		l := &loopConfig{on: on, tools: map[string]*core.Client{}, unavailable: cfg.Unavailable}
+		l := &loopConfig{on: on, tools: map[string]*core.Client{}, broken: map[string]string{}, unavailable: cfg.Unavailable}
 		names := make([]string, 0, len(on))
 		for name := range on {
 			names = append(names, name)
@@ -124,16 +130,20 @@ func (cfg *ToolLoop) config() *loopConfig {
 			c := cfg.Tools[tool]
 			switch {
 			case !ok:
-				l.unavailable = cmpOr(l.unavailable, "the tool "+name+" is not implemented by this build")
+				l.broken[name] = "the tool " + name + " is not implemented by this build"
+			case tool == "":
 			case c == nil:
-				l.unavailable = cmpOr(l.unavailable, "no client for the tool "+name)
+				l.broken[name] = "no client for the tool " + name
 			case !c.VerifiesResponses():
-				l.unavailable = cmpOr(l.unavailable, "the client of the tool "+name+" does not verify responses")
+				l.broken[name] = "the client of the tool " + name + " does not verify responses"
 			case c.Endpoint().Tool != tool:
-				l.unavailable = cmpOr(l.unavailable, "the client of the tool "+name+" is not that tool's row")
+				l.broken[name] = "the client of the tool " + name + " is not that tool's row"
 			default:
 				l.tools[tool] = c
 			}
+		}
+		if len(l.broken) == len(on) {
+			l.unavailable = cmpOr(l.unavailable, l.why(on))
 		}
 		switch {
 		case cfg.MaxInFlight < 0:
@@ -159,18 +169,29 @@ func (cfg *ToolLoop) config() *loopConfig {
 	return cfg.built
 }
 
-// Reason is why the loop cannot run on this gateway, "" when it can or when
-// no tool is on: Unavailable when that was given, else what the ToolLoop found
-// itself (design v3 K19: for the startup log). A surface whose own model
-// client does not verify responses is refused for that besides.
+// Reason is why the loop cannot run on this gateway, or not every tool that is
+// on, "" when all can or when no tool is on: Unavailable when that was given,
+// else what the ToolLoop found itself (design v3 K19: for the startup log). A
+// surface whose own model client does not verify responses is refused for that
+// besides.
 func (cfg *ToolLoop) Reason() string {
 	if cfg == nil {
 		return ""
 	}
 	if l := cfg.config(); l != nil {
-		return l.unavailable
+		return l.why(l.on)
 	}
 	return ""
+}
+
+// Runs reports whether some tool that is on can run: with a Reason, that only
+// the tools it names cannot.
+func (cfg *ToolLoop) Runs() bool {
+	if cfg == nil {
+		return false
+	}
+	l := cfg.config()
+	return l != nil && l.unavailable == ""
 }
 
 func cmpOr(a, b string) string {
@@ -187,6 +208,24 @@ type loopConfig struct {
 	callers *callerSlots  // nil: no cap per caller
 	// unavailable: why the loop cannot run here; "" when it can.
 	unavailable string
+	// broken: why a tool that is on cannot run, by name, though the loop can.
+	broken map[string]string
+}
+
+// why is why the loop cannot serve a request that lists these tools, "" when
+// it can.
+func (l *loopConfig) why(listed map[string]bool) string {
+	if l.unavailable != "" {
+		return l.unavailable
+	}
+	var reasons []string
+	for name := range listed {
+		if r := l.broken[name]; r != "" {
+			reasons = append(reasons, r)
+		}
+	}
+	slices.Sort(reasons)
+	return strings.Join(reasons, "; ")
 }
 
 // forSurface is l as a surface whose client is c has it: a model client that
@@ -287,27 +326,18 @@ func codedEnvelope(typ, code, msg string) map[string]any {
 // (file_parse is not on in this build, K7). A request it refuses is answered
 // here, and counted (L7), and then handled reports true.
 //
-// One this gateway's configuration keeps it from serving (a tool not on, a
-// loop that cannot run) is a 501, but not to a caller that sent preferred: that
-// one may yet go out in the clear, where the router may run the tool, so it
-// goes on as with no tool on. That is sealed as sent when a provider can be sealed
-// to, and else in the clear (transitFallback).
+// One this gateway's configuration keeps it from serving (a tool not on, or a
+// loop or a tool that cannot run) is a 501, but not to a caller that sent
+// preferred: that one may yet go out in the clear, where the router may run a
+// tool of its own, so it goes on as with no tool on. That is sealed as sent when
+// a provider can be sealed to, and else in the clear (transitFallback).
 func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) (in, handled bool) {
 	listed := toolloop.ListedTools(req["tools"])
 	if len(listed) == 0 {
 		return false, false
 	}
-	refuse := func(result, failure string, status int, typ, code, msg string, noRetry bool) (bool, bool) {
-		metrics.ToolLoopResult(result, failure, 0, stream, metricFormat(f))
-		if noRetry {
-			w.Header().Set(headerShouldRetry, "false")
-		}
-		noteNotRetriable(r.Context())
-		writeErrorObject(w, status, codedEnvelope(typ, code, msg))
-		return false, true
-	}
-	off := l.off(listed)
-	if (len(off) > 0 || l.unavailable != "") && callerTransit(r) == core.TransitPreferred {
+	off, why := l.off(listed), l.why(listed)
+	if (len(off) > 0 || why != "") && callerTransit(r) == core.TransitPreferred {
 		return false, false
 	}
 	switch {
@@ -317,12 +347,15 @@ func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloo
 	case HasFilePart(req):
 		// K7: with file_parse off, a file part is served as without the loop.
 		return false, false
-	case l.unavailable != "":
-		return refuse(metrics.ToolLoopMisconfigured, "E8", http.StatusNotImplemented, "gateway_error", codeToolsNotEnabled,
-			"0G server tools cannot run on this gateway for encrypted requests", true)
+	case why != "":
+		l.refuseUnavailable(w, r, f, listed, stream)
+		return false, true
 	case !nIsOne(req["n"]):
-		return refuse(metrics.ToolLoopRejected, "E8i", http.StatusBadRequest, "invalid_request_error", codeInvalidN,
-			"n must be 1 when 0g tools are used", false)
+		metrics.ToolLoopResult(metrics.ToolLoopRejected, "E8i", 0, stream, metricFormat(f))
+		noteNotRetriable(r.Context())
+		writeErrorObject(w, http.StatusBadRequest, codedEnvelope("invalid_request_error", codeInvalidN,
+			"n must be 1 when 0g tools are used"))
+		return false, true
 	}
 	if l.refuseTools(w, r, f, req, stream) {
 		return false, true
@@ -353,17 +386,44 @@ func refuseOff(w http.ResponseWriter, r *http.Request, f toolloop.Format, off []
 		"0G server tools not enabled on this gateway for encrypted requests: "+strings.Join(off, ", ")))
 }
 
+// refuseUnavailable answers, and counts as misconfigured (E8), a request whose
+// tools are on but cannot run here (design v3 K3, K19). When the loop itself can,
+// it names the ones of those listed that cannot; why is the log's alone.
+func (l *loopConfig) refuseUnavailable(w http.ResponseWriter, r *http.Request, f toolloop.Format, listed map[string]bool, stream bool) {
+	msg := "0G server tools cannot run on this gateway for encrypted requests"
+	if l.unavailable == "" {
+		var names []string
+		for name := range listed {
+			if l.broken[name] != "" {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		msg = "0G server tools that cannot run on this gateway for encrypted requests: " + strings.Join(names, ", ")
+	}
+	metrics.ToolLoopResult(metrics.ToolLoopMisconfigured, "E8", 0, stream, metricFormat(f))
+	w.Header().Set(headerShouldRetry, "false")
+	noteNotRetriable(r.Context())
+	writeErrorObject(w, http.StatusNotImplemented, codedEnvelope("gateway_error", codeToolsNotEnabled, msg))
+}
+
 // admitAdded decides again, for a request admitLoop let in, once its surface's
 // PreSeal has added to its tools (a messages tool_addition), as for the
-// caller's own: a tool that is not on is a 501 (K6), but leaves the loop for a
-// caller that sent preferred, and a name conflict is refused (E8a). Before a
-// slot is taken or any file read.
+// caller's own: a tool that is not on, or cannot run, is a 501 (K6, K3), but
+// leaves the loop for a caller that sent preferred, and a name conflict is
+// refused (E8a). Before a slot is taken or any file read.
 func (l *loopConfig) admitAdded(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) (in, handled bool) {
-	if off := l.off(toolloop.ListedTools(req["tools"])); len(off) > 0 {
-		if callerTransit(r) == core.TransitPreferred {
-			return false, false
-		}
+	listed := toolloop.ListedTools(req["tools"])
+	off, why := l.off(listed), l.why(listed)
+	switch {
+	case len(off) == 0 && why == "":
+	case callerTransit(r) == core.TransitPreferred:
+		return false, false
+	case len(off) > 0:
 		refuseOff(w, r, f, off, stream)
+		return false, true
+	default:
+		l.refuseUnavailable(w, r, f, listed, stream)
 		return false, true
 	}
 	if l.refuseTools(w, r, f, req, stream) {

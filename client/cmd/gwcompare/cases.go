@@ -56,8 +56,9 @@ const (
 	messagesFunctionTool = `,"tools":[{"name":"get_weather","description":"weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]`
 )
 
-// Server tools, in each spelling the router reads.
+// Server tools, in each spelling the loop reads.
 var serverTools = map[string]string{
+	"0g:datetime":          `,"tools":[{"type":"0g:datetime","parameters":{"timezone":"Asia/Tokyo"}}]`,
 	"0g:web_search":        `,"tools":[{"type":"0g:web_search"}]`,
 	"0g:web_fetch":         `,"tools":[{"type":"0g:web_fetch"}]`,
 	"openrouter:web_fetch": `,"tools":[{"type":"openrouter:web_fetch","parameters":{"max_uses":2}}]`,
@@ -86,7 +87,7 @@ func buildCases(sealed, plain, media string, sealedMedia, scripted, allSealed bo
 		}
 		// Server tools in every spelling: in the clear they go to the router as
 		// sent; sealed they run the loop where tools are on.
-		for _, spelling := range []string{"0g:web_search", "0g:web_fetch", "openrouter:web_fetch"} {
+		for _, spelling := range []string{"0g:web_search", "0g:web_fetch", "openrouter:web_fetch", "0g:datetime"} {
 			tools := serverTools[spelling]
 			lists := ""
 			if k.sealed {
@@ -279,7 +280,7 @@ func unsealableCases(model string) []tcase {
 	var cs []tcase
 	for _, t := range transits {
 		preferred := t == "preferred"
-		for _, spelling := range []string{"", "0g:web_search", "0g:web_fetch", "openrouter:web_fetch"} {
+		for _, spelling := range []string{"", "0g:web_search", "0g:web_fetch", "openrouter:web_fetch", "0g:datetime"} {
 			name, lists := spelling, spelling
 			if spelling == "" {
 				name = "no-tool"

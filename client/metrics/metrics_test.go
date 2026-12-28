@@ -55,6 +55,9 @@ func TestToolLoopLabelsAreBounded(t *testing.T) {
 			}
 		}
 	}
+	if got := count(toolLoopCalls.WithLabelValues(ToolKindDatetime, ToolCallSuccess, "1"), func() { ToolLoopCall(ToolKindDatetime, ToolCallSuccess, 1) }); got != 1 {
+		t.Errorf("a datetime call: %v", got)
+	}
 	if got := count(toolRefusals.WithLabelValues("other", "other"), func() { ToolResponseRefusal(ToolKindModel, "because") }); got != 1 {
 		t.Errorf("a refusal of no tool, for an unknown reason: %v", got)
 	}

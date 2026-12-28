@@ -25,6 +25,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 )
 
@@ -42,7 +43,11 @@ func withImplementedTools(t *testing.T, rows ...string) {
 
 var allToolRows = []string{endpoint.WebSearch.Tool, endpoint.WebFetch.Tool, endpoint.FileParse.Tool}
 
-// This build runs Web Search and Web Fetch: their entries turn them on beside a
+// allTools are the tools of `tool:*`, as sealModels.tools names them: datetime
+// has no row.
+var allTools = append(slices.Clone(allToolRows), toolloop.ToolDatetime)
+
+// This build runs Web Search, Web Fetch and datetime: their entries turn them on beside a
 // model or `chatbot:*`, and `tool:file_parse` fails startup, `tool:*`
 // included, whatever stands beside it (design v3 K1a); a name no tool has is
 // refused as unknown rather than taken for a model (K1).
@@ -55,6 +60,10 @@ func TestSealModelsToolEntriesThisBuild(t *testing.T) {
 	}
 	if s, err := parseSealModels("*,tool:web_search,tool:web_fetch"); err != nil || !slices.Equal(s.toolNames(), []string{endpoint.WebFetch.Tool, endpoint.WebSearch.Tool}) {
 		t.Errorf("both web tools = %v, %v", s.toolNames(), err)
+	}
+	if s, err := parseSealModels("glm-5,tool:datetime,tool:web_search"); err != nil || !slices.Equal(s.toolNames(), []string{toolloop.ToolDatetime, endpoint.WebSearch.Tool}) ||
+		!slices.Equal(s.toolRows(), []string{endpoint.WebSearch.Tool}) {
+		t.Errorf("datetime and web_search = %v, rows %v, %v", s.toolNames(), s.toolRows(), err)
 	}
 	for _, csv := range []string{"glm-5, TOOL:File_Parse", "tool:*", "*,tool:*", "*,tool:web_search,tool:file_parse"} {
 		_, err := parseSealModels(csv)
@@ -91,10 +100,10 @@ func TestToolLoopFor(t *testing.T) {
 		{"no verify", false, true, true, clients, "-verify-responses"},
 		{"no attest", true, false, true, clients, "-attest"},
 		{"direct broker", true, true, false, nil, "direct-broker"},
-		{"no client", true, true, true, nil, "no client for tool:web_search"},
+		{"no client", true, true, true, nil, "no client for the tool web_search"},
 	} {
 		l, why := toolLoopFor(on, tc.verify, tc.attest, tc.routerMode, tc.clients, limits)
-		if l == nil || !l.On["web_search"] || len(l.On) != 1 || l.MaxInFlight != 3 || l.Unavailable != why ||
+		if l == nil || !l.On["web_search"] || len(l.On) != 1 || l.MaxInFlight != 3 ||
 			(tc.want == "") != (why == "") || !strings.Contains(why, tc.want) {
 			t.Errorf("%s: %+v %q", tc.name, l, why)
 		}
@@ -113,6 +122,14 @@ func TestToolLoopFor(t *testing.T) {
 	if _, why := toolLoopFor(on, true, true, true, unverified, limits); !strings.Contains(why, "does not verify responses") {
 		t.Errorf("unverified tool client: %q", why)
 	}
+	// datetime needs no client; the preconditions of the loop itself are its too.
+	clock := sealModels{tools: map[string]bool{toolloop.ToolDatetime: true}}
+	if l, why := toolLoopFor(clock, true, true, true, nil, limits); l == nil || !l.On["datetime"] || why != "" {
+		t.Errorf("datetime alone: %+v %q", l, why)
+	}
+	if _, why := toolLoopFor(clock, true, true, false, nil, limits); !strings.Contains(why, "direct-broker") {
+		t.Errorf("datetime alone, direct broker: %q", why)
+	}
 	if got := toolLoopNames(&openaiproxy.ToolLoop{On: map[string]bool{"web_search": true, "web_fetch": false}}); !slices.Equal(got, []string{"web_search"}) {
 		t.Errorf("names %v", got)
 	}
@@ -130,7 +147,7 @@ func (noSignatures) FetchSignature(context.Context, core.Provider, string) (proo
 // on no tool (design v3 K1). Refused: `*` beside a model, as on main, and
 // `tool:` entries beside nothing that seals chat or messages.
 func TestSealModelsToolEntries(t *testing.T) {
-	withImplementedTools(t, allToolRows...)
+	withImplementedTools(t, allTools...)
 	for _, tc := range []struct {
 		csv   string
 		tools []string
@@ -142,7 +159,8 @@ func TestSealModelsToolEntries(t *testing.T) {
 		{"tool:web_search, *", []string{"web-search"}, true},
 		{"glm-5,TOOL:Web_Search", []string{"web-search"}, false},
 		{"glm-5,tool:web_search,tool:web_search", []string{"web-search"}, false},
-		{"glm-5,tool:*", allToolRows, false},
+		{"glm-5,tool:*", allTools, false},
+		{"glm-5,tool:datetime", []string{"datetime"}, false},
 		{"glm-5,tool:web_fetch,tool:file_parse,tool:web_search", allToolRows, false},
 		{"chatbot:*,tool:web_fetch", []string{"web-fetch"}, false},
 		{"embedding:*,glm-5,tool:web_search", []string{"web-search"}, false},
@@ -180,7 +198,7 @@ func TestSealModelsToolEntries(t *testing.T) {
 	}
 }
 
-// `tool:*` turns on all three only when all three run; a tool not built is
+// `tool:*` turns on every tool only when every one runs; a tool not built is
 // refused by name (K1a).
 func TestSealModelsToolsNotYetBuilt(t *testing.T) {
 	withImplementedTools(t, endpoint.WebSearch.Tool)
@@ -196,7 +214,7 @@ func TestSealModelsToolsNotYetBuilt(t *testing.T) {
 
 // A list with no `tool:` entry turns no tool on, whatever it seals.
 func TestSealModelsWithoutToolEntriesTurnsNoToolOn(t *testing.T) {
-	withImplementedTools(t, allToolRows...)
+	withImplementedTools(t, allTools...)
 	for _, csv := range []string{"*", "", "glm-5", "chatbot:*", "embedding:*,glm-5", "off", "tool"} {
 		if s := mustSealModels(t, csv); s.toolsOn() || s.tools != nil {
 			t.Errorf("%q turns tools on: %v", csv, s.toolNames())
@@ -219,7 +237,8 @@ func TestGatewayBuildsToolClientsWhenToolsAreOn(t *testing.T) {
 	}{
 		{"no tool on", nil, []string{"-attest", "-verify-responses"}, nil, true},
 		{"web search on", map[string]bool{"web-search": true}, []string{"-attest", "-verify-responses"}, []string{"web-search"}, true},
-		{"all on", map[string]bool{"web-search": true, "web-fetch": true, "file-parse": true}, []string{"-attest", "-verify-responses"}, allToolRows, true},
+		{"datetime on", map[string]bool{"datetime": true}, []string{"-attest", "-verify-responses"}, nil, true},
+		{"all on", map[string]bool{"web-search": true, "web-fetch": true, "file-parse": true, "datetime": true}, []string{"-attest", "-verify-responses"}, allToolRows, true},
 		{"on, unverified", map[string]bool{"web-search": true}, nil, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -686,10 +705,10 @@ func TestGatewayMainWiresTheToolLoopCap(t *testing.T) {
 	}
 	metricsAddr := l.Addr().String()
 	l.Close()
-	_, logs := startGatewayMainLog(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:web_search",
+	_, logs := startGatewayMainLog(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:web_search,tool:datetime",
 		"-attest", "-verify-responses", "-tool-loop-max-inflight", "7", "-metrics-listen", metricsAddr})
-	if out := logs(); strings.Contains(out, "tool loop: cannot run") {
-		t.Fatalf("the loop cannot run:\n%s", out)
+	if out := logs(); strings.Contains(out, "cannot run") || !strings.Contains(out, `tools="[datetime web_search]"`) {
+		t.Fatalf("the loop cannot run, or other tools are on:\n%s", out)
 	}
 	mresp, err := http.Get("http://" + metricsAddr + "/metrics")
 	if err != nil {

@@ -336,6 +336,8 @@ count its requests and calls.
   shows as `tool_error`, as does a link the tool refuses. `failed` is a broker or router
   that does not answer in time, or an answer the gateway cannot use. An alert needs all
   three.
+  `0g:datetime`, which the gateway answers itself, is only in
+  `tool_loop_calls_total`, always as `success`.
 - `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,
   which an earlier, unmerged version of the loop had and no release of the gateway
   ever exported; its labels differ, hence the new name. A panel or alert written
