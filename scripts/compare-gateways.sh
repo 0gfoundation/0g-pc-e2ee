@@ -7,7 +7,7 @@
 # same requests and compares status, headers and body (see its doc comment for
 # what is taken out as varying from run to run, and the cases).
 #
-# It compares three pairs, mock-model as the 0g/auto classifier in each, and
+# It compares four pairs, mock-model as the 0g/auto classifier in each, and
 # unsealable-model, whose provider serves no encryption key, sealed too:
 #   list  -seal-models mock-model,unsealable-model, base and new:
 #         plain-model goes out in the clear, no tool on.
@@ -31,7 +31,9 @@
 #         signature is fetched and checked as -verify-responses does;
 #         TestToolLoopOnLeavesOtherRequestsAsOff is what they check of the
 #         requests it leaves).
-# Each must show no difference but those 501s, in the tool pair, and the ones a
+#   tools  as the last, with tool:web_fetch added too (the new gateway named
+#         new-tools): every tool this build has.
+# Each must show no difference but those 501s, in the tool pairs, and the ones a
 # change records (gwcompare's expected).
 #
 # A protocol change that the base and this checkout's mockupstream do not both
@@ -47,7 +49,7 @@
 # CI runs this on every pull request (ci.yml, compare-gateways). One that means
 # to change an answer adds the difference to `expected` in
 # client/cmd/gwcompare/main.go: the gateways it is seen on (new, new-star,
-# new-tool), the cases, what the new build answers, the headers that change,
+# new-tool, new-tools), the cases, what the new build answers, the headers that change,
 # and in `why` the reason. The run then prints it as explained, and fails if it
 # is not there on a gateway named. Once merged, the base answers so too and the
 # entry explains nothing: take it out in the next pull request that touches
@@ -63,17 +65,18 @@
 #     one's: a base it does not take is BROKEN (exit 3), and this pull request
 #     may pass without it.
 #   - of every gateway: that the request reaches the router (forwarded).
-#   - of the new one, in the tool pair: the 501s (notEnabledFor).
+#   - of the new one, in the tool pairs: the 501s (notEnabledFor).
 #
 # USAGE
 #   ./scripts/compare-gateways.sh                 # base = merge-base with origin/main
 #   ./scripts/compare-gateways.sh --base f03b70f  # another base
 #   ./scripts/compare-gateways.sh -- -run '^chat/' -out /tmp/answers.json
-#   (gwcompare runs three times, list, star, tool:web_search: an -out file is the last run's)
+#   (gwcompare runs four times, list, star, tool:web_search, tools: an -out file is the last run's)
 #
 # Arguments after -- go to gwcompare. Ports: 18180 (fixture), 18181 and 18182
 # (base and new, list), 18183 and 18184 (base and new, star), 18185 and
-# 18186 (base and new, tool:web_search); --port-base N moves them to N … N+6.
+# 18186 (base and new, tool:web_search), 18187 and 18188 (base and new, tools);
+# --port-base N moves them to N … N+8.
 # Exit status: the worst of the gwcompare runs' (0: no unexplained
 # difference; 1: some; 2: a usage or transport error; 3: the baseline answered
 # nothing usable), or 2 when the gateways could not be started, a build or
@@ -139,9 +142,11 @@ gw_base_star=$((port + 3))
 gw_new_star=$((port + 4))
 gw_base_tool=$((port + 5))
 gw_new_tool=$((port + 6))
+gw_base_tools=$((port + 7))
+gw_new_tools=$((port + 8))
 # Something already listening would answer /healthz in our place and be what
 # gets compared.
-for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool"; do
+for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool" "$gw_base_tools" "$gw_new_tools"; do
 	if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$p/"; then
 		echo "compare-gateways: port $p is already in use; pick another --port-base" >&2
 		exit 2
@@ -166,8 +171,10 @@ start_gateway base-star "$work/gateway-base" "$gw_base_star" '*'
 start_gateway new-star "$work/gateway-new" "$gw_new_star" '*'
 start_gateway base-tool "$work/gateway-base" "$gw_base_tool" "$sealed"
 start_gateway new-tool "$work/gateway-new" "$gw_new_tool" "$sealed,tool:web_search"
+start_gateway base-tools "$work/gateway-base" "$gw_base_tools" "$sealed"
+start_gateway new-tools "$work/gateway-new" "$gw_new_tools" "$sealed,tool:web_search,tool:web_fetch"
 
-for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool"; do
+for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool" "$gw_base_tools" "$gw_new_tools"; do
 	for _ in $(seq 1 100); do
 		if curl -fsS --max-time 2 "http://127.0.0.1:$p/healthz" >/dev/null 2>&1; then
 			continue 2
@@ -204,6 +211,17 @@ fi
 s=0
 "$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_tool" -gateway "new-tool=http://127.0.0.1:$gw_new_tool" \
 	-mock "http://127.0.0.1:$mock" -tools-unavailable new-tool -tools web_search \
+	-sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
+worst "$s"
+echo "=== tools: -seal-models $sealed,tool:web_search,tool:web_fetch (Web Search and Web Fetch on; the loop cannot run here)"
+if ! grep -q "tool loop: cannot run" "$work/gateway-new-tools.log"; then
+	echo "compare-gateways: the tools gateway logged no K19 warning, which fails the run; log:" >&2
+	tail -n 20 "$work/gateway-new-tools.log" >&2
+	worst 1
+fi
+s=0
+"$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_tools" -gateway "new-tools=http://127.0.0.1:$gw_new_tools" \
+	-mock "http://127.0.0.1:$mock" -tools-unavailable new-tools -tools web_search,web_fetch \
 	-sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
 worst "$s"
 if [ "$status" -ne 0 ]; then

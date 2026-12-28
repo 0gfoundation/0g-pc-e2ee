@@ -151,9 +151,8 @@ services:
       # means is there). None turns a tool on: only a tool: entry of
       # ZG_GATEWAY_SEAL_MODELS would.
       #
-      # Of the tool: entries of ZG_GATEWAY_SEAL_MODELS this build runs only
-      # tool:web_search; any other (tool:web_fetch, tool:file_parse, tool:*) fails
-      # startup (design v3 K1a), so do not add one to .env.
+      # The first release is Web Search alone: do not add tool:web_fetch to .env.
+      # tool:file_parse and tool:* fail startup in this build (design v3 K1a).
       #
       # .env is measured (README "Measured"): changing any of these values there,
       # or the seal list, changes the hash tapp records, so the trust configuration

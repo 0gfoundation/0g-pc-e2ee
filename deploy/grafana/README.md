@@ -314,7 +314,7 @@ screen:
 ## Server-tool metrics (not on the dashboard yet)
 
 The gateway registers the series of its server-tool loop (docs/design/cloud-gateway.md
-§5.5). They stay at rest on a gateway with no tool on; with `tool:web_search` on they
+§5.5). They stay at rest on a gateway with no tool on; with a `tool:` entry on they
 count its requests and calls.
 
 - Gauges, always shown: `zg_gateway_tool_loop_inflight` (the loop's requests now) and
@@ -330,6 +330,12 @@ count its requests and calls.
   `zg_gateway_tool_loop_failed_cost_unknown_calls_total{kind}` and
   `zg_gateway_tool_response_refusals_total{tool,reason}`. Every label takes its value
   from a fixed set (anything else is `other`), and none carries request content.
+  A web fetch the tool answered without a page has the outcome `page_unread`, not
+  `success`: one page the backend cannot read, or, when nearly all fetches have it, a
+  backend that answers but reads nothing. One that is down, slow or returns errors
+  shows as `tool_error`, as does a link the tool refuses. `failed` is a broker or router
+  that does not answer in time, or an answer the gateway cannot use. An alert needs all
+  three.
 - `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,
   which an earlier, unmerged version of the loop had and no release of the gateway
   ever exported; its labels differ, hence the new name. A panel or alert written

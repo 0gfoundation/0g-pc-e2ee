@@ -143,7 +143,7 @@ browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path onl
 Server tools (`0g:web_search`, `0g:web_fetch`, files) are to run in the gateway's
 own tool loop, so that for a sealed request neither the conversation, the queries,
 the pages nor the files reach the router in the clear (contract v2). This build runs
-the loop for Web Search only (`0g:web_search`); Web Fetch and files are not in it. What is, and what it changes:
+the loop for Web Search and Web Fetch; files are not in it. What is, and what it changes:
 
 **Turning a tool on.** Only by name, in `-seal-models` (`ZG_GATEWAY_SEAL_MODELS`):
 `tool:web_search`, `tool:web_fetch`, `tool:file_parse`, or `tool:*` for all three,
@@ -153,13 +153,14 @@ not beside a model. A `tool:` entry is never a model name, and any other entry i
 `0g:web_search` included, read as before. Startup fails for a `tool:`
 name it does not know, for `tool:` entries beside nothing that seals chat or messages
 (`tool:web_search` alone, `embedding:*,tool:web_search`), and for a tool this build
-cannot run: `tool:web_fetch`, `tool:file_parse` and `tool:*` in this build. A list with no `tool:` entry, the
+cannot run: `tool:file_parse` and `tool:*` in this build. No deployment turns on more
+than Web Search. A list with no `tool:` entry, the
 default `*` included, means what it did.
 
-**The loop (Web Search).** With `tool:web_search` on, a sealed chat or messages request
-that lists `0g:web_search` and carries no file part is served by the gateway (one with
-a file part is served as it would be without the loop: `tool:file_parse` is not in this
-build): each model round and each search
+**The loop.** With its tool on, a sealed chat or messages request that lists
+`0g:web_search`, `0g:web_fetch` or `openrouter:web_fetch` and carries no file part is
+served by the gateway (one with a file part is served as it would be without the loop:
+`tool:file_parse` is not in this build): each model round and each tool call
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
 sent `preferred`: see the end of this section).
@@ -171,23 +172,23 @@ router's claim of who served them; left out when round 1 got no `200`) and its
 `provider_identity` (the router's word: from before the round, or else from the round's
 own trace if that names the same provider), and in `billing` what the
 calls cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
-micro-USD). A search's fee is part of `input_cost` and `total_cost`, and
-`web_search_cost` says how much of them it is. `billing` is all or nothing: it is left
+micro-USD). The fees of searches and fetches are part of `input_cost` and `total_cost`, and
+`web_search_cost` and `web_fetch_cost` say how much of them each is. `billing` is all or nothing: it is left
 out when nothing was charged, when any call's cost is not known (one sent and never
 answered, one that may have been charged, a model round the router gave no `billing`
 for), and when the calls were charged in two currencies. When something
 was or may have been charged but no total can be given, two currencies included,
 `billing_unknown` is `true`, and is all there is when no call was answered; an `x_0g_trace` with
-neither says that nothing was charged. An error frame, with no `x_0g_trace`, says nothing of the cost. A search whose own trace has
+neither says that nothing was charged. An error frame, with no `x_0g_trace`, says nothing of the cost. A search or a fetch whose own trace has
 no `billing` cost nothing. The router's `total_cost_usd_micro` and its separate fees
-other than the search's are not in it. A whole answer has `x_0g_trace` at its top level; a chat
+other than those two are not in it. A whole answer has `x_0g_trace` at its top level; a chat
 stream, in its last chunk before `[DONE]`, whose `choices` is empty and which carries
 the `usage` too when asked for; a messages stream, in its `message_delta`. The calls are
 not listed with their costs. When any may have been charged, the access log has the
 same ids (`tool_request_ids`), to match the router's charges by, and how many more calls
 may have been charged under an id the gateway does not know (`tool_calls_without_id`):
 never answered, or answered without one. A search result whose link is not an `http` or
-`https` one with a host name is left out, of the model's text and the citations. A call sent and never answered (the connection
+`https` one with a host name is left out, of the model's text and the citations; one with no link at all is given to the model, and not cited. A call sent and never answered (the connection
 dropped, or a time limit ran out before its status came) may have been charged, and so makes
 a failure say `X-Should-Retry: false`. Round 1 may go out in the clear for
 a caller that sent `X-0G-Encrypted-Transit: preferred` when no provider could be
@@ -207,8 +208,8 @@ one, and would miss the error. It can come back once the web UI is fixed. A prov
 error, in a `200` (an `error` that is not empty, a chat `finish_reason` of
 `error`, or a messages answer of type `error`), ends a streamed answer so too, as
 `provider_error`: what came before is not the whole answer. A caller who asked for no stream gets the provider's error body as it is.
-A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls
-streamed: a streamed round counts the answer's opened content, a buffered one
+A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls:
+a streamed round counts the answer's opened content, a buffered one
 the sealed body as it comes from the router. Past either, it is
 `invalid_sealed_response`. A caller that stops reading is given 30 seconds a
 write; then it is taken as gone, the loop ends, and its slot is free. A web-search
@@ -230,6 +231,31 @@ provider can be sealed to, and else in the clear, where the router serves the
 tool if it has it on. Sealed, the tool does not run: the provider sees an entry it does
 not know, and usually answers `400` with an error about the entry, not about the tool
 being off. These requests are not counted in the tool-loop metrics.
+
+**Web Fetch.** The model may fetch only a link that stands in the text of a user
+message of this conversation, or one this request's own searches returned; a link a
+fetched page contains is not enough. The tool's `allowed_domains`,
+`blocked_domains`, `max_uses` and `max_content_tokens` hold. As on the router, a value
+of the wrong type is not refused but ignored: an `allowed_domains` that is not a list
+restricts nothing, and of a list the entries that are not strings are passed over. Also
+as there, once the entry has `parameters`, `null` too, the options are read there and
+those beside `type` are ignored, the domain filters among them; an empty
+`allowed_domains` restricts nothing; and `max_content_tokens` of 0 or less is 1. An entry is a bare host name, which covers its
+subdomains: `*.a.example`, `https://a.example`, `a.example/` or `a.example:443` match no
+host, so that in `blocked_domains` they block nothing, and in `allowed_domains` they
+allow nothing; an empty entry is dropped, and a list with no
+usable entry left (`[""]`, `["."]`, `[5]`) restricts nothing. An IPv6 address matches only as the link
+writes it, without brackets, and an IPv4 address only as it is written, not in its other
+spellings (`127.0.0.1` does not match `2130706433`). The filters look at the link asked for, not at
+where it may redirect. A refused link is the model's error result, never
+sent; a page read once in a request is not fetched or charged again, and its text is given
+to the model once; a fetch that failed may be tried again, but not one the tool answered
+that this page cannot be read, or refused as input. A page's text is given to the model up
+to 64 KiB, however large `max_content_tokens` is, and says so when it is not the whole page. A link the user writes without
+`http://` or `https://` is not one the model may fetch. The tool itself refuses some links
+the user did write, and the model is then told that the page cannot be read: one with a user name or
+password, a parameter that looks like a credential (`?token=`, a pre-signed link's
+signature), or a host that is not public.
 
 **`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
 forwarded through the catch-all as before. Every other method, path and spelling in
@@ -262,7 +288,7 @@ that turning a tool on later is a change of env file alone; adding them changed 
 measured compose files, and so their hashes.
 
 **Tool clients.** With a tool on and `-verify-responses`, the gateway builds a client
-for each tool turned on (`endpoint.WebSearch`, and in a later build `WebFetch`,
+for each tool turned on (`endpoint.WebSearch`, `WebFetch`, and in a later build
 `FileParse`: sealed under the `tool` profile, `POST /v1/tools/run`), and with `-warm`
 the warmer prepares the providers of the
 tools turned on, and no other tool's (`service_type=tool`, `canonical_id=<tool>`; an
