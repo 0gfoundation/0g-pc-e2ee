@@ -109,8 +109,7 @@ func (f *fakeTools) call(ctx context.Context, round int, tool string, input map[
 		c.State, c.Status = st, f.status[q]
 		return nil, c, errors.New("tool failed")
 	}
-	units := int64(1)
-	c.State, c.Units = ST5, &units
+	c.State = ST5
 	out := `{"results":[{"title":"T ` + q + `","url":"https://found.example/` + q + `","content":"c"}],"sent_query":"` + q + `","redactions":[{"type":"email","count":1}]}`
 	if o, ok := f.output[q]; ok {
 		out = o
@@ -316,7 +315,7 @@ func TestRunSearchThenAnswer(t *testing.T) {
 	for _, c := range res.Calls {
 		ids = append(ids, c.RequestID)
 	}
-	if kinds(res.Calls) != "model/1/SM4 web-search/1/ST5 model/2/SM4" || strings.Join(ids, " ") != "m1 t-q1 m2" || *res.Calls[1].Units != 1 {
+	if kinds(res.Calls) != "model/1/SM4 web-search/1/ST5 model/2/SM4" || strings.Join(ids, " ") != "m1 t-q1 m2" {
 		t.Errorf("calls %s, ids %q", kinds(res.Calls), ids)
 	}
 	if res.Rounds != 2 || res.Response == nil {
@@ -605,7 +604,7 @@ func TestRunST7(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/ST7" || res.Calls[1].Units != nil {
+		if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/ST7" {
 			t.Errorf("%s: calls %s", name, got)
 		}
 		if len(refused) != 1 || refused[0] != "web-search:invalid_output" {
@@ -957,13 +956,15 @@ func TestSummary(t *testing.T) {
 	wei := "123456789012345678901" // past an int64
 	const head = `{"request_id":"m2","provider":"0xp","provider_identity":"who"`
 	const twoRounds = head + `,"billing":{"input_cost":"77","output_cost":"33","total_cost":"110","currency":"usd"}}`
+	const unknown = head + `,"billing_unknown":true}`
 	for _, tc := range []struct {
 		name  string
 		calls []Call
-		want  string
+		want  string // without its request_ids (TestSummaryRequestIDs)
 	}{
 		{"none", nil, `null`},
-		{"none answered", []Call{{Kind: KindModel, State: SM6, Sent: true}, {Kind: KindModel, State: SM1}}, `null`},
+		{"none answered", []Call{{Kind: KindModel, State: SM6, Sent: true}, {Kind: KindModel, State: SM1}}, `{"billing_unknown":true}`},
+		{"none sent", []Call{{Kind: KindModel, State: SM1}}, `null`},
 		{"the search fee is part of input and total", []Call{model, search, search, last},
 			head + `,"billing":{"input_cost":"10077","output_cost":"33","total_cost":"10110","web_search_cost":"10000","currency":"usd"}}`},
 		{"wei past an int64", []Call{
@@ -977,24 +978,45 @@ func TestSummary(t *testing.T) {
 		{"a free search", []Call{model, freeSearch, last}, twoRounds},
 		{"calls refused or never sent cost nothing", []Call{model, {Kind: ToolWebSearch, State: ST2}, {Kind: ToolWebSearch, State: ST8a},
 			{Kind: ToolWebSearch, State: ST3, Sent: true, Answered: true}, last}, twoRounds},
-		{"two currencies", []Call{model, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"1","currency":"0g"}}`), last}, head + `}`},
-		{"a model round with no billing", []Call{tracedCall(KindModel, SM4, `{"request_id":"m1"}`), last}, head + `}`},
-		{"a search with no trace", []Call{model, tracedCall(ToolWebSearch, ST5, ``), last}, head + `}`},
-		{"a search with a billing it cannot read", []Call{model, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":5000,"currency":"usd"}}`), last}, head + `}`},
-		{"a search sent and never answered", []Call{model, {Kind: ToolWebSearch, State: ST8, Sent: true}, last}, head + `}`},
-		{"a search that may have been charged", []Call{model, {Kind: ToolWebSearch, State: ST4, Sent: true, Answered: true}, last}, head + `}`},
-		{"a last round never answered", []Call{last, {Kind: KindModel, State: SM6, Sent: true}}, head + `}`},
-		{"a total that is no whole number", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1", "2", "3.5", "usd"))}, head + `}`},
-		{"an input that is no whole number", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1.5", "2", "3", "usd"))}, head + `}`},
-		{"no output", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1", "", "3", "usd"))}, head + `}`},
-		{"a search fee that is no whole number", []Call{last, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"0.5","currency":"usd"}}`)}, head + `}`},
+		{"two currencies", []Call{model, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"1","currency":"0g"}}`), last}, unknown},
+		{"a model round with no billing", []Call{tracedCall(KindModel, SM4, `{"request_id":"m1"}`), last}, unknown},
+		{"a search with no trace", []Call{model, tracedCall(ToolWebSearch, ST5, ``), last}, unknown},
+		{"a search with a billing it cannot read", []Call{model, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":5000,"currency":"usd"}}`), last}, unknown},
+		{"a search sent and never answered", []Call{model, {Kind: ToolWebSearch, State: ST8, Sent: true}, last}, unknown},
+		{"a search that may have been charged", []Call{model, {Kind: ToolWebSearch, State: ST4, Sent: true, Answered: true}, last}, unknown},
+		{"a last round never answered", []Call{last, {Kind: KindModel, State: SM6, Sent: true}}, unknown},
+		{"a total that is no whole number", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1", "2", "3.5", "usd"))}, unknown},
+		{"an input that is no whole number", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1.5", "2", "3", "usd"))}, unknown},
+		{"no output", []Call{tracedCall(KindModel, SM4, billedTrace("m2", "1", "", "3", "usd"))}, unknown},
+		{"a search fee that is no whole number", []Call{last, tracedCall(ToolWebSearch, ST5, `{"billing":{"total_cost":"0.5","currency":"usd"}}`)}, unknown},
 		{"a refused last round names itself", []Call{model, {Kind: KindModel, State: SM3, Sent: true, Answered: true, RequestID: "m3"}},
 			`{"request_id":"m3","provider":"0xp","provider_identity":"who","billing":{"input_cost":"7","output_cost":"3","total_cost":"10","currency":"usd"}}`},
 		{"nothing charged", []Call{{Kind: KindModel, State: SM3, Sent: true, Answered: true, RequestID: "m1"}}, `{"request_id":"m1"}`},
 	} {
-		if b, _ := json.Marshal(Summary(tc.calls)); string(b) != tc.want {
+		got := Summary(tc.calls)
+		if sum, ok := got.(summary); ok {
+			sum.RequestIDs = nil
+			got = sum
+		}
+		if b, _ := json.Marshal(got); string(b) != tc.want {
 			t.Errorf("%s\n%s\nwant\n%s", tc.name, b, tc.want)
 		}
+	}
+}
+
+// request_ids are those of every answered call, in order: one refused is there,
+// one never answered, or the router gave no id, is not.
+func TestSummaryRequestIDs(t *testing.T) {
+	b, _ := json.Marshal(Summary([]Call{
+		{Kind: KindModel, State: SM4, Sent: true, Answered: true, RequestID: "m1"},
+		{Kind: ToolWebSearch, State: ST5, Sent: true, Answered: true, RequestID: "s1"},
+		{Kind: ToolWebSearch, State: ST8, Sent: true, RequestID: "unanswered"},
+		{Kind: ToolWebSearch, State: ST5, Sent: true, Answered: true},
+		{Kind: ToolWebSearch, State: ST3, Sent: true, Answered: true, RequestID: "s2"},
+		{Kind: KindModel, State: SM4, Sent: true, Answered: true, RequestID: "m2"},
+	}))
+	if want := `{"request_id":"m2","request_ids":["m1","s1","s2","m2"],"billing_unknown":true}`; string(b) != want {
+		t.Errorf("%s, want %s", b, want)
 	}
 }
 
@@ -1006,12 +1028,12 @@ func TestAnswer(t *testing.T) {
 	chat, _ := decodeObject([]byte(chatAnswer))
 	out := Answer(FormatChat, chat, calls, cites)
 	b, _ := json.Marshal(out)
-	if !strings.Contains(string(b), `"message":{"annotations":[{"type":"url_citation"}]`) || !strings.HasSuffix(string(b), `"x_0g_trace":{"request_id":"ours"}}`) {
+	if !strings.Contains(string(b), `"message":{"annotations":[{"type":"url_citation"}]`) || !strings.HasSuffix(string(b), `"x_0g_trace":{"request_id":"ours","request_ids":["ours"],"billing_unknown":true}}`) {
 		t.Errorf("chat %s", b)
 	}
 	msg, _ := decodeObject([]byte(`{"type":"message","content":[],"x_0g_trace":{"request_id":"theirs"}}`))
 	b, _ = json.Marshal(Answer(FormatAnthropic, msg, calls, cites))
-	if string(b) != `{"annotations":[{"type":"url_citation"}],"content":[],"type":"message","x_0g_trace":{"request_id":"ours"}}` {
+	if string(b) != `{"annotations":[{"type":"url_citation"}],"content":[],"type":"message","x_0g_trace":{"request_id":"ours","request_ids":["ours"],"billing_unknown":true}}` {
 		t.Errorf("messages %s", b)
 	}
 }
@@ -1035,7 +1057,7 @@ func TestMessagesStream(t *testing.T) {
 	}
 	for _, s := range []string{
 		`"usage":{"input_tokens":3,"output_tokens":0}`,
-		`{"annotations":["cite"],"delta":{"stop_reason":"end_turn","stop_sequence":null},"type":"message_delta","usage":{"output_tokens":5},"x_0g_trace":{"request_id":"r"}}`,
+		`{"annotations":["cite"],"delta":{"stop_reason":"end_turn","stop_sequence":null},"type":"message_delta","usage":{"output_tokens":5},"x_0g_trace":{"request_id":"r","request_ids":["r"],"billing_unknown":true}}`,
 		`"partial_json":"{\"a\":1}"`,
 		`"signature":"s"`,
 	} {
@@ -1085,7 +1107,7 @@ func TestChatStream(t *testing.T) {
 		`{"choices":[{"delta":{"content":"lo","reasoning_content":"r"},"finish_reason":null,"index":0}],"created":1,"id":"a","model":"m"}`,
 		`{"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1,"id":"a","model":"m","object":"chat.completion.chunk"}`,
 		`{"choices":[{"delta":{"annotations":["cite"]},"finish_reason":null,"index":0}],"created":1,"id":"a","model":"m","object":"chat.completion.chunk"}`,
-		`{"choices":[],"created":1,"id":"a","model":"m","object":"chat.completion.chunk","usage":{"total_tokens":7},"x_0g_trace":{"request_id":"ours"}}`,
+		`{"choices":[],"created":1,"id":"a","model":"m","object":"chat.completion.chunk","usage":{"total_tokens":7},"x_0g_trace":{"request_id":"ours","request_ids":["ours"],"billing_unknown":true}}`,
 		`[DONE]`,
 	}
 	if strings.Join(chunks, "\n") != strings.Join(want, "\n") {
@@ -1105,7 +1127,7 @@ func TestChatStream(t *testing.T) {
 	if err := cs.Close(final, []Call{{Kind: KindModel, Round: 1, Sent: true, Answered: true, RequestID: "ours"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(chunks) != 4 || !strings.Contains(chunks[2], `"choices":[]`) || !strings.Contains(chunks[2], `"x_0g_trace":{"request_id":"ours"}`) || !strings.Contains(chunks[0], `"tool_calls":[{"function":{"arguments":"{}","name":"mine"},"id":"k","index":0,"type":"function"}]`) ||
+	if len(chunks) != 4 || !strings.Contains(chunks[2], `"choices":[]`) || !strings.Contains(chunks[2], `"x_0g_trace":{"request_id":"ours","request_ids":["ours"],"billing_unknown":true}`) || !strings.Contains(chunks[0], `"tool_calls":[{"function":{"arguments":"{}","name":"mine"},"id":"k","index":0,"type":"function"}]`) ||
 		!strings.Contains(chunks[1], `"finish_reason":"tool_calls"`) || strings.Contains(strings.Join(chunks, ""), "usage") {
 		t.Errorf("chunks %q", chunks)
 	}
@@ -1241,8 +1263,7 @@ func TestRunFourCallsAtOnce(t *testing.T) {
 		mu.Lock()
 		inFlight--
 		mu.Unlock()
-		units := int64(1)
-		return json.RawMessage(`{"results":[]}`), Call{State: ST5, Sent: true, Answered: true, Units: &units}, nil
+		return json.RawMessage(`{"results":[]}`), Call{State: ST5, Sent: true, Answered: true}, nil
 	}
 	m := &fakeModel{answers: []string{chatCalls(search("a"), search("b"), search("c"), search("d"), search("e"), search("f")), chatAnswer}}
 	l := &Loop{Format: FormatChat, Model: m.round, Tool: tool}

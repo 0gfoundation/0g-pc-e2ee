@@ -163,7 +163,7 @@ func TestToolLoopToolBodyCutByADeadline(t *testing.T) {
 		chargesOf(body) != "no billing" || resp.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("L1: %d %s", resp.StatusCode, raw)
 	} else if msg, _ := e["message"].(string); !strings.Contains(msg, "calls it made may have been charged") {
-		// The message says where the cost is, and that it may not be known.
+		// The message says that calls may have been charged.
 		t.Errorf("L1: message %q", msg)
 	}
 }

@@ -547,21 +547,20 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 		var usage struct {
 			Units json.RawMessage `json:"units"`
 		}
-		var units int64
 		ok := json.Unmarshal(resp["output"], &output) == nil && output != nil &&
 			json.Unmarshal(resp["usage"], &usage) == nil
 		if ok {
 			// The raw text: a string holding a number ("1"), or null, is
 			// not an integer and does not parse (contract §6).
 			n, nerr := json.Number(usage.Units).Int64()
-			units, ok = n, nerr == nil && n >= 0 && n <= maxToolUnits[tool]
+			ok = nerr == nil && n >= 0 && n <= maxToolUnits[tool]
 		}
 		if !ok {
 			c.State = toolloop.ST6
 			metrics.ToolResponseRefusal(tool, metrics.ToolRefusalInvalidOutput)
 			return nil, c, errors.New("the answer has no output object, or its units are out of range")
 		}
-		c.State, c.Units = toolloop.ST5, &units
+		c.State = toolloop.ST5
 		return resp["output"], c, nil
 	}
 	var ce *core.Error
@@ -909,7 +908,7 @@ func (lr *loopRun) count() {
 				cost = -1 // counted as unknown
 			}
 			metrics.ToolLoopFailedCall(c.Kind, chargeLabel(cc), c.Currency, cost)
-		case c.NoBilling:
+		case c.Free():
 			metrics.ToolLoopFailedFreeCall(c.Kind, chargeLabel(cc))
 		default:
 			metrics.ToolLoopFailedCall(c.Kind, chargeLabel(cc), "", 0)
@@ -1014,8 +1013,8 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 		head = &headWatch{ResponseWriter: w}
 		w = head
 	}
-	// E18: a panic of the loop's own is a 500, or an error frame once
-	// committed, with x_0g_trace; the slot and the pings are given back by
+	// E18: a panic of the loop's own is a 500 with x_0g_trace, or an error
+	// frame once committed; the slot and the pings are given back by
 	// the defers above. Once a buffered answer's head went out nothing more
 	// is written: an error body after it would be appended to the answer.
 	// The panic is logged, with its stack, either way.

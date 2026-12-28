@@ -89,8 +89,6 @@ type Call struct {
 	// Sent: the request was sealed and about to go out (core's notify, design
 	// v3 1.1); Answered: it got a status code back.
 	Sent, Answered bool
-	// Units are a usable tool answer's usage.units (ST5 only).
-	Units *int64
 	// RequestID, TotalCost and Currency come from the router (Trace, and the
 	// answer's X-Request-ID when the trace names none).
 	RequestID, TotalCost, Currency string
@@ -105,8 +103,7 @@ type Call struct {
 	AnswerID string
 	// Trace says the answer carried an x_0g_trace; Billed that it had a
 	// billing with a total_cost and currency of the known shape; NoBilling
-	// that it had none at all, which the router writes only when there was
-	// nothing to charge (design v3 L7: cost 0, not unknown).
+	// that it had none at all: Free says what that means for each kind.
 	Trace, Billed, NoBilling bool
 	// Status is the answer's HTTP status: 0 when there was none, 200 for a
 	// 2xx that could not be used. It tells a busy tool (429) from its other
@@ -131,6 +128,14 @@ func (c Call) Charge() Charge {
 		return ChargeMaybe
 	}
 	return ChargeNone
+}
+
+// Free reports whether the call cost nothing: it was not charged, or is a tool
+// call whose trace has no billing, which the router leaves out when there was
+// nothing to charge (design v3 L7). On a model round the router leaves it out
+// when it could not work the price out, so there the cost is not known.
+func (c Call) Free() bool {
+	return c.Charge() == ChargeNone || c.Kind != KindModel && c.NoBilling
 }
 
 // Listed reports whether the router answered the call (design v3 S3, the one
@@ -235,9 +240,8 @@ func ReadTrace(raw json.RawMessage) Trace {
 	return out
 }
 
-// BillingAbsent reports whether raw is a trace with no billing at all: the
-// router writes one only when there was something to charge, so such a call
-// cost nothing (design v3 L7), which is not the same as a cost not known.
+// BillingAbsent reports whether raw is a trace with no billing at all, which is
+// not the same as one it cannot read (Call.Free).
 func BillingAbsent(raw json.RawMessage) bool {
 	var t struct {
 		Billing json.RawMessage `json:"billing"`
@@ -266,10 +270,18 @@ const fieldTools = "x_0g_tools"
 
 // summary is a loop request's x_0g_trace.
 type summary struct {
-	RequestID        string          `json:"request_id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	// RequestIDs are the request ids of the calls the router answered, in
+	// order. What it charged for one is listed under its id; one that cost
+	// nothing is here too.
+	RequestIDs       []string        `json:"request_ids,omitempty"`
 	Provider         string          `json:"provider,omitempty"`
 	ProviderIdentity string          `json:"provider_identity,omitempty"`
 	Billing          *summaryBilling `json:"billing,omitempty"`
+	// BillingUnknown: something was, or may have been, charged, but no total
+	// can be given: a cost is not known, or the calls were charged in two
+	// currencies. A trace with neither says nothing was charged.
+	BillingUnknown bool `json:"billing_unknown,omitempty"`
 }
 
 // summaryBilling is what a request's calls cost together, in the smallest
@@ -283,12 +295,13 @@ type summaryBilling struct {
 	Currency      string `json:"currency"`
 }
 
-// Summary is x_0g_trace for a request that made calls, or nil when none was
-// answered: the last answered model round's request id, the provider the model
+// Summary is x_0g_trace for a request that made calls: the last answered model
+// round's request id, those of all answered calls, the provider the model
 // rounds were sealed to (one: later rounds are pinned to round 1's), and what
-// the calls cost together, when that is known (billingOf). The id, the
-// provider's identity and the costs are the router's own report, which the
-// gateway cannot verify.
+// the calls cost together, when that is known (billingOf). When none was
+// answered it says only that the cost is not known, and is nil when none can
+// have been charged. The ids, the provider's identity and the costs are the
+// router's own report, which the gateway cannot verify.
 func Summary(calls []Call) any {
 	var s summary
 	answered := false
@@ -297,6 +310,9 @@ func Summary(calls []Call) any {
 			continue
 		}
 		answered = true
+		if c.RequestID != "" {
+			s.RequestIDs = append(s.RequestIDs, c.RequestID)
+		}
 		if c.Kind != KindModel {
 			continue
 		}
@@ -305,58 +321,53 @@ func Summary(calls []Call) any {
 			s.Provider, s.ProviderIdentity = c.Provider, c.ProviderIdentity
 		}
 	}
-	if !answered {
+	if !answered && ChargeOf(calls) == ChargeNone {
 		return nil
 	}
-	s.Billing = billingOf(calls)
+	s.Billing, s.BillingUnknown = billingOf(calls)
 	return s
 }
 
-// billingOf sums what calls cost, all or nothing: nil when a call's cost is
-// not known (one sent and never answered included), when two were charged in
-// different currencies, or when none was charged. A partial sum would read as
-// the whole price.
-//
-// A call that cannot have been charged costs 0. So does a tool call whose
-// trace has no billing, which the router leaves out when there was nothing to
-// charge. On a model round it also leaves it out when it could not work the
-// price out, so there the cost is not known.
-func billingOf(calls []Call) *summaryBilling {
+// billingOf sums what calls cost, all or nothing: nil when none was charged,
+// and nil and unknown when a call's cost is not known (one sent and never
+// answered included) or two were charged in different currencies. A partial sum
+// would read as the whole price.
+func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
 	var in, out, total, search big.Int
 	currency := ""
 	for _, c := range calls {
 		if !c.Billed {
-			if c.Charge() == ChargeNone || c.Kind != KindModel && c.NoBilling {
+			if c.Free() {
 				continue
 			}
-			return nil
+			return nil, true
 		}
 		if currency != "" && c.Currency != currency {
-			return nil
+			return nil, true
 		}
 		currency = c.Currency
 		if c.Kind == KindModel {
 			if !addCost(&in, c.InputCost) || !addCost(&out, c.OutputCost) || !addCost(&total, c.TotalCost) {
-				return nil
+				return nil, true
 			}
 			continue
 		}
 		if !addCost(&in, c.TotalCost) || !addCost(&total, c.TotalCost) {
-			return nil
+			return nil, true
 		}
 		if c.Kind == ToolWebSearch {
 			addCost(&search, c.TotalCost)
 		}
 	}
 	if currency == "" {
-		return nil
+		return nil, false
 	}
-	b := &summaryBilling{InputCost: in.String(), OutputCost: out.String(),
+	b = &summaryBilling{InputCost: in.String(), OutputCost: out.String(),
 		TotalCost: total.String(), Currency: currency}
 	if search.Sign() > 0 {
 		b.WebSearchCost = search.String()
 	}
-	return b
+	return b, false
 }
 
 // addCost adds cost to sum, and reports whether it is a whole number, as the

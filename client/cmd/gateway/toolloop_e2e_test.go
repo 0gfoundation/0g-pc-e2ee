@@ -76,7 +76,7 @@ func startMockUpstream(t *testing.T) string {
 // The production path, short of main's quote check (K19: the fixture has no
 // quote, so main's own loop is always 501): toolLoopFor with every
 // precondition met and verifying tool clients, mounted by newHandler with
-// its access log. A loop request that completes lists its calls; one that
+// its access log. A loop request that completes has x_0g_trace; one that
 // fails (a 200 of another tool) is the loop's 502, the gateway's X-Request-ID
 // kept, and its log line lists the calls by id.
 func TestHandlerRunsTheToolLoop(t *testing.T) {

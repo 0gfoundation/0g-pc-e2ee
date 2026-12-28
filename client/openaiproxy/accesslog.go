@@ -317,6 +317,10 @@ type requestLog struct {
 	// request that was answered, completed or failed, once something may have
 	// been charged (design v3 L4): ids only, for reconciling with the router.
 	toolRequestIDs []string
+	// toolCallsWithoutID is how many calls of such a request may have been
+	// charged and are not among toolRequestIDs: they got no answer, or one
+	// that named no id.
+	toolCallsWithoutID int
 }
 
 // withRequestLog returns r carrying a fresh record, plus the record itself.
@@ -526,6 +530,9 @@ func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Head
 	if len(l.toolRequestIDs) > 0 {
 		attrs = append(attrs, slog.Any("tool_request_ids", l.toolRequestIDs))
 	}
+	if l.toolCallsWithoutID > 0 {
+		attrs = append(attrs, slog.Int("tool_calls_without_id", l.toolCallsWithoutID))
+	}
 	if len(l.toolFailures) > 0 {
 		attrs = append(attrs, slog.Any("tool_call_failures", l.toolFailures))
 	}
@@ -593,8 +600,8 @@ func noteLoopFailure(ctx context.Context, code string) {
 // noteLoopOutcome records what decided a tool-loop request (design v3 L4):
 // the status and router request id of decisive, its last model round when it
 // completed or the call it failed with; and, when one of calls may have been
-// charged, the request id of every call the router answered: the answer's
-// x_0g_trace names only one, and each is a charge of its own at the router.
+// charged, the request id of every call the router answered (it lists
+// what it charged under that id), and how many more may have been charged.
 // Called again for a request (its answer could not be written), it replaces
 // what it recorded.
 func noteLoopOutcome(ctx context.Context, decisive *toolloop.Call, calls []toolloop.Call) {
@@ -608,10 +615,12 @@ func noteLoopOutcome(ctx context.Context, decisive *toolloop.Call, calls []tooll
 	if toolloop.ChargeOf(calls) == toolloop.ChargeNone {
 		return
 	}
-	l.toolRequestIDs = nil
+	l.toolRequestIDs, l.toolCallsWithoutID = nil, 0
 	for _, c := range calls {
 		if c.Listed() && c.RequestID != "" {
 			l.toolRequestIDs = append(l.toolRequestIDs, c.RequestID)
+		} else if c.Charge() != toolloop.ChargeNone {
+			l.toolCallsWithoutID++
 		}
 	}
 }
