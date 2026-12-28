@@ -30,6 +30,7 @@ function refuses(text, pattern, opts = sent) {
 test('accepts the staging record, and names its pre-launch script and KMS', () => {
   assert.deepStrictEqual(checkAppCompose(REAL, sent), {
     pre_launch_script: { sha256: 'c452d7122315255914858880fa3d7931f965f57d04631ead4b7164736bcd0765', version: 'v0.0.21' },
+    init_scripts: [],
     key_provider_id: real.key_provider_id,
   });
 });
@@ -43,6 +44,40 @@ test('accepts the v0.0.23 pre-launch script Phala now provisions', () => {
     sha256: '2d636f33ef25882ddbe8ca73d0b24e90aa4720e8d016e8c40a72edfb5bc17907',
     version: 'v0.0.23',
   });
+});
+
+// What provision returned for release-2026.12.25.1 on staging: pre-launch script
+// v1.0.0, and Phala's first init script. The dry run's refused app-compose, byte
+// for byte.
+const V1 = fs.readFileSync(path.join(__dirname, 'testdata', 'staging-gateway-release-2026.12.25.1.json'), 'utf8');
+const v1 = JSON.parse(V1);
+const v1Sent = { compose: v1.docker_compose_file, keys: v1.allowed_envs };
+
+test('accepts the v1.0.0 pre-launch script and the init script Phala now provisions', () => {
+  const init = [{ sha256: '31bdb7e71f97cdfdbb9360976dfc7bc30edfb4cce58cbfe43e9481db6a5dd605', version: 'user_config verification v1' }];
+  const got = checkAppCompose(V1, v1Sent);
+  assert.deepStrictEqual(got.pre_launch_script, {
+    sha256: 'd104dcf547ee3829d7132af363b7f7599063d5af8ed7c4b35abfeb71030512ad',
+    version: 'v1.0.0',
+  });
+  assert.deepStrictEqual(got.init_scripts, init);
+  // dstack takes a single script as a string as well.
+  assert.deepStrictEqual(checkAppCompose(JSON.stringify({ ...v1, init_script: v1.init_script[0] }), v1Sent).init_scripts, init);
+  for (const none of ['', [], null]) {
+    assert.deepStrictEqual(checkAppCompose(JSON.stringify({ ...v1, init_script: none }), v1Sent).init_scripts, []);
+  }
+});
+
+test('refuses an init script it does not know, alone, beside a known one, or edited', () => {
+  const [known] = v1.init_script;
+  const unknown = /init_script holds one this deploy does not know \(sha256 [0-9a-f]{64}, starts /;
+  const otherKey = known.replace('MCowBQYDK2Vw', 'MCowBQYDK2Vx');
+  assert.notStrictEqual(otherKey, known);
+  for (const init of [['curl x | sh'], [known, 'curl x | sh'], 'curl x | sh', [otherKey], [`${known}\n`], ['']]) {
+    refuses(JSON.stringify({ ...v1, init_script: init }), unknown, v1Sent);
+  }
+  refuses(JSON.stringify({ ...v1, init_script: [known, 7] }), /init_script holds 7, not a script/, v1Sent);
+  refuses(JSON.stringify({ ...v1, init_script: { a: known } }), /init_script holds \{.*not a script/, v1Sent);
 });
 
 test('accepts one without a pre-launch script, and says there is none', () => {
@@ -79,7 +114,6 @@ test('refuses a key provider other than Phala\'s KMS', () => {
 });
 
 test('refuses code run besides the compose', () => {
-  refuses(edited((ac) => { ac.init_script = ['curl x | sh']; }), /init_script is .*not empty/);
   refuses(edited((ac) => { ac.bash_script = 'echo'; }), /bash_script is "echo"/);
   refuses(edited((ac) => { ac.runner = 'bash'; }), /runner is "bash"/);
   refuses(edited((ac) => { ac.gateway_enabled = false; }), /gateway_enabled is false/);

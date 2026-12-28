@@ -1385,6 +1385,7 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 		req = withModel(req, provider.Model)
 	}
 	req = withStreamUsage(c.ep.Profile, req)
+	req = withoutVerifyTEE(req)
 	fields := c.sealedFieldsFor(req)
 	if c.bindsResponse(provider) {
 		var err error
@@ -1471,6 +1472,22 @@ func withStreamUsage(profile wire.Profile, req wire.Request) wire.Request {
 		out[k] = v
 	}
 	out["stream_options"] = merged
+	return out
+}
+
+// withoutVerifyTEE returns req without its top-level "verify_tee". The field asks
+// the router for a verdict (`tee_verified`) and is not a provider input. On a
+// plaintext request the router removes it; on a sealed one it cannot, since the
+// AAD covers the field, so the enclave would hand it to the engine, and one that
+// refuses unknown fields answers 422. The router gives no verdict on a sealed
+// request, so nothing is lost. A request forwarded in the clear does not come
+// through here and keeps the field. req is never mutated.
+func withoutVerifyTEE(req wire.Request) wire.Request {
+	if _, ok := req["verify_tee"]; !ok {
+		return req
+	}
+	out := maps.Clone(req)
+	delete(out, "verify_tee")
 	return out
 }
 
