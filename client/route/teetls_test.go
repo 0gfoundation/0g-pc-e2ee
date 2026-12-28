@@ -152,7 +152,7 @@ func TestTeeLineSignatures(t *testing.T) {
 	}
 	_, primary := teeSign(t, 1, signed)
 	_, hashes, _ := strings.Cut(signed, ":")
-	text := hashes + ":centralized:alpha"
+	text := "zg-sig-v1/teetls-route:" + hashes + ":alpha"
 	signer, rs := teeSign(t, 1, text)
 	proof := fmt.Sprintf(`{"text":%q,"signature":%q,"signing_address":%q,"signing_algo":"ecdsa","routing_proof":{"text":%q,"signature":%q,"provider_identity":"alpha","provider_type":"centralized"}}`, signed, primary, signer, text, rs)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -200,6 +200,19 @@ func TestTeeLineSignatures(t *testing.T) {
 	for _, bad := range []string{"{}", strings.Replace(proof, signed, signed+"x", 1), strings.Replace(proof, "alpha", "beta", 1), strings.Replace(proof, text, text+":"+strings.Repeat("b", 64), 1), strings.Replace(proof, rs, "0x00", 1)} {
 		if _, e := decodeTeeProof([]byte(bad), p); e == nil {
 			t.Fatal("accepted changed proof")
+		}
+	}
+	// Even a valid signature from this enclave must use the routing scheme.
+	for _, wrong := range []string{
+		hashes + ":centralized:alpha",
+		hashes + ":centralized:alpha:" + strings.Repeat("b", 64),
+		"zg-sig-v2/teetls-route:" + hashes + ":alpha",
+		"zg-sig-v1/e2ee-ct:" + hashes + ":alpha",
+	} {
+		_, wrongSig := teeSign(t, 1, wrong)
+		bad := strings.NewReplacer(text, wrong, rs, wrongSig).Replace(proof)
+		if _, err := decodeTeeProof([]byte(bad), p); err == nil {
+			t.Fatalf("accepted unexpected routing scheme: %s", wrong)
 		}
 	}
 	other := p

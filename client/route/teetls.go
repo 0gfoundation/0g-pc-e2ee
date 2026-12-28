@@ -556,7 +556,7 @@ func decodeTeeProof(body []byte, p core.Provider) (proof.ChatSignature, error) {
 	if !ok || r.Type != "centralized" || !validVendor(p.RouterProviderIdentity) || r.Vendor != *p.RouterProviderIdentity || p.TeeRoute == nil || p.TeeRoute.Vendor != r.Vendor {
 		return proof.ChatSignature{}, errors.New("TeeTLS vendor mismatch")
 	}
-	if r.Text != hashes+":centralized:"+r.Vendor || !signedBy(r.Text, r.Signature, p.SignerAddr) {
+	if r.Text != "zg-sig-v1/teetls-route:"+hashes+":"+r.Vendor || !signedBy(r.Text, r.Signature, p.SignerAddr) {
 		return proof.ChatSignature{}, errors.New("TeeTLS routing proof mismatch")
 	}
 	return s.ChatSignature, nil

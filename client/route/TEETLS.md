@@ -60,7 +60,7 @@ signed text will fail verification.
    up to two more GETs to that endpoint. This never repeats inference.
    Oversized or invalid proofs fail immediately. The primary signature binds
    the request and response ciphertext.
-   The routing signature binds `requestHash:responseHash:centralized:vendor`.
+   The routing signature binds `zg-sig-v1/teetls-route:requestHash:responseHash:vendor`.
    Both must verify against the same attested signer. Egress verifies the
    upstream TLS certificate inside the CVM. The Gateway does not pin the
    upstream leaf certificate separately.
