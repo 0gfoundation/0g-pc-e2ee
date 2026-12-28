@@ -21,6 +21,10 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
+func (d *TeeLines) publish(origins map[string]string) {
+	d.publishCatalog(origins, nil)
+}
+
 func registryLine(t *testing.T) (*TeeLines, *teeLine) {
 	t.Helper()
 	l := testLine(t)
@@ -181,7 +185,7 @@ func teeCatalogServer(t *testing.T, origin, broker string) *httptest.Server {
 		if r.URL.Path != providersPath || r.Method != "GET" || r.Header.Get("Authorization") != "" {
 			t.Error("expected public catalog only")
 		}
-		rows := []map[string]string{{"address": addr, "endpoint": origin}, {"address": strings.ToUpper(addr), "endpoint": origin}}
+		rows := []map[string]string{{"address": addr, "endpoint": origin, "service_type": "chatbot", "provider_identity": "alpha"}, {"address": strings.ToUpper(addr), "endpoint": origin}}
 		if broker != "" {
 			rows = append(rows, map[string]string{"address": broker, "endpoint": "https://ignored.invalid"})
 		}

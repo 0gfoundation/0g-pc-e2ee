@@ -2,7 +2,6 @@ package core
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
@@ -40,7 +39,7 @@ func TestSyncTeeRouteSealed(t *testing.T) {
 			c := NewWithResolver(fixedResolver{listCandidates{p}}, WithEndpoint(tc.ep))
 			for _, line := range []bool{false, true} {
 				if line {
-					p.TeeRoute = &TeeRoutePolicy{Vendor: "alpha", Pins: []string{strings.Repeat("a", 64)}}
+					p.TeeRoute = &TeeRoutePolicy{Vendor: "alpha"}
 				}
 				sealed, err := c.seal(p, req, eph, epub)
 				if err != nil {

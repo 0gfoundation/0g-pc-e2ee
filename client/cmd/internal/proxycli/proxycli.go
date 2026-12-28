@@ -787,7 +787,7 @@ const warmStateMaxAge = 3
 //
 // Blue/green cutover requires a recent chain sweep with at least one prepared
 // provider. When TeeTLS discovery is enabled its own sweep must also have
-// prepared at least one line. Polling reads both snapshots under one lock.
+// prepared at least one line, and a verified line must still be available.
 //
 // Under -onchain-enforce a freshly started side has no cached signer readings.
 // A chain RPC outage therefore prevents cutover until the chain sweep succeeds.

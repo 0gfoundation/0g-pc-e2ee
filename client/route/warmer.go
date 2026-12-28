@@ -37,6 +37,8 @@ type providerListResponse struct {
 		Endpoint    string `json:"endpoint"`
 		ServiceType string `json:"service_type"`
 		TrustMode   string `json:"trust_mode"`
+		// Decode only for TeeTLS. A malformed vendor must not break chain discovery.
+		ProviderIdentity json.RawMessage `json:"provider_identity"`
 	} `json:"data"`
 }
 
@@ -276,17 +278,17 @@ func (r *Router) WarmState() WarmState {
 	return r.warmState
 }
 
-// ReadinessStates snapshots the Gateway's two sweeps together. A nil TeeTLS
-// result means discovery is disabled. A cold or empty source still counts
-// towards the cutover requirements.
+// Preserve sweep timestamps, but a request may have replaced the TeeTLS
+// catalog since the last sweep. Recount from the current caches without I/O.
 func (r *Router) ReadinessStates() (chain WarmState, tee *WarmState) {
 	r.warmMu.Lock()
-	defer r.warmMu.Unlock()
+	chain, s := r.warmState, r.teeWarmState
+	r.warmMu.Unlock()
 	if r.lines == nil {
-		return r.warmState, nil
+		return chain, nil
 	}
-	s := r.teeWarmState
-	return r.warmState, &s
+	s.Ready, s.Total = r.countReadyTeeLines()
+	return chain, &s
 }
 
 // beginSweep stamps the start of a sweep, leaving the previous sweep's result in
@@ -354,6 +356,7 @@ func (r *Router) warmTeeLines(ctx context.Context, lineOnly bool) {
 		return
 	}
 	ready, total := r.countReadyTeeLines()
+	metrics.WarmerReadyTeeLines(ready)
 	if lineOnly {
 		metrics.WarmerSweep("ok")
 		metrics.WarmerSweepSucceeded()
@@ -370,6 +373,7 @@ func (r *Router) recheckTeeLines(ctx context.Context, lineOnly bool) {
 		return
 	}
 	ready, total := r.countReadyTeeLines()
+	metrics.WarmerReadyTeeLines(ready)
 	r.warmMu.Lock()
 	r.teeWarmState.Ready, r.teeWarmState.Total = ready, total
 	r.warmMu.Unlock()
@@ -381,13 +385,13 @@ func (r *Router) recheckTeeLines(ctx context.Context, lineOnly bool) {
 // Judge the current directory after waiting. A line can be replaced or its
 // cached quote can expire while other verifications are still running.
 func (r *Router) countReadyTeeLines() (int, int) {
-	lines := r.lines.snapshot()
+	lines := r.lines.gateLines(true)
 	if !r.teeEnforced() {
 		return 0, len(lines)
 	}
 	ready := 0
 	for _, line := range lines {
-		if line != nil && r.lineReady(line) {
+		if ok, _ := r.lineStatus(line, false); ok {
 			ready++
 		}
 	}

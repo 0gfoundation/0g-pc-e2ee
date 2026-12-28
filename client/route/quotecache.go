@@ -102,6 +102,15 @@ func (c *quoteCache) get(key string) (quoteResult, bool) {
 	return e.res, true
 }
 
+// expired distinguishes a natural timeout from explicit eviction for the
+// TeeTLS cleartext gate. Never return stale key material.
+func (c *quoteCache) expired(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[key]
+	return ok && time.Now().After(e.exp)
+}
+
 func (c *quoteCache) put(key string, res quoteResult) {
 	if c.ttl <= 0 {
 		return

@@ -1588,7 +1588,7 @@ func (r *Router) verifiedProviderCached(ctx context.Context, endpoint string) (_
 //
 // Quote verification is expensive and rate-limit-sensitive, so this runs only when
 // the alternative is rejecting the provider outright, and at most once per quote
-// TTL per provider. That limit is load-bearing rather than belt-and-braces: "the
+// TTL per chain provider (a shorter window for TeeTLS). The limit matters: "the
 // quote came from the cache" reads like a bound on its own, but re-verifying
 // REFILLS that entry, so the next request is a cache hit again and a provider that
 // keeps mismatching would force a live fetch plus DCAP verify on every request.
@@ -1613,14 +1613,17 @@ func (r *Router) reverifiedProvider(ctx context.Context, endpoint string) (quote
 }
 
 // mayReverifyQuote reports whether a recovery re-verification for quoteURL is due,
-// and stamps it when it is. One per quote TTL: long enough that a mismatching
-// provider cannot turn the recovery path into a per-request DCAP verify, short
-// enough that a genuine rotation is picked up on the same schedule an ordinary
-// cache refresh would have picked it up.
+// and stamps it when it is. Limit forced refreshes to once per quote TTL
+// for chain providers so a mismatch cannot force DCAP on every request.
 func (r *Router) mayReverifyQuote(quoteURL string) bool {
 	window := r.quoteCache.ttl
 	if window <= 0 {
 		window = defaultQuoteTTL
+	}
+	if r.linePolicy != nil {
+		// A Shell restart rotates the encryption key even on the same CVM.
+		// Bound recovery per origin, independently of the chain provider limit.
+		window = min(window, 30*time.Second)
 	}
 	return r.quoteReverify.allow(quoteURL, window)
 }
@@ -2197,9 +2200,8 @@ func (r previewResult) callOutcome() string {
 type previewProvider struct {
 	// Snapshot at preview time. Refreshing an old candidate must never
 	// overwrite a newer discovery or fetch its proof from the new CVM.
-	line           *teeLine
-	TEEAsyncImages bool   `json:"tee_async_images"`
-	Address        string `json:"address"`
+	line    *teeLine
+	Address string `json:"address"`
 	// ProviderIdentity names the upstream this provider forwards to — the other
 	// half of the routing pin, so two candidates in THIS list can share an address
 	// and differ only here. Treat it as opaque and pin back whatever it carries;
@@ -2293,7 +2295,13 @@ func (r *Router) preview(ctx context.Context, ep endpoint.Endpoint, req wire.Req
 // lower-cased ("" when the router sent none).
 func (r *Router) previewTransit(ctx context.Context, ep endpoint.Endpoint, req wire.Request) ([]previewProvider, string, error) {
 	payload := previewPayload(r.withheldFor(ep), ep, req)
-	return r.previewSend(ctx, req, payload)
+	providers, transit, err := r.previewSend(ctx, req, payload)
+	if err == nil && r.teeEnforced() && !r.lines.observePreview(providers) {
+		// No room to exclude every unresolved line. Still try sealed candidates
+		// but do not permit a plaintext fallback for this request.
+		transit = core.TransitRequired
+	}
+	return providers, transit, err
 }
 
 // PreviewPayload is the route-preview body the sealed path sends for req on ep:

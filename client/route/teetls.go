@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -34,11 +35,19 @@ import (
 type TeeLines struct {
 	mu                   sync.Mutex
 	current              map[string]*teeLine
+	noVendor             map[string]bool
+	pending              map[string]teeHint
 	updated, lastRefresh time.Time
 	refresh              singleflight.Group
 	client               *http.Client
 	verifier             *attest.Verifier
 	logger               *slog.Logger
+}
+
+// Preview can veto cleartext routing, but can never supply a dial target.
+type teeHint struct {
+	endpoint string
+	at       time.Time
 }
 
 type teeLine struct {
@@ -91,6 +100,7 @@ func NewTeeLines(cfg dcap.Config, logger *slog.Logger) *TeeLines {
 	return &TeeLines{
 		logger:  logger,
 		current: make(map[string]*teeLine),
+		pending: make(map[string]teeHint),
 		client: &http.Client{
 			Transport:     tr,
 			Timeout:       20 * time.Second,
@@ -107,11 +117,17 @@ const (
 	teeDiscoveryTTL = 10 * time.Minute
 	// A missing or changed candidate must not cause a catalog fetch per request.
 	teeRefreshCooldown = 2 * time.Second
+	// Leave room for chain and user exclusions in the Router's block header.
+	maxPendingTeeLines = 32
 )
 
 func (d *TeeLines) snapshot() map[string]*teeLine {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.snapshotLocked()
+}
+
+func (d *TeeLines) snapshotLocked() map[string]*teeLine {
 	// The map is immutable after publication. On expiry keep the addresses
 	// blocked for unsealed traffic, without reusing or warming their old keys.
 	if time.Since(d.updated) > teeDiscoveryTTL {
@@ -124,9 +140,64 @@ func (d *TeeLines) snapshot() map[string]*teeLine {
 	return d.current
 }
 
+// Remember unknown addresses and changed origins across retries, including a
+// successful but stale directory read. Never retain arbitrary preview URLs.
+func (d *TeeLines) observePreview(candidates []previewProvider) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, p := range candidates {
+		addr := strings.ToLower(p.Address)
+		if !isTeeLineAddress(addr) || !isAddress(addr) {
+			continue
+		}
+		previous, pending := d.pending[addr]
+		if l := d.current[addr]; l != nil && (p.Endpoint == "" || p.Endpoint == l.Endpoint) {
+			// A rollout can be rolled back. Only explicit agreement with a
+			// catalog fetched after the conflict can withdraw the hint.
+			if pending && p.Endpoint == l.Endpoint && d.updated.After(previous.at) {
+				delete(d.pending, addr)
+			}
+			continue
+		}
+		if !pending && len(d.pending) >= maxPendingTeeLines {
+			return false
+		}
+		if p.Endpoint != "" {
+			previous.endpoint = "invalid"
+			if teeOrigin.MatchString(p.Endpoint) {
+				previous.endpoint = p.Endpoint
+			}
+		}
+		previous.at = time.Now()
+		d.pending[addr] = previous
+	}
+	return true
+}
+
+// Keep preview exclusions separate from the catalog used for verification.
+// The warmer must still be able to fetch and verify the replacement.
+func (d *TeeLines) gateLines(readiness bool) map[string]*teeLine {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	lines := d.snapshotLocked()
+	if len(d.pending) == 0 && (!readiness || len(d.noVendor) == 0) {
+		return lines
+	}
+	lines = maps.Clone(lines)
+	for addr := range d.pending {
+		lines[addr] = nil
+	}
+	if readiness {
+		for addr := range d.noVendor {
+			lines[addr] = nil
+		}
+	}
+	return lines
+}
+
 // Replace the whole catalog in one step. Repeated model rows are expected.
 // Ambiguous, missing or unsafe origins block only the affected address.
-func (d *TeeLines) publish(origins map[string]string) {
+func (d *TeeLines) publishCatalog(origins map[string]string, noVendor map[string]bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	next := make(map[string]*teeLine, len(origins))
@@ -143,7 +214,14 @@ func (d *TeeLines) publish(origins map[string]string) {
 		next[addr] = &teeLine{Address: addr, Endpoint: origin, verifier: v}
 		v.linePolicy = next[addr]
 	}
-	d.current = next
+	for addr, hint := range d.pending {
+		l, listed := next[addr]
+		if l != nil && (hint.endpoint == "" || hint.endpoint == l.Endpoint) ||
+			!listed && time.Since(hint.at) >= teeDiscoveryTTL {
+			delete(d.pending, addr)
+		}
+	}
+	d.current, d.noVendor = next, noVendor
 	d.updated = time.Now()
 }
 
@@ -187,14 +265,16 @@ func (r *Router) startTeeRefresh(ctx context.Context, scheduled bool) <-chan sin
 		if pl.Data == nil {
 			return nil, errors.New("missing provider list")
 		}
-		seen := make(map[string]bool)
+		seen := make(map[string]bool) // address -> at least one usable vendor
 		origins := make(map[string]string)
 		for _, row := range pl.Data {
 			addr := strings.ToLower(row.Address)
 			if !isTeeLineAddress(addr) || !isAddress(addr) {
 				continue
 			}
-			seen[addr] = true
+			var vendor string
+			eligible := teeLineService(row.ServiceType) && json.Unmarshal(row.ProviderIdentity, &vendor) == nil && validVendor(&vendor)
+			seen[addr] = seen[addr] || eligible
 			if len(seen) > maxTeeLines {
 				return nil, errors.New("too many TeeTLS lines")
 			}
@@ -210,12 +290,16 @@ func (r *Router) startTeeRefresh(ctx context.Context, scheduled bool) <-chan sin
 			}
 		}
 		// Keep a line with no verifiable origin on the cleartext block list.
-		for addr := range seen {
+		noVendor := make(map[string]bool)
+		for addr, eligible := range seen {
+			if !eligible {
+				noVendor[addr] = true
+			}
 			if _, ok := origins[addr]; !ok {
 				origins[addr] = ""
 			}
 		}
-		d.publish(origins)
+		d.publishCatalog(origins, noVendor)
 		return nil, nil
 	})
 }
@@ -337,8 +421,12 @@ func teeQuoteUnavailable(err error) bool {
 	if errors.As(err, &e) && e.Status != 0 {
 		return e.Status == http.StatusTooManyRequests || e.Status >= 500 && e.Status < 600
 	}
+	// A dial error can also be the local destination guard rejecting a
+	// private IP. Match only network failures, never net.OpError as a whole.
+	var dns *net.DNSError
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout() ||
+		errors.As(err, &dns) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
@@ -356,16 +444,19 @@ func (l *teeLine) quoteFailed(url string, err error) {
 }
 
 func (r *Router) lineReady(l *teeLine) bool {
-	return r.lineAllowed(l, false)
+	ready, _ := r.lineStatus(l, true)
+	return ready
 }
 
-// Never wait for network I/O here. The warmer and readiness always require
-// a fresh quote and current approvals. Cleartext may reuse a prior decision
-// only while checks are unavailable, never against a negative verdict.
-func (r *Router) lineAllowed(l *teeLine, cleartext bool) bool {
+// Return strict readiness and the cleartext verdict. Probes cannot start
+// registry lookups or extend grace. A negative verdict always ends grace.
+func (r *Router) lineStatus(l *teeLine, refresh bool) (bool, cleartextVerdict) {
+	if l == nil {
+		return false, cleartextUnverified
+	}
 	u, err := deriveQuoteURL(l.Endpoint)
 	if err != nil || !r.teeEnforced() {
-		return false
+		return false, cleartextUnverified
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -378,15 +469,17 @@ func (r *Router) lineAllowed(l *teeLine, cleartext bool) bool {
 		if record.observed != l.record.observed {
 			l.passedAt = time.Time{}
 		}
-	} else if !l.quoteUnavailable || l.passedAt.IsZero() {
-		return false
+	} else if l.passedAt.IsZero() || (!l.quoteUnavailable && !l.verifier.quoteCache.expired(u)) {
+		return false, cleartextUnverified
 	}
-	os := r.judgeOSRecord(record.os, true).verdict
-	compose := r.judgeRecord(l.Address, record, true).verdict
-	rt := r.judgeRuntime(runtime, lookup{start: true}).verdict
+	os := r.judgeOSRecord(record.os, refresh).verdict
+	compose := r.judgeRecord(l.Address, record, refresh).verdict
+	rt := r.judgeRuntime(runtime, lookup{start: refresh}).verdict
 	if fresh && os == VerdictPass && compose == VerdictPass && r.runtimePasses(rt) {
-		l.passedAt, l.record, l.runtime = time.Now(), record, runtime
-		return true
+		if refresh {
+			l.passedAt, l.record, l.runtime = time.Now(), record, runtime
+		}
+		return true, cleartextPass
 	}
 	// Check all three even during a quote outage: an observed revocation
 	// must also prevent a later RPC outage from restoring the old pass.
@@ -394,8 +487,17 @@ func (r *Router) lineAllowed(l *teeLine, cleartext bool) bool {
 		(compose != VerdictPass && compose != VerdictUnavailable) ||
 		(!r.runtimePasses(rt) && rt != VerdictUnavailable) {
 		l.passedAt = time.Time{}
+		if os == VerdictNoBaseline || compose == VerdictNoBaseline {
+			return false, cleartextNoRecord
+		}
+		return false, cleartextRefuted
 	}
-	return cleartext && !l.passedAt.IsZero() && time.Since(l.passedAt) < cleartextGrace
+	// A refresh may still be waiting for Intel when the previous quote
+	// expires. A definitive refusal already cleared passedAt in quoteFailed.
+	if !l.passedAt.IsZero() && time.Since(l.passedAt) < cleartextGrace {
+		return false, cleartextPass
+	}
+	return false, cleartextUnverified
 }
 
 func signedBy(text, signature, signer string) bool {

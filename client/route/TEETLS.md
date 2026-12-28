@@ -6,6 +6,8 @@ Set `tee_enabled: true` on the same supply line in the Router server and worker.
 The Router derives a synthetic address with the prefix `0x00000001` from the
 line name. This address identifies a route. It carries no on-chain approval,
 and the line does not need to register with InferenceServing.
+The Router must enable `FEATURES_ROUTING_POLICY_ENABLED=true` to honor
+`X-0G-Provider-Block` on previews and inference requests.
 
 In Router mode, set `ZG_GATEWAY_TEETLS=true` on the Gateway. It defaults to
 `false`. Enable quote verification, response signature verification and
@@ -88,10 +90,15 @@ rechecks unavailable lines every 30 seconds, even without encrypted traffic.
 Rechecks use the current directory, reuse valid quotes and preserve the last
 full sweep's timestamp. They cannot keep a stale catalog or sweep alive.
 
+After a Shell restart, a stale encryption key can trigger a forced quote
+refresh up to once every 30 seconds per TeeTLS endpoint. Concurrent requests
+share the refresh. A second restart inside that window can still fail requests.
+
 The Gateway blocks cleartext routing to unverified lines by default. A line
 that previously passed at the same address and endpoint can keep serving
 cleartext for up to 15 minutes from its last pass during a temporary outage,
-such as HTTP 503 from the quote endpoint or an Intel collateral timeout.
+such as HTTP 503 from the quote endpoint, a DNS failure or an Intel collateral
+timeout. This includes the time spent waiting for a refresh after quote expiry.
 Failed retries never extend that window. The Gateway keeps checking registry
 and runtime verdicts. A rejected quote, missing approval, observed revocation
 or conflicting endpoint blocks the line immediately. The grace period never
@@ -100,19 +107,29 @@ supplies encryption keys or counts toward readiness.
 The cleartext block list sent to the Router is address-based. It cannot
 control traffic that bypasses the Gateway or detect a Router switching instances
 behind the same address during a request.
+An unknown address or conflicting endpoint in preview blocks that address
+across requests. A stale catalog alone cannot clear the conflict. New endpoints
+require their own quote and approvals. Other providers remain eligible. If
+more than 32 unresolved addresses would need tracking, the affected request
+cannot downgrade to cleartext. A successful catalog read removes absent
+addresses after ten minutes without another hint.
 
 ## Readiness and cutover
 
 When TeeTLS is enabled, `GET /readyz` requires at least one ready on-chain
-provider and one ready TeeTLS line. Each source must have completed a recent
+provider and one ready TeeTLS line. A probe rechecks the current directory
+and cached approvals. Only lines with a sealable service and a usable
+`provider_identity` count. Each source must have completed a recent
 sweep. A missing, stale or empty result returns HTTP 503 and identifies the
 failing source. With TeeTLS disabled, the existing on-chain check applies.
 `/healthz` remains a liveness probe.
 
 Several CVMs can share approval for the same compose. Each needs its own
 verified quote. Ordinary Kind 2 approval cannot replace Kind 4. Kind 4
-approves the forwarding software and makes no claim that the external vendor
-runs inside a TEE. Verify that Egress enforces the on-chain vendor origin
+approves the forwarding software. Anyone can boot an approved compose.
+Kind 4 does not prove that 0G operates the machine or that the external
+vendor runs inside a TEE. The Gateway relies on the Router catalog to
+identify the intended deployment. Verify that Egress enforces the on-chain vendor origin
 allowlist before granting approval.
 
 Approve the new compose and keep the old approval during cutover. After the

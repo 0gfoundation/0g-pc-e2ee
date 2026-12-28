@@ -808,6 +808,14 @@ case "${TEETLS_STAGING:-0}" in
     if [ -z "${TEETLS_SEAL_MODELS:-}" ] || [ -z "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ]; then
       die "missing staging seal lists"
     fi
+    # The selected release can predate this script. Check the gateway
+    # environment in our release template, not comments or another service.
+    awk '
+      /^  [^ #]/ { gateway = ($1 == "gateway:"); env = 0 }
+      gateway && /^    [^ #]/ { env = ($1 == "environment:") }
+      env && $1 == "-" && $2 == "\"ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}\"" { found = 1 }
+      END { exit !found }
+    ' "$COMPOSE" || die "release compose does not forward ZG_GATEWAY_TEETLS to gateway"
     CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
     ;;
   *) die "TEETLS_STAGING must be 0 or 1" ;;

@@ -540,6 +540,10 @@ var (
 			"on-chain signer). Zero while the process is up means no request could be " +
 			"served — alert on it; it is also what the blue/green standby probe gates on.",
 	})
+	warmerReadyTeeLines = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "warmer_ready_teetls_lines",
+		Help: "TeeTLS lines ready for sealed inference at the last sweep or recheck.",
+	}, nil)
 	warmerLastSuccess = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_last_success_timestamp_seconds",
 		Help: "Unix time of the last completed warmer sweep; alert if it stops advancing.",
@@ -762,7 +766,7 @@ func init() {
 		proxyHeaders,
 		logPushBatches, logPushDropped,
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
-		warmerReadyProviders, warmerLastSuccess,
+		warmerReadyProviders, warmerReadyTeeLines, warmerLastSuccess,
 		collateralCache, collateralFetch, collateralFetchDuration,
 		toolRefusals, toolLoopCalls, toolLoopResults, toolLoopFailedCharged, toolLoopFailedCalls,
 		toolLoopFailedCost, toolLoopFailedCostUnknown, toolLoopInFlight, toolLoopLimit,
@@ -1016,6 +1020,9 @@ func WarmerSignerRefresh(result string) { warmerSignerRefresh.WithLabelValues(re
 // -onchain-enforce, in agreement: a signer the registry does not vouch for, or one
 // that could not be read, leaves that provider out).
 func WarmerReadyProviders(n int) { warmerReadyProviders.Set(float64(n)) }
+
+// WarmerReadyTeeLines only exposes the gauge on gateways with TeeTLS enabled.
+func WarmerReadyTeeLines(n int) { warmerReadyTeeLines.WithLabelValues().Set(float64(n)) }
 
 // WarmerSweep records the outcome of one warmer sweep.
 func WarmerSweep(result string) { warmerSweeps.WithLabelValues(result).Inc() }

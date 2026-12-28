@@ -391,8 +391,8 @@ func (g *cleartextGate) Blocked() []string {
 	if !g.router.providerEnforce || g.router.lines == nil {
 		return out
 	}
-	for addr, line := range g.router.lines.snapshot() {
-		if line == nil || !g.router.lineAllowed(line, true) {
+	for addr, line := range g.router.lines.gateLines(false) {
+		if _, v := g.router.lineStatus(line, true); v.refused() {
 			out = append(out, addr)
 		}
 	}
@@ -427,6 +427,10 @@ func (g *cleartextGate) verdict(address string) cleartextVerdict {
 	defer g.mu.Unlock()
 	if p, ok := g.fleet[key]; ok {
 		return g.judge(p)
+	}
+	if g.router.teeEnforced() && isTeeLineAddress(key) && isAddress(key) {
+		_, v := g.router.lineStatus(g.router.lines.gateLines(false)[key], false)
+		return v
 	}
 	if isSupplyLine(key) && g.onChain != nil && !g.onChain[key] {
 		return cleartextSupplyLine

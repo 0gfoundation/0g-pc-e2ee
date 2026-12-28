@@ -397,7 +397,7 @@ func TestTeeLineQuoteSigner(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || p.TeeRoute == nil || p.TeeRoute.Vendor != vendor || len(p.TeeRoute.Pins) != 0 || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
+			if err != nil || p.TeeRoute == nil || p.TeeRoute.Vendor != vendor || hits.Load() != 1 || !strings.EqualFold(p.SignerAddr, signer) {
 				t.Fatalf("attested signer %q: %v", p.SignerAddr, err)
 			}
 			testTeeLineRekey(t, lines, active, priv, tc.stream)
@@ -511,7 +511,7 @@ func TestTeeExtraProfiles(t *testing.T) {
 	for _, ep := range []endpoint.Endpoint{endpoint.Chat, endpoint.Anthropic, endpoint.AsyncImage, endpoint.Speech, endpoint.Embedding, endpoint.Decisions} {
 		t.Run(ep.ServiceType, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: ep.ServiceType, Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, ProviderIdentity: &vendor, CanonicalID: "m", TEEAsyncImages: ep.Async}}})
+				json.NewEncoder(w).Encode(previewResponse{Object: "routing.preview", ServiceType: ep.ServiceType, Providers: []previewProvider{{Address: line.Address, Endpoint: line.Endpoint, ProviderIdentity: &vendor, CanonicalID: "m"}}})
 			}))
 			defer srv.Close()
 			for _, allowed := range []bool{false, true} {

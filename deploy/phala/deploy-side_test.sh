@@ -290,6 +290,8 @@ cat >"$COMPOSE" <<'EOF'
 services:
   gateway:
     image: ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    environment:
+      - "ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}"
   cvm-identity:
     image: ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 EOF
@@ -596,6 +598,17 @@ expect_err "TeeTLS refuses mainnet" "restricted to staging"
 fresh; EXTRA_ENV=(CVM_SECRET_ENV="ZG_GATEWAY_TEETLS=true")
 run b --compose "$COMPOSE" --dry-run
 expect_err "secrets alone do not enable TeeTLS" "already set"
+sed '/ZG_GATEWAY_TEETLS/d' "$COMPOSE" > "$WORK/old.yml"
+cat >> "$WORK/old.yml" <<'EOF'
+    environment:
+      - "ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}"
+EOF
+fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging)
+run b --compose "$WORK/old.yml" --dry-run
+expect_err "TeeTLS requires the switch on gateway itself" "does not forward ZG_GATEWAY_TEETLS"
+fresh; EXTRA_ENV=(REGISTRY_ENV=staging)
+run b --compose "$WORK/old.yml" --dry-run
+expect_rc "old release still works without TeeTLS" 0
 fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging)
 run b --compose "$COMPOSE" --yes
 expect_rc "TeeTLS staging opt-in" 0

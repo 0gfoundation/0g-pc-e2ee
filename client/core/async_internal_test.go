@@ -121,38 +121,12 @@ func TestSubmitAsyncRefusesASyncSurface(t *testing.T) {
 	}
 }
 
-func TestAsyncTeeRouteSealed(t *testing.T) {
-	priv, pub, err := crypto.GenerateRecipientKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	eph, epub, err := crypto.GenerateRecipientKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := Provider{EncPubKey: pub, SignerAddr: "0x000000000000000000000000000000000000dEaD", TeeRoute: &TeeRoutePolicy{Vendor: "vendor", Pins: []string{strings.Repeat("a", 64)}}}
+func TestAsyncTeeRouteRejected(t *testing.T) {
+	upstream := &asyncProvider{status: http.StatusAccepted, addr: "0xB"}
+	p := asyncCandidate(t, upstream.server(t), upstream.addr)
+	p.TeeRoute = &TeeRoutePolicy{Vendor: "vendor"}
 	c := NewWithResolver(fixedResolver{listCandidates{p}}, WithEndpoint(endpoint.AsyncImage))
-	req, err := wire.AttachAsyncBind(asyncSubmitReq(), eph)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealed, err := c.seal(p, req, eph, epub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sealed["_teetls_route"] != nil || req["_teetls_route"] != nil {
-		t.Fatal("policy visible outside envelope")
-	}
-	clear, err := wire.OpenRequestFor(wire.ProfileAsyncImage, priv, sealed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var policy TeeRoutePolicy
-	if json.Unmarshal(clear["_teetls_route"], &policy) != nil || policy.Vendor != p.TeeRoute.Vendor || len(policy.Pins) != 1 || policy.Pins[0] != p.TeeRoute.Pins[0] {
-		t.Fatal("incorrect sealed route")
-	}
-	req["_teetls_route"] = json.RawMessage(`{}`)
-	if _, err := c.seal(p, req, eph, epub); err == nil {
-		t.Fatal("accepted caller-supplied policy")
+	if _, _, err := c.SubmitAsync(t.Context(), asyncSubmitReq()); err == nil || len(upstream.ephs) != 0 {
+		t.Fatal("async TeeTLS must be rejected before dispatch")
 	}
 }

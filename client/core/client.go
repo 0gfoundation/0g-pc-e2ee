@@ -259,10 +259,8 @@ func resolveErr(err error) error {
 }
 
 // TeeRoutePolicy binds the expected public vendor to a sealed TeeTLS request.
-// Only async jobs need pins in the envelope because polling is stateless.
 type TeeRoutePolicy struct {
-	Vendor string   `json:"vendor"`
-	Pins   []string `json:"pins,omitempty"`
+	Vendor string `json:"vendor"`
 }
 
 // Provider identifies the enclave the client seals to. In production EncPubKey
@@ -1396,17 +1394,13 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 	fields := c.sealedFieldsFor(req)
 	if provider.TeeRoute != nil {
 		const field = "_teetls_route"
-		policy := *provider.TeeRoute
-		if policy.Vendor == "" || (c.ep.Profile == wire.ProfileAsyncImage && len(policy.Pins) == 0) {
+		if provider.TeeRoute.Vendor == "" || c.ep.Async {
 			return nil, fmt.Errorf("missing TeeTLS route policy")
 		}
 		if _, exists := req[field]; exists {
 			return nil, fmt.Errorf("reserved TeeTLS route field")
 		}
-		if c.ep.Profile != wire.ProfileAsyncImage {
-			policy.Pins = nil
-		}
-		raw, err := json.Marshal(policy)
+		raw, err := json.Marshal(provider.TeeRoute)
 		if err != nil {
 			return nil, err
 		}

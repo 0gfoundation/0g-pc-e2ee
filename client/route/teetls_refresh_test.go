@@ -20,7 +20,7 @@ type teeRoundTrip func(*http.Request) (*http.Response, error)
 func (f teeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func catalogReply(address string) *http.Response {
-	body := fmt.Sprintf(`{"data":[{"address":%q,"endpoint":%q}]}`, address, testTeeOrigin)
+	body := fmt.Sprintf(`{"data":[{"address":%q,"endpoint":%q,"service_type":"chatbot","provider_identity":"alpha"}]}`, address, testTeeOrigin)
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
 }
 
