@@ -11,6 +11,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 )
 
 // The tool loop's settings' built-in values (design v3 K20). None turns a tool
@@ -22,14 +23,21 @@ const (
 	// no larger (a small machine) it does not, and main logs so. Of a loop
 	// request, the caller's body is held as it came (toolloop's conversation),
 	// but a round's buffered answer is held decoded, which for an answer of many
-	// tiny values is many times its size (at most 16 MiB sealed).
+	// tiny values is many times its size (at most 16 MiB sealed). One with files
+	// holds their bytes too until they are read, a PDF's also while it waits for
+	// its turn, and then their text beside the body.
 	defaultToolLoopMaxInFlight = 64
 	// defaultToolLoopMaxPerCaller is -tool-loop-max-per-caller's: a quarter of
 	// the cap above.
 	defaultToolLoopMaxPerCaller = 16
 	// defaultToolLoopMaxPDF is -tool-loop-max-pdf-inflight's: four 7 MiB PDFs in
-	// flight, a few hundred MiB at most.
+	// flight, a few hundred MiB at most. Those waiting for a slot are bounded by
+	// the caps above alone.
 	defaultToolLoopMaxPDF = 4
+	// defaultToolLoopMaxPDFPerCaller is -tool-loop-max-pdf-per-caller's: half of
+	// the cap above. A PDF that takes its whole time and is refused costs its
+	// sender nothing, so without it one key could keep every slot.
+	defaultToolLoopMaxPDFPerCaller = 2
 	// defaultFileCacheTTL and defaultFileCacheBytes are -file-cache-ttl's and
 	// -file-cache-bytes': an hour, and 256 MiB of parsed text.
 	defaultFileCacheTTL   = time.Hour
@@ -62,9 +70,9 @@ func toolsGuard(next http.Handler) http.Handler {
 	})
 }
 
-// toolLoopLimits are -tool-loop-max-inflight, -tool-loop-max-per-caller and
-// -tool-loop-max-pdf-inflight.
-type toolLoopLimits struct{ requests, perCaller, pdfs int }
+// toolLoopLimits are -tool-loop-max-inflight, -tool-loop-max-per-caller,
+// -tool-loop-max-pdf-inflight and -tool-loop-max-pdf-per-caller.
+type toolLoopLimits struct{ requests, perCaller, pdfs, pdfsPerCaller int }
 
 // sharesAll reports whether loop requests can take every slot of -max-inflight,
 // maxInFlight (0: no such cap, so none to take).
@@ -72,15 +80,27 @@ func (l toolLoopLimits) sharesAll(maxInFlight int) bool {
 	return maxInFlight > 0 && (l.requests == 0 || l.requests >= maxInFlight)
 }
 
+// oneCallerTakesAll reports whether one API key's loop requests can take every
+// slot of the loop's own cap (none: no slot of its own to take).
+func (l toolLoopLimits) oneCallerTakesAll() bool {
+	return l.requests > 0 && (l.perCaller == 0 || l.perCaller >= l.requests)
+}
+
+// oneCallerTakesAllPDFs is oneCallerTakesAll of the PDFs parsed at once: a caller
+// has one at a time in each of its requests, so perCaller bounds them too.
+func (l toolLoopLimits) oneCallerTakesAllPDFs() bool {
+	return l.pdfs > 0 && (l.pdfsPerCaller == 0 || l.pdfsPerCaller >= l.pdfs) && (l.perCaller == 0 || l.perCaller >= l.pdfs)
+}
+
 // parseToolLoopLimits checks the limits: 0 is no cap of the loop's own,
 // as for -max-inflight, and a negative value fails startup rather than quietly
 // meaning no cap.
-func parseToolLoopLimits(requests, perCaller, pdfs int) (toolLoopLimits, error) {
-	if requests < 0 || perCaller < 0 || pdfs < 0 {
-		return toolLoopLimits{}, fmt.Errorf("-tool-loop-max-inflight %d / -tool-loop-max-per-caller %d / -tool-loop-max-pdf-inflight %d: must not be negative",
-			requests, perCaller, pdfs)
+func parseToolLoopLimits(l toolLoopLimits) (toolLoopLimits, error) {
+	if l.requests < 0 || l.perCaller < 0 || l.pdfs < 0 || l.pdfsPerCaller < 0 {
+		return toolLoopLimits{}, fmt.Errorf("-tool-loop-max-inflight %d / -tool-loop-max-per-caller %d / -tool-loop-max-pdf-inflight %d / -tool-loop-max-pdf-per-caller %d: must not be negative",
+			l.requests, l.perCaller, l.pdfs, l.pdfsPerCaller)
 	}
-	return toolLoopLimits{requests: requests, perCaller: perCaller, pdfs: pdfs}, nil
+	return l, nil
 }
 
 // fileCacheConfig is -file-cache-ttl and -file-cache-bytes: either at 0 turns
@@ -88,6 +108,11 @@ func parseToolLoopLimits(requests, perCaller, pdfs int) (toolLoopLimits, error) 
 type fileCacheConfig struct {
 	ttl   time.Duration
 	bytes int64
+}
+
+// tooSmall reports whether the cache is on and yet one PDF's text may not fit.
+func (c fileCacheConfig) tooSmall() bool {
+	return c.ttl > 0 && c.bytes > 0 && c.bytes < toolloop.MaxFileText
 }
 
 // parseFileCacheConfig reads -file-cache-ttl and -file-cache-bytes. A value
@@ -131,10 +156,10 @@ func gatewayBuildOptions(s sealModels, verify bool) []proxycli.BuildOption {
 // the loop cannot run on this gateway, "" when it can (K3, K19): responses
 // not verified (-verify-responses), quotes not verified (-attest), no router
 // to reach the tools (direct-broker mode), or a tool's client missing, which
-// is said of the requests listing that tool alone. A request the loop would
+// is said of the requests that need that tool alone. A request the loop would
 // serve is then refused with 501 (E8), unless its caller sent
 // X-0G-Encrypted-Transit: preferred.
-func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string]*core.Client, limits toolLoopLimits) (loop *openaiproxy.ToolLoop, unavailable string) {
+func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string]*core.Client, limits toolLoopLimits, cache fileCacheConfig) (loop *openaiproxy.ToolLoop, unavailable string) {
 	if !s.toolsOn() {
 		return nil, ""
 	}
@@ -152,7 +177,8 @@ func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string
 	case !routerMode:
 		unavailable = "direct-broker mode (-provider-url): there is no router to reach the tools"
 	}
-	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, MaxPerCaller: limits.perCaller, Unavailable: unavailable}
+	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, MaxPerCaller: limits.perCaller, MaxPDFInFlight: limits.pdfs, MaxPDFPerCaller: limits.pdfsPerCaller,
+		FileCacheTTL: cache.ttl, FileCacheBytes: cache.bytes, Unavailable: unavailable}
 	// The reason is the loop's own, whichever it refuses on: those checked
 	// here, or one the loop checks (a tool's client missing among them).
 	return loop, loop.Reason()

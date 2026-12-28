@@ -406,9 +406,32 @@ func TestServerToolCases(t *testing.T) {
 	}
 }
 
+// A sealed case with a file is marked so, whatever it is called: it must be the
+// 501 of a gateway that has file_parse on and cannot run the loop, and only
+// there.
+func TestFileCases(t *testing.T) {
+	n := 0
+	for _, c := range buildCases("s", "p", "s", true, true, false) {
+		if c.file {
+			n++
+			if !strings.HasSuffix(c.name, "/sealed/pdf") && c.name != "auto/pdf/malformed-list" || c.loop || c.serverTool != "" {
+				t.Errorf("%+v", c)
+			}
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d file cases", n)
+	}
+	all, search := map[string]bool{"web_search": true, fileParse: true}, map[string]bool{"web_search": true}
+	f := tcase{file: true}
+	if !notEnabledFor(f, false, true, all) || notEnabledFor(f, false, true, search) || notEnabledFor(f, true, false, all) || notEnabledFor(f, false, false, all) {
+		t.Error("a file case is not the 501 of the gateways that must refuse it, or of others")
+	}
+}
+
 // -tools takes the -seal-models names of the tools it has cases for.
 func TestCheckTools(t *testing.T) {
-	for in, ok := range map[string]bool{"web_search": true, "web_search, web_fetch": true, "datetime": true, "": true, "web-search": false, "file_parse": false} {
+	for in, ok := range map[string]bool{"web_search": true, "web_search, web_fetch": true, "datetime": true, "": true, "web_search,web_fetch,file_parse": true, "web-search": false, "0g:web_search": false} {
 		if _, err := checkTools(in); (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
 		}

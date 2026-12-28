@@ -551,6 +551,8 @@ func TestToolLoopReason(t *testing.T) {
 		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: unverified}, Unavailable: "-attest is off"}, "-attest is off"},
 		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: verified}, MaxInFlight: -1}, "negative"},
 		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: verified}, MaxPerCaller: -1}, "per caller"},
+		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: verified}, MaxPDFInFlight: -1}, "negative"},
+		{&ToolLoop{On: on, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: verified}, MaxPDFPerCaller: -1}, "calls per caller"},
 	} {
 		got := tc.cfg.Reason()
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
@@ -655,6 +657,33 @@ func TestClassifyUnfinished(t *testing.T) {
 		_, c, _ := classifyTool(tc.caller, tc.run, tc.callCtx, toolloop.ToolWebSearch, req, nil, tc.err, true, &core.ResponseMeta{})
 		if c.State != tc.state || !c.Listed() || c.Status != 200 {
 			t.Errorf("tool %s: %+v", tc.name, c)
+		}
+	}
+	// A PDF's parse: the request's own time is E13, not a parser that did not
+	// answer, however much of the answer came.
+	for _, tc := range []struct {
+		cause error
+		state toolloop.State
+	}{{errLoopDeadline, toolloop.ST9}, {errFileParseDeadline, toolloop.SF8}, {errors.New("other"), toolloop.SF10}} {
+		ctx, cancel := context.WithCancelCause(bg)
+		cancel(tc.cause)
+		_, c, err := classifyTool(bg, bg, ctx, toolloop.ToolFileParse, req, nil, cut, true, &core.ResponseMeta{})
+		if c = fileParseState(ctx, c, err); c.State != tc.state || c.Charge() != toolloop.ChargeMaybe {
+			t.Errorf("file-parse cut by %v: %+v", tc.cause, c)
+		}
+	}
+	// Only a 400 is the file refused; the same code on a fault may be charged.
+	for _, tc := range []struct {
+		status int
+		code   string
+		state  toolloop.State
+	}{{400, "file_parse_failed", toolloop.SF5}, {400, "unsupported_file_type", toolloop.SF5}, {400, "other", toolloop.SF9b},
+		{422, "file_parse_failed", toolloop.SF9b}, {429, "tool_busy", toolloop.SF4}, {429, "other", toolloop.SF9b},
+		{503, "tool_busy", toolloop.SF9b}, {500, "billing_error", toolloop.SF9c}, {500, "", toolloop.SF9c}} {
+		e := &core.Error{Status: tc.status, Answer: true, Body: `{"error":{"message":"m","code":"` + tc.code + `"}}`}
+		_, c, err := classifyTool(bg, bg, bg, toolloop.ToolFileParse, req, nil, e, true, &core.ResponseMeta{})
+		if c = fileParseState(bg, c, err); c.State != tc.state {
+			t.Errorf("file-parse %d %q: %+v, want %s", tc.status, tc.code, c, tc.state)
 		}
 	}
 	// Not sent, it is not listed, as before.

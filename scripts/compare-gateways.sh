@@ -31,8 +31,8 @@
 #         signature is fetched and checked as -verify-responses does;
 #         TestToolLoopOnLeavesOtherRequestsAsOff is what they check of the
 #         requests it leaves).
-#   tools  as the last, with tool:web_fetch and tool:datetime added too (the new
-#         gateway named new-tools): every tool this build has.
+#   tools  as the last, with tool:* (the new gateway named new-tools): every
+#         tool on, so a sealed request that attaches a file must be that 501 too.
 # Each must show no difference but those 501s, in the tool pairs, and the ones a
 # change records (gwcompare's expected).
 #
@@ -172,7 +172,7 @@ start_gateway new-star "$work/gateway-new" "$gw_new_star" '*'
 start_gateway base-tool "$work/gateway-base" "$gw_base_tool" "$sealed"
 start_gateway new-tool "$work/gateway-new" "$gw_new_tool" "$sealed,tool:web_search"
 start_gateway base-tools "$work/gateway-base" "$gw_base_tools" "$sealed"
-start_gateway new-tools "$work/gateway-new" "$gw_new_tools" "$sealed,tool:web_search,tool:web_fetch,tool:datetime"
+start_gateway new-tools "$work/gateway-new" "$gw_new_tools" "$sealed,tool:*"
 
 for p in "$mock" "$gw_base" "$gw_new" "$gw_base_star" "$gw_new_star" "$gw_base_tool" "$gw_new_tool" "$gw_base_tools" "$gw_new_tools"; do
 	for _ in $(seq 1 100); do
@@ -213,7 +213,7 @@ s=0
 	-mock "http://127.0.0.1:$mock" -tools-unavailable new-tool -tools web_search \
 	-sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
 worst "$s"
-echo "=== tools: -seal-models $sealed,tool:web_search,tool:web_fetch,tool:datetime (every tool on; the loop cannot run here)"
+echo "=== tools: -seal-models $sealed,tool:* (every tool on; the loop cannot run here)"
 if ! grep -q "tool loop: cannot run" "$work/gateway-new-tools.log"; then
 	echo "compare-gateways: the tools gateway logged no K19 warning, which fails the run; log:" >&2
 	tail -n 20 "$work/gateway-new-tools.log" >&2
@@ -221,7 +221,7 @@ if ! grep -q "tool loop: cannot run" "$work/gateway-new-tools.log"; then
 fi
 s=0
 "$work/gwcompare" -gateway "main=http://127.0.0.1:$gw_base_tools" -gateway "new-tools=http://127.0.0.1:$gw_new_tools" \
-	-mock "http://127.0.0.1:$mock" -tools-unavailable new-tools -tools web_search,web_fetch,datetime \
+	-mock "http://127.0.0.1:$mock" -tools-unavailable new-tools -tools web_search,web_fetch,file_parse,datetime \
 	-sealed-model mock-model -plain-model plain-model -unsealable-model unsealable-model ${1+"$@"} || s=$?
 worst "$s"
 if [ "$status" -ne 0 ]; then

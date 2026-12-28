@@ -205,14 +205,15 @@ func scriptedAnthropicContent(chatKey string, calls []scriptedCall, results []st
 }
 
 // What the router says the fixture's calls cost, in micro-USD: a scripted
-// model round, and each unit of a web search or a web fetch. Fixed, and
-// each in a field of its own (output_cost, web_search_cost, web_fetch_cost), so a
+// model round, and each unit of a web search, a web fetch or a parsed PDF. Fixed, and
+// each in a field of its own (output_cost, web_search_cost, web_fetch_cost, file_parse_cost), so a
 // request's totals tell how many of each it made.
 const (
 	mockRoundInput  = 700
 	mockRoundOutput = 300
 	mockSearchFee   = 20000
 	mockFetchFee    = 5000
+	mockParseFee    = 1000
 )
 
 // The provider a scripted round's trace names: not the one that served it, so

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -24,12 +25,13 @@ import (
 
 // The gateway's tool loop (contract v2 §5, design v3) on the chat and
 // messages surfaces: a sealed request that lists a 0g tool
-// (toolloop.ListedTools) is served by model rounds and tool calls the gateway
-// makes itself, each (but datetime's, which it answers) a sealed, verified
-// request through the router. What is sent and what the answers mean
-// is client/toolloop; this is its HTTP side: which requests are the loop's,
-// each call's state from what core reported (design v3 S1), the time limits
-// (§3), the loop's slots (§7), and the one writer of a loop's error (E20).
+// (toolloop.ListedTools), or attaches a file where file_parse is on, is served
+// by model rounds and tool calls the gateway makes itself, each (but datetime's,
+// which it answers) a sealed, verified request through the router. What is sent
+// and what the answers mean is client/toolloop; this is its HTTP side: which
+// requests are the loop's, each call's state from what core reported (design v3
+// S1), the time limits (§3), the loop's slots (§7), and the one writer of a
+// loop's error (E20).
 //
 // Only the sealed path gets here. A request this gateway forwards in the clear
 // (a model it does not seal, the caller's own "off") never reaches the loop,
@@ -41,8 +43,8 @@ import (
 // It checks what it can see for itself: every tool on is one this build runs,
 // with a client of that tool's row that verifies responses (but datetime, which
 // the gateway runs itself), a model client that verifies them on each surface,
-// and a MaxInFlight that is not negative (design v3 K2, K21). A tool that fails
-// its own check is refused alone: requests that do not list it are served.
+// and caps that are not negative (design v3 K2, K21). A tool that fails
+// its own check is refused alone: requests that do not need it are served.
 // What it cannot see (quotes verified, a router to reach) is its caller's to
 // say, in Unavailable (K19).
 type ToolLoop struct {
@@ -64,6 +66,18 @@ type ToolLoop struct {
 	// at once, so that no caller takes every slot; 0 is no such cap. A negative
 	// one makes the loop unavailable.
 	MaxPerCaller int
+	// MaxPDFInFlight caps the file-parse calls in flight at once (design v3
+	// P3); 0 is no cap. A negative one makes the loop unavailable.
+	MaxPDFInFlight int
+	// MaxPDFPerCaller caps the file-parse calls one caller (one credential) has
+	// in flight at once, so that none takes every one of MaxPDFInFlight; 0 is no
+	// such cap. A negative one makes the loop unavailable.
+	MaxPDFPerCaller int
+	// FileCacheTTL and FileCacheBytes are how long a parsed PDF's text is kept
+	// for its caller, and how much text in all; either at 0 or below, none is
+	// (toolloop.NewFiles).
+	FileCacheTTL   time.Duration
+	FileCacheBytes int64
 	// Unavailable, when set, is why the loop cannot run on this gateway
 	// (design v3 K19): a request the loop would serve is refused with 501,
 	// but not a preferred caller's (admitLoop).
@@ -90,11 +104,12 @@ func WithToolLoop(cfg *ToolLoop) Option {
 var loopTools = map[string]string{
 	toolloop.NameWebSearch: toolloop.ToolWebSearch,
 	toolloop.NameWebFetch:  toolloop.ToolWebFetch,
+	toolloop.NameFileParse: toolloop.ToolFileParse,
 	toolloop.NameDatetime:  "",
 }
 
 // loopRows are the tool rows of loopTools: the keys a ToolLoop's Tools may have.
-var loopRows = map[string]bool{toolloop.ToolWebSearch: true, toolloop.ToolWebFetch: true}
+var loopRows = map[string]bool{toolloop.ToolWebSearch: true, toolloop.ToolWebFetch: true, toolloop.ToolFileParse: true}
 
 func (cfg *ToolLoop) config() *loopConfig {
 	cfg.once.Do(func() {
@@ -122,7 +137,7 @@ func (cfg *ToolLoop) config() *loopConfig {
 		for _, row := range rows {
 			if !loopRows[row] {
 				l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("Tools has a client for %q, which is no tool row of this build (tool rows are named as %q, %q)",
-					row, toolloop.ToolWebSearch, toolloop.ToolWebFetch))
+					row, toolloop.ToolWebSearch, toolloop.ToolFileParse))
 			}
 		}
 		for _, name := range names {
@@ -156,6 +171,21 @@ func (cfg *ToolLoop) config() *loopConfig {
 			l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("a negative cap of loop requests per caller (%d)", cfg.MaxPerCaller))
 		case cfg.MaxPerCaller > 0:
 			l.callers = &callerSlots{max: cfg.MaxPerCaller, held: map[[sha256.Size]byte]int{}}
+		}
+		switch {
+		case cfg.MaxPDFInFlight < 0:
+			l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("a negative cap of file-parse calls (%d)", cfg.MaxPDFInFlight))
+		case cfg.MaxPDFInFlight > 0:
+			l.pdfSlots = make(chan struct{}, cfg.MaxPDFInFlight)
+		}
+		switch {
+		case cfg.MaxPDFPerCaller < 0:
+			l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("a negative cap of file-parse calls per caller (%d)", cfg.MaxPDFPerCaller))
+		case cfg.MaxPDFPerCaller > 0:
+			l.pdfCallers = &callerSlots{max: cfg.MaxPDFPerCaller, held: map[[sha256.Size]byte]int{}}
+		}
+		if on[toolloop.NameFileParse] {
+			l.files = toolloop.NewFiles(cfg.FileCacheTTL, cfg.FileCacheBytes)
 		}
 		// The cap reported is the one requests meet: none where the loop
 		// cannot run (design v3 L7).
@@ -206,6 +236,10 @@ type loopConfig struct {
 	tools   map[string]*core.Client
 	slots   chan struct{} // nil: no cap of its own
 	callers *callerSlots  // nil: no cap per caller
+	// files reads requests' files; nil: file_parse is not on (K7).
+	files      *toolloop.Files
+	pdfSlots   chan struct{} // nil: no cap
+	pdfCallers *callerSlots  // nil: no cap per caller
 	// unavailable: why the loop cannot run here; "" when it can.
 	unavailable string
 	// broken: why a tool that is on cannot run, by name, though the loop can.
@@ -239,10 +273,10 @@ func (l *loopConfig) forSurface(c *core.Client) *loopConfig {
 	return &cp
 }
 
-// callerSlots counts the loop requests each caller has in progress. A caller is
-// its credential, kept only as a hash and only while it has one. It is for
-// fairness between callers, not a quota: an account with several keys is
-// several callers.
+// callerSlots counts what each caller has in progress: loop requests, or the
+// PDFs of them being parsed. A caller is its credential, kept only as a hash and
+// only while it has one. It is for fairness between callers, not a quota: an
+// account with several keys is several callers.
 type callerSlots struct {
 	max  int
 	mu   sync.Mutex
@@ -305,6 +339,7 @@ const (
 	codeProviderError         = "provider_error" // as the router names it
 	codePinnedProvider        = "pinned_provider_unavailable"
 	codeNoAvailableProvider   = "no_available_provider"
+	codeToolBusy              = "tool_busy"
 )
 
 // headerShouldRetry: "false" tells an OpenAI-style SDK, which retries a 5xx by
@@ -322,45 +357,92 @@ func codedEnvelope(typ, code, msg string) map[string]any {
 }
 
 // admitLoop decides, for a sealed chat or messages request, whether the loop
-// serves it (design v3 6.2): it lists a 0g tool, and carries no file part
-// (file_parse is not on in this build, K7). A request it refuses is answered
-// here, and counted (L7), and then handled reports true.
+// serves it (design v3 6.2): it lists a 0g tool, or attaches a file where
+// file_parse is on. One listing a tool that is not on is refused before its
+// files are looked at (K6). With file_parse off, a request with a file is left
+// to the sealed path, whatever it lists (K7). A request it refuses is answered
+// here, and counted (L7), and then handled reports true. files is readsFiles of
+// the request: found once, as the messages may be large, and the same after
+// PreSeal, which takes no file out of them.
 //
 // One this gateway's configuration keeps it from serving (a tool not on, or a
 // loop or a tool that cannot run) is a 501, but not to a caller that sent
 // preferred: that one may yet go out in the clear, where the router may run a
 // tool of its own, so it goes on as with no tool on. That is sealed as sent when
 // a provider can be sealed to, and else in the clear (transitFallback).
-func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) (in, handled bool) {
+func (l *loopConfig) admitLoop(w http.ResponseWriter, r *http.Request, f toolloop.Format, req wire.Request, stream bool) (in, files, handled bool) {
 	listed := toolloop.ListedTools(req["tools"])
-	if len(listed) == 0 {
-		return false, false
+	if off := l.off(listed); len(off) > 0 { // K6: before any file is looked for
+		if callerTransit(r) == core.TransitPreferred {
+			return false, false, false
+		}
+		refuseOff(w, r, f, off, stream)
+		return false, false, true
 	}
-	off, why := l.off(listed), l.why(listed)
-	if (len(off) > 0 || why != "") && callerTransit(r) == core.TransitPreferred {
-		return false, false
+	files = l.readsFiles(req)
+	if len(listed) == 0 && !files {
+		return false, false, false
+	}
+	needs := needs(listed, files)
+	why := l.why(needs)
+	if why != "" && callerTransit(r) == core.TransitPreferred {
+		return false, files, false
 	}
 	switch {
-	case len(off) > 0: // K6: before any file is read
-		refuseOff(w, r, f, off, stream)
-		return false, true
-	case HasFilePart(req):
-		// K7: with file_parse off, a file part is served as without the loop.
-		return false, false
+	case l.files == nil && HasFilePart(req), l.unavailable == "" && l.files != nil && toolloop.HasFiles(req["input"]):
+		// K7: with file_parse off, a file part is served as without the loop;
+		// so is one the loop cannot read sealed (fileInInput).
+		return false, files, false
 	case why != "":
-		l.refuseUnavailable(w, r, f, listed, stream)
-		return false, true
+		l.refuseUnavailable(w, r, f, needs, stream)
+		return false, files, true
 	case !nIsOne(req["n"]):
+		why := "0g tools are used"
+		if len(listed) == 0 {
+			why = "a file is attached"
+		}
 		metrics.ToolLoopResult(metrics.ToolLoopRejected, "E8i", 0, stream, metricFormat(f))
 		noteNotRetriable(r.Context())
 		writeErrorObject(w, http.StatusBadRequest, codedEnvelope("invalid_request_error", codeInvalidN,
-			"n must be 1 when 0g tools are used"))
-		return false, true
+			"n must be 1 when "+why))
+		return false, files, true
 	}
 	if l.refuseTools(w, r, f, req, stream) {
-		return false, true
+		return false, files, true
 	}
-	return true, false
+	return true, files, false
+}
+
+// readsFiles reports whether the loop is to read files req attaches: file_parse
+// is on and there is one, found as the router and the loop find it (K8, the
+// lenient reading).
+func (l *loopConfig) readsFiles(req wire.Request) bool {
+	return l.files != nil && toolloop.HasFiles(req["messages"])
+}
+
+// needs is the tools a request needs to be able to run: those listed, and
+// file_parse for the files it attaches.
+func needs(listed map[string]bool, files bool) map[string]bool {
+	if files {
+		listed = maps.Clone(listed)
+		if listed == nil {
+			listed = map[string]bool{}
+		}
+		listed[toolloop.NameFileParse] = true
+	}
+	return listed
+}
+
+// fileInInput reports whether req has a file under a top-level `input`, with
+// file_parse on and able to run. The router reads files there, but on
+// these endpoints `input` is not sealed, and the loop reads only `messages`: the
+// file would reach the router in the clear. Such a request is not the loop's, and
+// is refused (refuseInputFile) where WithSealedFilePartRefusal is given, as the
+// gateway gives it, but for a caller's preferred: that one goes on as on main,
+// and the file reaches the router in the clear. A file_parse that cannot run
+// changes nothing for a request that would not be the loop's (K3).
+func (l *loopConfig) fileInInput(req wire.Request) bool {
+	return l != nil && l.files != nil && l.unavailable == "" && l.broken[toolloop.NameFileParse] == "" && toolloop.HasFiles(req["input"])
 }
 
 // off is the tools of listed that are not on, sorted.
@@ -387,8 +469,8 @@ func refuseOff(w http.ResponseWriter, r *http.Request, f toolloop.Format, off []
 }
 
 // refuseUnavailable answers, and counts as misconfigured (E8), a request whose
-// tools are on but cannot run here (design v3 K3, K19). When the loop itself can,
-// it names the ones of those listed that cannot; why is the log's alone.
+// tools (needs) are on but cannot run here (design v3 K3, K19). When the loop
+// itself can, it names those of them that cannot; why is the log's alone.
 func (l *loopConfig) refuseUnavailable(w http.ResponseWriter, r *http.Request, f toolloop.Format, listed map[string]bool, stream bool) {
 	msg := "0G server tools cannot run on this gateway for encrypted requests"
 	if l.unavailable == "" {
@@ -489,6 +571,9 @@ var (
 	loopLimitStream = newKnob(3540 * time.Second)
 	// toolCallLimit bounds one tool call, from its preview to its answer (L3).
 	toolCallLimit = newKnob(60 * time.Second)
+	// fileParseLimit bounds one file-parse attempt likewise (L3f): not the
+	// waits between two (T7).
+	fileParseLimit = newKnob(60 * time.Second)
 	// loopPingInterval: a committed stream gets a ping when nothing else was
 	// written for this long (F6).
 	loopPingInterval = newKnob(10 * time.Second)
@@ -500,8 +585,9 @@ var (
 // The causes of the loop's deadlines (design v3 T1): which one ran out is read
 // from the context, never guessed from an error (T2).
 var (
-	errLoopDeadline     = errors.New("the request with tools took longer than the gateway allows")
-	errToolCallDeadline = errors.New("the tool did not answer in time")
+	errLoopDeadline      = errors.New("the request with tools or files took longer than the gateway allows")
+	errToolCallDeadline  = errors.New("the tool did not answer in time")
+	errFileParseDeadline = errors.New("the PDF was not parsed in time")
 	// errCallerStalled: a write to the caller failed or did not go out in
 	// loopWriteTimeout (P2a); the caller is taken as gone (SM9, E17).
 	errCallerStalled = errors.New("the caller does not take the response")
@@ -618,7 +704,8 @@ func answerStatus(ce *core.Error) int {
 }
 
 // maxToolUnits is the most units one call of a tool may report (contract §6).
-var maxToolUnits = map[string]int64{toolloop.ToolWebSearch: 1, toolloop.ToolWebFetch: 1}
+// A page is file-parse's unit.
+var maxToolUnits = map[string]int64{toolloop.ToolWebSearch: 1, toolloop.ToolWebFetch: 1, toolloop.ToolFileParse: 200}
 
 // classifyTool is a tool call's state (design v3 §1.3, S1, T2), and its
 // output when it is usable (ST5). It checks a 2xx is the tool's own answer
@@ -695,7 +782,7 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 		c.State = toolloop.ST9
 	case toolloop.SiblingEnded(callCtx):
 		c.State = toolloop.STSibling
-	case errors.Is(context.Cause(callCtx), errToolCallDeadline):
+	case errors.Is(context.Cause(callCtx), errToolCallDeadline), errors.Is(context.Cause(callCtx), errFileParseDeadline):
 		c.State = toolloop.ST8a
 		if sent {
 			c.State = toolloop.ST8
@@ -708,6 +795,85 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 		c.State = toolloop.ST8
 	}
 	return nil, c, err
+}
+
+// fileParseState is a file-parse call's Call in the states of design v3 §1.4,
+// from what classifyTool made of it (§1.3) and, for one cut short, from why.
+func fileParseState(callCtx context.Context, c toolloop.Call, err error) toolloop.Call {
+	var code string
+	if ce := (*core.Error)(nil); errors.As(err, &ce) {
+		code = errorCode(ce.Body)
+	}
+	switch c.State {
+	case toolloop.ST5:
+		c.State = toolloop.SF6
+	case toolloop.ST6, toolloop.ST7:
+		c.State = toolloop.SF7
+	case toolloop.ST2:
+		c.State = toolloop.SF9a
+	case toolloop.ST3:
+		switch {
+		case c.Status == http.StatusTooManyRequests && code == codeToolBusy:
+			c.State = toolloop.SF4
+		case c.Status == http.StatusBadRequest && (code == toolloop.CodeFileParseFailed || code == toolloop.CodeUnsupportedFileType):
+			c.State, c.Code = toolloop.SF5, code
+		default:
+			c.State = toolloop.SF9b
+		}
+	case toolloop.ST4:
+		c.State = toolloop.SF9c
+	case toolloop.ST8a:
+		c.State = toolloop.SF8a
+	case toolloop.ST8:
+		c.State = toolloop.SF10
+		switch cause := context.Cause(callCtx); {
+		case errors.Is(cause, errFileParseDeadline):
+			c.State = toolloop.SF8
+		case errors.Is(cause, errLoopDeadline):
+			c.State = toolloop.ST9 // a 200 cut while it was read (T2): E13
+		}
+	}
+	return c // ST9: the request's own end
+}
+
+// precheckFiles asks, before a slot is taken and any file is read, whether round
+// 1 can be sealed and pinned (design v3 E3a): a PDF is otherwise sealed, parsed
+// and charged for a request that then cannot be sent. It reports whether to go
+// on; when not, the request was answered, in the clear when fallback allows it,
+// and counted.
+func (l *loopConfig) precheckFiles(ctx context.Context, w http.ResponseWriter, r *http.Request, f toolloop.Format, c *core.Client,
+	req wire.Request, stream bool, o options, fallback func(error) bool) bool {
+	rctx := core.WithCandidateFilter(ctx, hasAddress)
+	if fallback != nil {
+		rctx = core.WithPlaintextPermitted(rctx)
+	}
+	err := c.Sealable(rctx, req)
+	if err == nil {
+		return true
+	}
+	lr := &loopRun{stream: stream, format: metricFormat(f), result: metrics.ToolLoopFailedResult}
+	defer lr.count()
+	defer func() { noteLoopFailure(r.Context(), lr.failure) }()
+	noteNotRetriable(r.Context())
+	lf := classifyLoopFailure(ctx, &toolloop.RoundFailure{State: toolloop.SM1, Err: err}, err, nil)
+	lr.failure = lf.code
+	switch {
+	case lf.clientGone:
+		lr.result = metrics.ToolLoopClientGone
+		noteClientGone(ctx)
+		return false
+	case lf.code == "E9a" && fallback != nil && errors.Is(err, core.ErrNoEncryptedProvider):
+		// Set before the hand-over: what that path does, a panic included, is
+		// its own.
+		lr.result, lr.failure = metrics.ToolLoopPlaintext, "E3a"
+		if fallback(err) {
+			return false
+		}
+		lr.result, lr.failure = metrics.ToolLoopFailedResult, lf.code
+	}
+	noteUnsentStatus(ctx, err)
+	writeLoopFailure(w, r, o, f, nil, false, lf, nil)
+	return false
 }
 
 // toolHeaders is h without what a tool call must not carry: the caller's
@@ -785,6 +951,7 @@ type loopWriter struct {
 	mu        sync.Mutex
 	committed bool
 	failed    bool // a write to the caller failed
+	parsed    bool // a PDF was parsed: said as the stream is committed (F6)
 	last      time.Time
 	done      chan struct{}
 	stopOnce  sync.Once
@@ -852,6 +1019,9 @@ func (s *loopWriter) commitLocked(ping bool) {
 	} else {
 		s.flushLocked()
 		s.last = time.Now()
+	}
+	if s.parsed {
+		_ = s.writeLocked(": 0g file_parse\n\n")
 	}
 	select {
 	case <-s.done:
@@ -958,6 +1128,14 @@ func (s *loopWriter) progress(function string) {
 	}
 }
 
+// fileParsed has the commit say that a PDF was parsed (F6): files are read
+// before it, when nothing can be written.
+func (s *loopWriter) fileParsed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.parsed = true
+}
+
 func (s *loopWriter) isCommitted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1021,13 +1199,14 @@ func chargeLabel(c toolloop.Charge) string {
 // serveLoop serves one sealed request through the tool loop. ctx carries the
 // caller's credential and forwarded headers, and nothing else of the sealed
 // path: each call sets its own options on a context of its own (design v3
-// C8). fallback is the caller's preferred, or nil.
+// C8). files: the loop reads the files of req (admitLoop). fallback is the
+// caller's preferred, or nil.
 //
 // An answer of the loop carries neither X-Provider, ZG-Res-Key nor the router
 // headers a single round passes on (contract v2 §5.9, E6): after several calls
 // they describe one of them, not the body returned.
 func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f toolloop.Format, c *core.Client,
-	req wire.Request, stream bool, o options, fallback func(error) bool) {
+	req wire.Request, files, stream bool, o options, fallback func(error) bool) {
 	lr := &loopRun{stream: stream, format: metricFormat(f), result: metrics.ToolLoopFailedResult}
 	defer lr.count()
 	// L4: how the request ended (its E code) is on its access-log line too,
@@ -1038,7 +1217,8 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 	// send again; nor is one that went to the clear (E3b) afterwards.
 	noteNotRetriable(r.Context())
 
-	// P1: a slot, before anything is read or sent; given back as soon as
+	// P1: a slot, before anything is read or sent (a request with a file has
+	// had its preview: precheckFiles); given back as soon as
 	// loop.Run returns (E21), and on every other exit, a panic included.
 	// The caller's own cap comes first: a caller at it is told so (429, its own
 	// doing), whether or not the gateway is full (503).
@@ -1050,7 +1230,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			markShed(r.Context())
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds()))
 			writeErrorObject(w, http.StatusTooManyRequests, codedEnvelope("rate_limit_error", codeToolLoopCallerLimit,
-				"too many of your requests with tools are in progress; retry when one has finished"))
+				"too many of your requests with tools or files are in progress; retry when one has finished"))
 			return
 		}
 	}
@@ -1063,7 +1243,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			markShed(r.Context()) // the limiter working: logged so (shed=true)
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds()))
 			writeErrorObject(w, http.StatusServiceUnavailable, codedEnvelope("gateway_error", codeToolLoopBusy,
-				"too many requests with tools are in progress on this gateway; retry shortly"))
+				"too many requests with tools or files are in progress on this gateway; retry shortly"))
 			return
 		}
 	}
@@ -1168,6 +1348,32 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 		pin      *roundPin
 		roundErr error // the last model round's error, for an answer that passes it on
 	)
+	runTool := func(ctx context.Context, tool string, input map[string]any) (json.RawMessage, toolloop.Call, error) {
+		tc := lp.tools[tool]
+		if tc == nil {
+			return nil, toolloop.Call{State: toolloop.ST2}, fmt.Errorf("no client for the tool %q", tool)
+		}
+		in, err := json.Marshal(input)
+		if err != nil {
+			return nil, toolloop.Call{State: toolloop.ST2}, err
+		}
+		name, _ := json.Marshal(tool)
+		treq := wire.Request{"tool": name, "input": in}
+		tctx := ctx
+		if h := toolHeaders(core.ForwardedHeadersFrom(ctx)); len(h) > 0 {
+			tctx = core.WithForwardedHeaders(tctx, h)
+		} else {
+			tctx = core.WithoutForwardedHeaders(tctx)
+		}
+		meta := &core.ResponseMeta{}
+		var sent atomic.Bool
+		tctx = core.WithCandidateFilter(tctx, nil)
+		tctx = core.WithAttemptNotify(core.WithResponseMeta(tctx, meta), func(core.Provider) { sent.Store(true) })
+		resp, err := tc.Complete(tctx, treq)
+		output, call, err := classifyTool(callerCtx, runCtx, ctx, tool, treq, resp, err, sent.Load(), meta)
+		call.AnswerID = headerRequestID(meta)
+		return output, call, err
+	}
 	loop := &toolloop.Loop{
 		Format:       f,
 		StreamRounds: chatStream,
@@ -1284,32 +1490,40 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			roundErr = err
 			return resp, call, err
 		},
-		Tool: func(ctx context.Context, round int, tool string, input map[string]any) (json.RawMessage, toolloop.Call, error) {
-			tc := lp.tools[tool]
-			if tc == nil {
-				return nil, toolloop.Call{State: toolloop.ST2}, fmt.Errorf("no client for the tool %q", tool)
-			}
-			in, err := json.Marshal(input)
-			if err != nil {
-				return nil, toolloop.Call{State: toolloop.ST2}, err
-			}
-			name, _ := json.Marshal(tool)
-			treq := wire.Request{"tool": name, "input": in}
-			tctx := ctx
-			if h := toolHeaders(core.ForwardedHeadersFrom(ctx)); len(h) > 0 {
-				tctx = core.WithForwardedHeaders(tctx, h)
-			} else {
-				tctx = core.WithoutForwardedHeaders(tctx)
-			}
-			meta := &core.ResponseMeta{}
-			var sent atomic.Bool
-			tctx = core.WithCandidateFilter(tctx, nil)
-			tctx = core.WithAttemptNotify(core.WithResponseMeta(tctx, meta), func(core.Provider) { sent.Store(true) })
-			resp, err := tc.Complete(tctx, treq)
-			output, call, err := classifyTool(callerCtx, runCtx, ctx, tool, treq, resp, err, sent.Load(), meta)
-			call.AnswerID = headerRequestID(meta)
-			return output, call, err
+		Tool: func(ctx context.Context, _ int, tool string, input map[string]any) (json.RawMessage, toolloop.Call, error) {
+			return runTool(ctx, tool, input)
 		},
+	}
+	if files {
+		loop.Files, loop.Caller = lp.files, callerKey(r)
+		loop.FileContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeoutCause(ctx, fileParseLimit.get(), errFileParseDeadline)
+		}
+		loop.File = func(ctx context.Context, input map[string]any) (json.RawMessage, toolloop.Call, error) {
+			// Past either cap the call is busy (SF3), and tried again as one
+			// file-parse is busy for; neither slot is held in between.
+			if lp.pdfCallers != nil {
+				release, ok := lp.pdfCallers.take(callerKey(r))
+				if !ok {
+					return nil, toolloop.Call{State: toolloop.SF3}, errors.New("the gateway is parsing as many PDFs of this caller as it may")
+				}
+				defer release()
+			}
+			if lp.pdfSlots != nil {
+				select {
+				case lp.pdfSlots <- struct{}{}:
+					defer func() { <-lp.pdfSlots }()
+				default:
+					return nil, toolloop.Call{State: toolloop.SF3}, errors.New("the gateway is parsing as many PDFs as it may")
+				}
+			}
+			output, call, err := runTool(ctx, toolloop.ToolFileParse, input)
+			call = fileParseState(ctx, call, err)
+			if call.State == toolloop.SF6 && out != nil {
+				out.fileParsed()
+			}
+			return output, call, err
+		}
 	}
 	if out != nil {
 		loop.Progress = out.progress
@@ -1362,12 +1576,13 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 		noteClientGone(ctx)
 		return
 	}
-	if lf.code == "E8a" {
+	if lf.code == "E8a" || lf.code == "E8d" {
 		lr.result = metrics.ToolLoopRejected
 	}
 	// The completions metric counts a loop request that completed (8.1); a
 	// failed one is counted by the loop's own (L7).
 	noteLoopOutcome(ctx, lf.call, res.Calls)
+	noteUnsentStatus(ctx, lf.coreErr)
 	noteNotRetriable(r.Context())
 	writeLoopFailure(w, r, o, f, out, committed, lf, res.Calls)
 }
@@ -1515,13 +1730,15 @@ func classifyLoopFailure(callerCtx context.Context, err, roundErr error, calls [
 // classifyFailure is the row of a failure for a caller still there.
 func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 	timeout := loopFailure{code: "E13", status: http.StatusGatewayTimeout,
-		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools took longer than the gateway allows; calls it made may have been charged")}
+		env: codedEnvelope("gateway_error", codeToolLoopTimeout, "the request with tools or files took longer than the gateway allows; calls it made may have been charged")}
 	var (
 		rf *toolloop.RoundFailure
 		tf *toolloop.ToolFailure
 		sp *toolloop.Stopped
 		in *toolloop.Internal
 		rr *toolloop.Refusal
+		fr *toolloop.FileRefusal
+		ff *toolloop.FileFailure
 	)
 	switch {
 	case errors.As(err, &rf):
@@ -1546,10 +1763,16 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 					"a later round could not be sent to the first round's provider; the request was not completed")
 			case errors.Is(roundErr, core.ErrCandidatesFiltered):
 				lf.code, lf.status = "E9b", http.StatusServiceUnavailable
-				lf.env = codedEnvelope("gateway_error", codeNoAvailableProvider, "no provider of this model can serve a request with tools")
+				lf.env = codedEnvelope("gateway_error", codeNoAvailableProvider, "no provider of this model can serve a request with tools or files")
+			case anySent(calls):
+				// E9a after a PDF went out sealed: not the caller's to have
+				// sent again in the clear (E4).
+				lf.code, lf.status = "E9a", http.StatusServiceUnavailable
+				lf.env = codedEnvelope("gateway_error", codeNoEncryptedProvider,
+					"no provider of this model can be sealed to right now; part of this request was already sent sealed, so it was not sent unencrypted")
 			default:
-				// E9a, nothing sent sealed before round 1 in this build: as the
-				// sealed path answers the same error.
+				// E9a with nothing sent sealed: as the sealed path answers the
+				// same error.
 				lf.code, lf.status, lf.header = "E9a", statusFor(roundErr), upstreamHeader(roundErr)
 			}
 		case toolloop.SM3, toolloop.SM3a:
@@ -1565,7 +1788,7 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 				lf.requestID = lf.call.AnswerID
 			}
 		case toolloop.SM6:
-			lf.code, lf.status = "E12", statusFor(roundErr)
+			lf.code, lf.status = "E12", errorStatus(roundErr)
 		default:
 			lf.code, lf.status = "E18", http.StatusInternalServerError
 			lf.env = codedEnvelope("gateway_error", "", "the request could not be completed")
@@ -1593,6 +1816,10 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 	case errors.As(err, &sp):
 		timeout.round = sp.Round
 		return timeout
+	case errors.As(err, &fr):
+		return loopFailure{code: "E8d", status: fr.Status, env: codedEnvelope(fr.Type, fr.Code, fr.Message)}
+	case errors.As(err, &ff):
+		return classifyFileFailure(ff)
 	case errors.As(err, &rr):
 		return loopFailure{code: "E8a", status: rr.Status, env: codedEnvelope(rr.Type, rr.Code, rr.Message)}
 	case errors.As(err, &in):
@@ -1601,6 +1828,93 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 	}
 	return loopFailure{code: "E18", status: http.StatusInternalServerError,
 		env: codedEnvelope("gateway_error", "", "the request could not be completed")}
+}
+
+// classifyFileFailure is the row of a PDF that could not be parsed: E8d to E8h,
+// E12, E14, all before round 1 (design v3 §1.4). The file is named only where
+// the answer is about the file itself.
+func classifyFileFailure(ff *toolloop.FileFailure) loopFailure {
+	lf := loopFailure{call: ff.Call}
+	if ff.Call != nil {
+		lf.coreErr = ff.Err // not another request's: its status is not this one's to log
+	}
+	switch ff.State {
+	case toolloop.SF3, toolloop.SF4:
+		lf.code, lf.status = "E8e", http.StatusTooManyRequests
+		lf.env = codedEnvelope("rate_limit_error", codeToolBusy, "the PDF parser is busy; retry shortly")
+		lf.header = upstreamHeader(ff.Err)
+		switch {
+		case ff.State == toolloop.SF3:
+			lf.header = http.Header{"Retry-After": {strconv.Itoa(retryAfterSeconds())}}
+		case ff.Call == nil && lf.header != nil:
+			// Another request's call: its request id and the rest are not
+			// this one's to give.
+			lf.header = http.Header{"Retry-After": lf.header.Values("Retry-After")}
+		}
+	case toolloop.SF5:
+		msg := ff.File + ": only PDF and UTF-8 text files are supported"
+		if ff.Code == toolloop.CodeFileParseFailed {
+			msg = ff.File + " could not be read: the PDF is damaged, encrypted, too large or too complex to read in time, or has no extractable text (a scanned or image-only PDF?); text recognition (OCR) is not supported"
+		}
+		lf.code, lf.status, lf.header = "E8d", http.StatusBadRequest, upstreamHeader(ff.Err)
+		lf.env = codedEnvelope("invalid_request_error", ff.Code, msg)
+	case toolloop.SF7:
+		lf.code, lf.status, lf.noRetry = "E14", http.StatusBadGateway, true
+		lf.env = codedEnvelope("api_error", codeInvalidSealedResponse, "a tool response could not be read, opened or verified")
+		if ff.Call != nil {
+			lf.requestID = ff.Call.AnswerID
+		}
+	case toolloop.SF8, toolloop.SF8a:
+		lf.code, lf.status = "E8f", http.StatusGatewayTimeout
+		lf.env = codedEnvelope("gateway_error", codeToolLoopTimeout, "a PDF was not parsed in time")
+	case toolloop.SF9a:
+		if previewRefused(ff.Err) {
+			// The router's own word on this caller or this gateway, not that
+			// no parser is there: passed on, as its answer to the call is. A
+			// 501 is a 5xx an SDK would send again, and stays one.
+			lf.code, lf.status, lf.header = "E8h", statusFor(ff.Err), upstreamHeader(ff.Err)
+			lf.noRetry = lf.status == http.StatusNotImplemented
+			break
+		}
+		lf.code, lf.status = "E8g", http.StatusServiceUnavailable
+		lf.env = codedEnvelope("gateway_error", codeNoAvailableProvider, "no PDF parser is available right now")
+	case toolloop.SF9b, toolloop.SF9c:
+		lf.code, lf.status, lf.header = "E8h", statusFor(ff.Err), upstreamHeader(ff.Err)
+		// The router gave the PDF up as too slow to arrive (contract §10), and an
+		// SDK would send all of it again.
+		lf.noRetry = lf.status == http.StatusRequestTimeout
+	case toolloop.SF10:
+		// The sealed path's status and type, without core's words: they have the
+		// address the call was made to (E7).
+		lf.code, lf.status = "E12", errorStatus(ff.Err)
+		lf.env = map[string]any{"error": map[string]any{"message": "the PDF parser did not answer", "type": "upstream_error"},
+			"_0g": map[string]any{"source": "upstream"}}
+	default:
+		lf.code, lf.status = "E18", http.StatusInternalServerError
+		lf.env = codedEnvelope("gateway_error", "", "the request could not be completed")
+	}
+	return lf
+}
+
+// previewRefused reports whether err is the router refusing the route preview of
+// a tool for good (a 4xx or 501: the key, the balance, the caller's rules, a rate
+// limit), rather than having no provider to offer (a 404 among them, a 5xx, or no
+// answer).
+func previewRefused(err error) bool {
+	var e *core.Error
+	if !errors.As(err, &e) || !e.Answer {
+		return false
+	}
+	return (e.Status >= 400 && e.Status < 500 && e.Status != http.StatusNotFound) || e.Status == http.StatusNotImplemented
+}
+
+// errorStatus is statusFor(err) where that is an error's status, else 502: the
+// answer to a call may be a 204 or a redirect, which is no status for a failure.
+func errorStatus(err error) int {
+	if s := statusFor(err); s >= 400 {
+		return s
+	}
+	return http.StatusBadGateway
 }
 
 // writeLoopFailure is the one writer of a loop's error (design v3 E20):
@@ -1681,6 +1995,10 @@ func SetPingIntervalForTest(d time.Duration) (restore func()) {
 // SetToolCallLimitForTest sets one tool call's deadline to d, and returns
 // what puts it back. For tests outside this package only.
 func SetToolCallLimitForTest(d time.Duration) (restore func()) { return toolCallLimit.set(d) }
+
+// SetFileParseLimitForTest sets one file-parse attempt's deadline to d, and
+// returns what puts it back. For tests outside this package only.
+func SetFileParseLimitForTest(d time.Duration) (restore func()) { return fileParseLimit.set(d) }
 
 // SetWriteTimeoutForTest sets how long a write to the caller may take (P2a),
 // and returns what puts it back. For tests outside this package only.

@@ -62,6 +62,7 @@ func TestNoteToolFailuresLogsOnlyFailures(t *testing.T) {
 		{Kind: toolloop.KindModel, Round: 1, State: toolloop.SM6},
 		{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST5, Status: 200},
 		{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.STSibling},
+		{Kind: toolloop.ToolFileParse, State: toolloop.SF6, Status: 200},
 		{Kind: toolloop.ToolWebSearch, Round: 2, State: toolloop.ST4, Status: 500},
 		{Kind: toolloop.ToolWebFetch, Round: 2, State: toolloop.ST5, Status: 200},
 		{Kind: toolloop.ToolWebFetch, Round: 3, State: toolloop.ST5, Status: 200, PageUnread: true},

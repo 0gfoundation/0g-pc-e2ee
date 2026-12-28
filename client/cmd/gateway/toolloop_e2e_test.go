@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -88,7 +89,7 @@ func TestHandlerRunsTheToolLoop(t *testing.T) {
 	clients := map[string]*core.Client{endpoint.Chat.Path: verifying(endpoint.Chat), endpoint.Anthropic.Path: verifying(endpoint.Anthropic)}
 	on := sealModels{tools: map[string]bool{endpoint.WebSearch.Tool: true}}
 	loop, why := toolLoopFor(on, true, true, true, map[string]*core.Client{endpoint.WebSearch.Tool: verifying(endpoint.WebSearch)},
-		toolLoopLimits{requests: 2})
+		toolLoopLimits{requests: 2}, fileCacheConfig{})
 	if loop == nil || why != "" {
 		t.Fatalf("loop %+v %q", loop, why)
 	}
@@ -148,5 +149,57 @@ func TestHandlerRunsTheToolLoop(t *testing.T) {
 	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &last)
 	if ids, _ := last["tool_request_ids"].([]any); last["status"] != 502.0 || len(ids) != 2 {
 		t.Errorf("failed: log line %v", last)
+	}
+}
+
+// The same path with every tool on: a PDF is parsed and a page fetched, by the
+// clients toolLoopFor was given, on both surfaces; and the PDF sent again is
+// taken from the cache it was given.
+func TestHandlerRunsEveryTool(t *testing.T) {
+	up := startMockUpstream(t)
+	verifying := func(ep endpoint.Endpoint) *core.Client {
+		return core.NewWithResolver(route.New(up), core.WithEndpoint(ep),
+			core.WithResponseVerification(route.NewSignatureFetcher(http.DefaultClient), sig.Recover))
+	}
+	tools := map[string]*core.Client{}
+	on := sealModels{tools: map[string]bool{}}
+	for _, ep := range []endpoint.Endpoint{endpoint.WebSearch, endpoint.WebFetch, endpoint.FileParse} {
+		tools[ep.Tool], on.tools[ep.Tool] = verifying(ep), true
+	}
+	loop, why := toolLoopFor(on, true, true, true, tools, toolLoopLimits{requests: 2, pdfs: 1}, fileCacheConfig{ttl: time.Hour, bytes: 1 << 20})
+	if loop == nil || why != "" {
+		t.Fatalf("loop %+v %q", loop, why)
+	}
+	clients := map[string]*core.Client{endpoint.Chat.Path: verifying(endpoint.Chat), endpoint.Anthropic.Path: verifying(endpoint.Anthropic)}
+	hs := httptest.NewServer(newHandler(clients, mustURL(t, up), testOrigins(), "", "", noInFlightCap, nil, nil, nil,
+		slog.New(slog.DiscardHandler), withToolLoop(loop)))
+	t.Cleanup(hs.Close)
+	pdf := base64.StdEncoding.EncodeToString([]byte("%PDF-1.7\nMOCKTOOL 1 web_fetch {\"url\":\"https://a.example/x\"}"))
+	wantParse := "1000"
+	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
+		part := `{"type":"file","file":{"filename":"a.pdf","file_data":"` + pdf + `"}}`
+		if path == endpoint.Anthropic.Path {
+			part = `{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"` + pdf + `"}}`
+		}
+		req, _ := http.NewRequest(http.MethodPost, hs.URL+path, strings.NewReader(`{"model":"mock-model","max_tokens":64,"messages":[{"role":"user","content":[
+			{"type":"text","text":"read https://a.example/x"},`+part+`]}],"tools":[{"type":"0g:web_fetch"}]}`))
+		req.Header.Set("Authorization", "Bearer sk-user-key")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var m struct {
+			Trace struct {
+				Billing map[string]string `json:"billing"`
+			} `json:"x_0g_trace"`
+		}
+		_ = json.Unmarshal(b, &m)
+		if got := m.Trace.Billing; resp.StatusCode != http.StatusOK || got["file_parse_cost"] != wantParse || got["web_fetch_cost"] == "" || !strings.Contains(string(b), "mock page of https://a.example/x") {
+			t.Errorf("%s: %d, billing %q, %s", path, resp.StatusCode, got, b)
+		}
+		wantParse = "" // from the cache
 	}
 }

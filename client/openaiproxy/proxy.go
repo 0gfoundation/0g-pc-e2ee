@@ -416,24 +416,31 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		// The tool loop (WithToolLoop) takes a sealed chat or messages request
-		// that lists a 0g tool, or refuses it here; none on, it is never asked.
+		// that lists a 0g tool, or attaches a file, or refuses it here; none on, it
+		// is never asked.
 		// One it leaves goes on as on main: with a file part and no file_parse
 		// (design v3 K7), that is the sealed path's file-part handling below
 		// (refuseFilePart's 400, or the clear for a caller's preferred).
-		inLoop := false
+		inLoop, files := false, false
 		if o.loop != nil {
 			var handled bool
-			if inLoop, handled = o.loop.admitLoop(w, r, loopFmt, req, stream); handled {
+			if inLoop, files, handled = o.loop.admitLoop(w, r, loopFmt, req, stream); handled {
 				return
 			}
 		}
-		// A file part cannot be served sealed; say so here rather than let the
-		// provider's own validation error come back (refuseFilePart). Only
-		// where the caller of Register asked for it, and not for preferred,
+		// Outside the loop a file part cannot be served sealed; say so here rather
+		// than let the provider's own validation error come back (refuseFilePart).
+		// Only where the caller of Register asked for it, and not for preferred,
 		// which may yet go out in the clear (transitFallback).
-		if !inLoop && o.refuseFileParts && callerTransit(r) != core.TransitPreferred && HasFilePart(req) {
-			o.refuseFilePart(w, r)
-			return
+		if !inLoop && o.refuseFileParts && callerTransit(r) != core.TransitPreferred {
+			if o.loop.fileInInput(req) {
+				refuseInputFile(w)
+				return
+			}
+			if HasFilePart(req) {
+				o.refuseFilePart(w, r)
+				return
+			}
 		}
 		if ep.PreSeal != nil {
 			if req, err = ep.PreSeal(req); err != nil {
@@ -468,7 +475,11 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		if inLoop {
 			// Before the sealed path's own options: each of the loop's calls
 			// sets its own (serveLoop).
-			serveLoop(ctx, w, r, loopFmt, c, req, stream, o, o.transitFallback(w, r, body))
+			fallback := o.transitFallback(w, r, body)
+			if files && !o.loop.precheckFiles(ctx, w, r, loopFmt, c, req, stream, o, fallback) {
+				return
+			}
+			serveLoop(ctx, w, r, loopFmt, c, req, files, stream, o, fallback)
 			return
 		}
 		// Collect the response's ZG-Res-Key handle so we can re-expose it to our own

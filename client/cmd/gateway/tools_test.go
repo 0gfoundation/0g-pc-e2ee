@@ -47,9 +47,8 @@ var allToolRows = []string{endpoint.WebSearch.Tool, endpoint.WebFetch.Tool, endp
 // has no row.
 var allTools = append(slices.Clone(allToolRows), toolloop.ToolDatetime)
 
-// This build runs Web Search, Web Fetch and datetime: their entries turn them on beside a
-// model or `chatbot:*`, and `tool:file_parse` fails startup, `tool:*`
-// included, whatever stands beside it (design v3 K1a); a name no tool has is
+// This build runs every tool: their entries turn them on beside a model or
+// `chatbot:*`, `tool:*` all of them, whatever stands beside it (design v3 K1a); a name no tool has is
 // refused as unknown rather than taken for a model (K1).
 func TestSealModelsToolEntriesThisBuild(t *testing.T) {
 	for _, csv := range []string{"*,tool:web_search", "glm-5,tool:web_search", "chatbot:*, TOOL:Web_Search"} {
@@ -58,18 +57,22 @@ func TestSealModelsToolEntriesThisBuild(t *testing.T) {
 			t.Errorf("parseSealModels(%q) = %v, %v, want Web Search on", csv, s.toolNames(), err)
 		}
 	}
-	if s, err := parseSealModels("*,tool:web_search,tool:web_fetch"); err != nil || !slices.Equal(s.toolNames(), []string{endpoint.WebFetch.Tool, endpoint.WebSearch.Tool}) {
-		t.Errorf("both web tools = %v, %v", s.toolNames(), err)
-	}
 	if s, err := parseSealModels("glm-5,tool:datetime,tool:web_search"); err != nil || !slices.Equal(s.toolNames(), []string{toolloop.ToolDatetime, endpoint.WebSearch.Tool}) ||
 		!slices.Equal(s.toolRows(), []string{endpoint.WebSearch.Tool}) {
 		t.Errorf("datetime and web_search = %v, rows %v, %v", s.toolNames(), s.toolRows(), err)
 	}
-	for _, csv := range []string{"glm-5, TOOL:File_Parse", "tool:*", "*,tool:*", "*,tool:web_search,tool:file_parse"} {
-		_, err := parseSealModels(csv)
-		if err == nil || !strings.Contains(err.Error(), "cannot run") {
-			t.Errorf("parseSealModels(%q) = %v, want refused as a tool this build cannot run", csv, err)
+	for csv, want := range map[string][]string{
+		"*,tool:web_search,tool:web_fetch": {endpoint.WebFetch.Tool, endpoint.WebSearch.Tool},
+		"glm-5, TOOL:File_Parse":           {endpoint.FileParse.Tool},
+		"*,tool:*":                         {toolloop.ToolDatetime, endpoint.FileParse.Tool, endpoint.WebFetch.Tool, endpoint.WebSearch.Tool},
+	} {
+		if s, err := parseSealModels(csv); err != nil || !slices.Equal(s.toolNames(), want) {
+			t.Errorf("parseSealModels(%q) = %v, %v, want %v", csv, s.toolNames(), err, want)
 		}
+	}
+	// Alone they seal no model, so none would run.
+	if _, err := parseSealModels("tool:*"); err == nil {
+		t.Error("tool:* alone is taken")
 	}
 	for _, csv := range []string{"tool:web_serch", "*,tool:web-search", "glm-5,tool:", "tool:websearch"} {
 		_, err := parseSealModels(csv)
@@ -87,7 +90,7 @@ func TestToolLoopFor(t *testing.T) {
 	clients := map[string]*core.Client{endpoint.WebSearch.Tool: core.New(core.Provider{}, core.WithEndpoint(endpoint.WebSearch),
 		core.WithResponseVerification(noSignatures{}, func(string, []byte) (string, error) { return "", errors.New("none") }))}
 	limits := toolLoopLimits{requests: 3}
-	if l, why := toolLoopFor(sealModels{}, true, true, true, clients, limits); l != nil || why != "" {
+	if l, why := toolLoopFor(sealModels{}, true, true, true, clients, limits, fileCacheConfig{}); l != nil || why != "" {
 		t.Errorf("no tool on: %+v %q", l, why)
 	}
 	for _, tc := range []struct {
@@ -102,7 +105,7 @@ func TestToolLoopFor(t *testing.T) {
 		{"direct broker", true, true, false, nil, "direct-broker"},
 		{"no client", true, true, true, nil, "no client for the tool web_search"},
 	} {
-		l, why := toolLoopFor(on, tc.verify, tc.attest, tc.routerMode, tc.clients, limits)
+		l, why := toolLoopFor(on, tc.verify, tc.attest, tc.routerMode, tc.clients, limits, fileCacheConfig{})
 		if l == nil || !l.On["web_search"] || len(l.On) != 1 || l.MaxInFlight != 3 ||
 			(tc.want == "") != (why == "") || !strings.Contains(why, tc.want) {
 			t.Errorf("%s: %+v %q", tc.name, l, why)
@@ -110,24 +113,28 @@ func TestToolLoopFor(t *testing.T) {
 	}
 	// A reason only the loop checks is the one named too (M-d): a negative
 	// cap, which parseToolLoopLimits refuses before this.
-	if l, _ := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: 7, perCaller: 3}); l == nil || l.MaxInFlight != 7 || l.MaxPerCaller != 3 {
+	if l, _ := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: 7, perCaller: 3}, fileCacheConfig{}); l == nil || l.MaxInFlight != 7 || l.MaxPerCaller != 3 {
 		t.Errorf("the limits do not reach the loop: %+v", l)
 	}
-	if l, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: -1}); l == nil || !strings.Contains(why, "negative") {
+	if l, _ := toolLoopFor(on, true, true, true, clients, toolLoopLimits{pdfs: 5, pdfsPerCaller: 3}, fileCacheConfig{ttl: time.Minute, bytes: 77}); l == nil ||
+		l.MaxPDFInFlight != 5 || l.MaxPDFPerCaller != 3 || l.FileCacheTTL != time.Minute || l.FileCacheBytes != 77 {
+		t.Errorf("the PDF limit or the cache's do not reach the loop: %+v", l)
+	}
+	if l, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: -1}, fileCacheConfig{}); l == nil || !strings.Contains(why, "negative") {
 		t.Errorf("negative cap: %+v %q", l, why)
 	}
 	// And so is one only the loop sees: a tool client that does not verify
 	// responses (main's are built to, with -verify-responses).
 	unverified := map[string]*core.Client{endpoint.WebSearch.Tool: core.New(core.Provider{}, core.WithEndpoint(endpoint.WebSearch))}
-	if _, why := toolLoopFor(on, true, true, true, unverified, limits); !strings.Contains(why, "does not verify responses") {
+	if _, why := toolLoopFor(on, true, true, true, unverified, limits, fileCacheConfig{}); !strings.Contains(why, "does not verify responses") {
 		t.Errorf("unverified tool client: %q", why)
 	}
 	// datetime needs no client; the preconditions of the loop itself are its too.
 	clock := sealModels{tools: map[string]bool{toolloop.ToolDatetime: true}}
-	if l, why := toolLoopFor(clock, true, true, true, nil, limits); l == nil || !l.On["datetime"] || why != "" {
+	if l, why := toolLoopFor(clock, true, true, true, nil, limits, fileCacheConfig{}); l == nil || !l.On["datetime"] || why != "" {
 		t.Errorf("datetime alone: %+v %q", l, why)
 	}
-	if _, why := toolLoopFor(clock, true, true, false, nil, limits); !strings.Contains(why, "direct-broker") {
+	if _, why := toolLoopFor(clock, true, true, false, nil, limits, fileCacheConfig{}); !strings.Contains(why, "direct-broker") {
 		t.Errorf("datetime alone, direct broker: %q", why)
 	}
 	if got := toolLoopNames(&openaiproxy.ToolLoop{On: map[string]bool{"web_search": true, "web_fetch": false}}); !slices.Equal(got, []string{"web_search"}) {
@@ -225,8 +232,7 @@ func TestSealModelsWithoutToolEntriesTurnsNoToolOn(t *testing.T) {
 // The tool rows are built only for the tools turned on, and only when
 // responses are verified (design v3 K2, K3); with no tool on there is no tool
 // client, and in every case one client per surface (endpoint.All). The tools
-// are set on sealModels directly, so rows this build does not run yet (K1a)
-// are covered too.
+// are set on sealModels directly.
 func TestGatewayBuildsToolClientsWhenToolsAreOn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -397,15 +403,23 @@ func TestToolsNamespace(t *testing.T) {
 // The new settings (design v3 K20): 0 is no cap or no cache, a negative value
 // or one that does not parse fails startup.
 func TestToolLoopSettings(t *testing.T) {
-	if l, err := parseToolLoopLimits(defaultToolLoopMaxInFlight, defaultToolLoopMaxPerCaller, defaultToolLoopMaxPDF); err != nil || l != (toolLoopLimits{64, 16, 4}) {
+	if l, err := parseToolLoopLimits(toolLoopLimits{defaultToolLoopMaxInFlight, defaultToolLoopMaxPerCaller, defaultToolLoopMaxPDF, defaultToolLoopMaxPDFPerCaller}); err != nil || l != (toolLoopLimits{64, 16, 4, 2}) {
 		t.Errorf("defaults: %+v, %v", l, err)
 	}
-	if _, err := parseToolLoopLimits(0, 0, 0); err != nil {
+	if _, err := parseToolLoopLimits(toolLoopLimits{}); err != nil {
 		t.Errorf("0, 0, 0: %v", err)
 	}
-	for _, bad := range [][3]int{{-1, 2, 4}, {8, -1, 4}, {8, 2, -1}} {
-		if _, err := parseToolLoopLimits(bad[0], bad[1], bad[2]); err == nil {
+	for _, bad := range []toolLoopLimits{{-1, 2, 4, 2}, {8, -1, 4, 2}, {8, 2, -1, 2}, {8, 2, 4, -1}} {
+		if _, err := parseToolLoopLimits(bad); err == nil {
 			t.Errorf("%v accepted", bad)
+		}
+	}
+	for l, want := range map[toolLoopLimits]bool{
+		{64, 16, 4, 2}: false, {64, 16, 4, 4}: true, {64, 16, 4, 0}: true, {64, 0, 4, 0}: true,
+		{64, 3, 4, 0}: false, {64, 16, 0, 0}: false, {64, 16, 1, 1}: true,
+	} {
+		if got := l.oneCallerTakesAllPDFs(); got != want {
+			t.Errorf("%+v: one caller takes all PDF slots: %v", l, got)
 		}
 	}
 	for _, tc := range []struct {
@@ -431,6 +445,11 @@ func TestToolLoopSettings(t *testing.T) {
 			t.Errorf("%+v accepted", bad)
 		}
 	}
+	for c, small := range map[fileCacheConfig]bool{{time.Hour, 256}: true, {time.Hour, 200_000}: true, {time.Hour, defaultFileCacheBytes}: false, {time.Hour, 0}: false, {0, 256}: false} {
+		if c.tooSmall() != small {
+			t.Errorf("%+v is too small: %v", c, !small)
+		}
+	}
 	t.Setenv("ZG_TEST_EMPTY", "  ")
 	if v := envOrNonEmpty("ZG_TEST_EMPTY", "1h0m0s"); v != "1h0m0s" {
 		t.Errorf("an empty env value is %q, want the default", v)
@@ -452,21 +471,23 @@ func composeEnvDefault(t *testing.T, compose []byte, key string) (string, bool) 
 // is a change of env file alone; none of them turns a tool on.
 func TestComposeToolLoopDefaults(t *testing.T) {
 	want := map[string]string{
-		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":     "64",
-		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":   "16",
-		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT": "4",
-		"ZG_GATEWAY_FILE_CACHE_TTL":             "1h0m0s",
-		"ZG_GATEWAY_FILE_CACHE_BYTES":           "268435456",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":       "64",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":     "16",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT":   "4",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER": "2",
+		"ZG_GATEWAY_FILE_CACHE_TTL":               "1h0m0s",
+		"ZG_GATEWAY_FILE_CACHE_BYTES":             "268435456",
 	}
 	// The binary's defaults are the compose's.
 	binary := map[string]string{
-		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":     "64",
-		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":   "16",
-		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT": "4",
-		"ZG_GATEWAY_FILE_CACHE_TTL":             defaultFileCacheTTL.String(),
-		"ZG_GATEWAY_FILE_CACHE_BYTES":           "268435456",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT":       "64",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":     "16",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT":   "4",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER": "2",
+		"ZG_GATEWAY_FILE_CACHE_TTL":               defaultFileCacheTTL.String(),
+		"ZG_GATEWAY_FILE_CACHE_BYTES":             "268435456",
 	}
-	if defaultToolLoopMaxInFlight != 64 || defaultToolLoopMaxPerCaller != 16 || defaultToolLoopMaxPDF != 4 || defaultFileCacheBytes != 268435456 {
+	if defaultToolLoopMaxInFlight != 64 || defaultToolLoopMaxPerCaller != 16 || defaultToolLoopMaxPDF != 4 || defaultToolLoopMaxPDFPerCaller != 2 || defaultFileCacheBytes != 268435456 {
 		t.Errorf("the binary's defaults moved: update the compose files and this test together")
 	}
 	for k, v := range want {
@@ -548,6 +569,7 @@ func TestToolLoopSettingsFailStartup(t *testing.T) {
 	}{
 		{"negative -tool-loop-max-inflight", nil, []string{"-tool-loop-max-inflight", "-1"}, "invalid tool loop limit"},
 		{"negative -tool-loop-max-pdf-inflight", nil, []string{"-tool-loop-max-pdf-inflight", "-2"}, "invalid tool loop limit"},
+		{"negative -tool-loop-max-pdf-per-caller", nil, []string{"-tool-loop-max-pdf-per-caller", "-2"}, "invalid tool loop limit"},
 		{"bad -file-cache-ttl", nil, []string{"-file-cache-ttl", "soon"}, "invalid file cache setting"},
 		{"negative -file-cache-ttl", nil, []string{"-file-cache-ttl", "-1h"}, "invalid file cache setting"},
 		{"negative -file-cache-bytes", nil, []string{"-file-cache-bytes", "-1"}, "invalid file cache setting"},
@@ -604,7 +626,7 @@ func TestHandlerMountsTheToolLoop(t *testing.T) {
 		endpoint.Anthropic.Path: core.NewWithResolver(route.New(router.URL), core.WithEndpoint(endpoint.Anthropic)),
 	}
 	on := sealModels{tools: map[string]bool{endpoint.WebSearch.Tool: true}}
-	loop, why := toolLoopFor(on, false, false, true, nil, toolLoopLimits{})
+	loop, why := toolLoopFor(on, false, false, true, nil, toolLoopLimits{}, fileCacheConfig{})
 	if loop == nil || why == "" {
 		t.Fatalf("loop %+v %q", loop, why)
 	}
@@ -722,11 +744,34 @@ func TestGatewayMainWiresTheToolLoopCap(t *testing.T) {
 	}
 }
 
+// The PDF limit and the file cache's settings reach the loop, as main logs what
+// the loop has; and a cache too small for a PDF's text is warned of.
+func TestGatewayMainWiresTheFileSettings(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(router.Close)
+	_, logs := startGatewayMainLog(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:file_parse",
+		"-attest", "-verify-responses", "-tool-loop-max-pdf-inflight", "3", "-tool-loop-max-pdf-per-caller", "5", "-file-cache-ttl", "7m", "-file-cache-bytes", "4096"})
+	out := logs()
+	on := regexp.MustCompile(`(?m)^.*msg="tool loop: tools on".*$`).FindString(out)
+	if !strings.Contains(on, "max_pdf_inflight=3 max_pdf_per_caller=5 file_cache_ttl=7m0s file_cache_bytes=4096") || !strings.Contains(out, "the file cache cannot keep every PDF's text") ||
+		!strings.Contains(out, "one API key may take every PDF slot") {
+		t.Errorf("startup:\n%s", out)
+	}
+	// By their environment variables, as the compose files set them.
+	_, logs = startGatewayMainLog(t, router.URL, []string{"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=6", "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER=1",
+		"ZG_GATEWAY_FILE_CACHE_TTL=9m", "ZG_GATEWAY_FILE_CACHE_BYTES=8192"}, []string{"-seal-models", sealedModel + ",tool:file_parse", "-attest", "-verify-responses"})
+	if out := logs(); !strings.Contains(out, "max_pdf_inflight=6 max_pdf_per_caller=1 file_cache_ttl=9m0s file_cache_bytes=8192") {
+		t.Errorf("startup, from the environment:\n%s", out)
+	}
+}
+
 // K19, through main: without -verify-responses the loop cannot run, and main
 // says why at startup (the tools on, then that reason, not a consequence of
 // it such as the tool's client missing); a request listing the tool is 501,
-// sent nowhere. A file part with it is served as without the loop (K7), so
-// the warning does not promise a 501 for it. (-verify-responses without
+// sent nowhere. A file is the loop's only with file_parse on (K7), and the
+// warning says so, and that without it one is served as before. (-verify-responses without
 // -attest does not start in router mode at all.)
 func TestGatewayMainSaysWhyTheLoopCannotRun(t *testing.T) {
 	var sent atomic.Int32
@@ -755,7 +800,30 @@ func TestGatewayMainSaysWhyTheLoopCannotRun(t *testing.T) {
 	on := regexp.MustCompile(`(?m)^.*msg="tool loop: tools on".*$`).FindString(out)
 	warn := regexp.MustCompile(`(?m)^.*msg="tool loop: cannot run.*$`).FindString(out)
 	if !strings.Contains(on, `tools=[web_search]`) || !strings.Contains(warn, `missing="-verify-responses is off"`) ||
-		!strings.Contains(warn, "no file part") {
+		!strings.Contains(warn, "with file_parse on attaching a file") {
 		t.Errorf("startup lines:\n%s\n%s", on, warn)
+	}
+}
+
+// main says at startup when the loop may take every sealed-inference slot, and
+// when one API key may take every slot of the loop; and says neither when not.
+func TestGatewayMainWarnsOfLoopLimits(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(router.Close)
+	for _, tc := range []struct {
+		all, loop, perCaller string
+		takesAll, oneCaller  bool
+	}{{"8", "7", "6", false, false}, {"7", "7", "6", true, false}, {"8", "7", "7", false, true}} {
+		_, logs := startGatewayMainLog(t, router.URL, nil, []string{"-seal-models", sealedModel + ",tool:*", "-attest", "-verify-responses",
+			"-max-inflight", tc.all, "-tool-loop-max-inflight", tc.loop, "-tool-loop-max-per-caller", tc.perCaller})
+		out := logs()
+		if got := strings.Contains(out, "the tool loop may take every sealed-inference slot"); got != tc.takesAll {
+			t.Errorf("%+v: every slot %v\n%s", tc, got, out)
+		}
+		if got := strings.Contains(out, "one API key may take every tool loop slot"); got != tc.oneCaller {
+			t.Errorf("%+v: one caller %v\n%s", tc, got, out)
+		}
 	}
 }

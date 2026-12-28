@@ -142,8 +142,8 @@ browser-side key) — re-sealing to the client is the tier-3 (WASM SDK) path onl
 
 Server tools (`0g:web_search`, `0g:web_fetch`, `0g:datetime`, files) are to run in the gateway's
 own tool loop, so that for a sealed request neither the conversation, the queries,
-the pages nor the files reach the router in the clear (contract v2). This build runs
-the loop for Web Search, Web Fetch and datetime; files are not in it. What is, and what it changes:
+the pages nor the files reach the router in the clear (contract v2). What is in
+place, and what it changes:
 
 **Turning a tool on.** Only by name, in `-seal-models` (`ZG_GATEWAY_SEAL_MODELS`):
 `tool:web_search`, `tool:web_fetch`, `tool:file_parse`, `tool:datetime`, or `tool:*` for
@@ -152,19 +152,19 @@ entries (`*,tool:web_search`: every model sealed, Web Search on) though still
 not beside a model. A `tool:` entry is never a model name, and any other entry is one,
 `0g:web_search` included, read as before. Startup fails for a `tool:`
 name it does not know, for `tool:` entries beside nothing that seals chat or messages
-(`tool:web_search` alone, `embedding:*,tool:web_search`), and for a tool this build
-cannot run: `tool:file_parse` and `tool:*` in this build. No deployment turns on
-Web Fetch. A list with no `tool:` entry, the
+(`tool:web_search` alone, `embedding:*,tool:web_search`). No deployment turns on
+Web Fetch or file parsing. A list with no `tool:` entry, the
 default `*` included, means what it did.
 
 **The loop.** With its tool on, a sealed chat or messages request that lists
-`0g:web_search`, `0g:web_fetch`, `openrouter:web_fetch` or `0g:datetime` and carries no file part is
-served by the gateway (one with a file part is served as it would be without the loop:
-`tool:file_parse` is not in this build): each model round and each tool call (but datetime's, below)
+`0g:web_search`, `0g:web_fetch`, `openrouter:web_fetch` or `0g:datetime` is served by the gateway,
+and with `tool:file_parse` on so is one that attaches a file, whether or not it lists a
+tool (without `tool:file_parse`, a request with a file is served as it would be
+without the loop): each model round and each tool call (but datetime's, below)
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
 sent `preferred`: see the end of this section). A tool that is on but has no client here
-is `501` alone, by name: requests that do not list it are served.
+is `501` alone, by name: requests that do not need it are served.
 The answer, and an error body (not a stream's error frame, below) once a call was answered or may have been charged, carry one `x_0g_trace` for the
 whole request, in the format of the router's own: the `request_id` of the last model
 round that was answered, `request_ids`, those of the answered calls in order (the router
@@ -173,16 +173,16 @@ router's claim of who served them; left out when round 1 got no `200`) and its
 `provider_identity` (the router's word: from before the round, or else from the round's
 own trace if that names the same provider), and in `billing` what the
 calls cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
-micro-USD). The fees of searches and fetches are part of `input_cost` and `total_cost`, and
-`web_search_cost` and `web_fetch_cost` say how much of them each is. `billing` is all or nothing: it is left
+micro-USD). The fees of searches, fetches and parsed PDFs are part of `input_cost` and `total_cost`, and
+`web_search_cost`, `web_fetch_cost` and `file_parse_cost` say how much of them each is. `billing` is all or nothing: it is left
 out when nothing was charged, when any call's cost is not known (one sent and never
 answered, one that may have been charged, a model round the router gave no `billing`
 for), and when the calls were charged in two currencies. When something
 was or may have been charged but no total can be given, two currencies included,
 `billing_unknown` is `true`, and is all there is when no call was answered; an `x_0g_trace` with
-neither says that nothing was charged. An error frame, with no `x_0g_trace`, says nothing of the cost. A search or a fetch whose own trace has
+neither says that nothing was charged. An error frame, with no `x_0g_trace`, says nothing of the cost. A search, a fetch or a parse whose own trace has
 no `billing` cost nothing. The router's `total_cost_usd_micro` and its separate fees
-other than those two are not in it. A whole answer has `x_0g_trace` at its top level; a chat
+other than those three are not in it. A whole answer has `x_0g_trace` at its top level; a chat
 stream, in its last chunk before `[DONE]`, whose `choices` is empty and which carries
 the `usage` too when asked for; a messages stream, in its `message_delta`. The calls are
 not listed with their costs. When any may have been charged, the access log has the
@@ -213,7 +213,7 @@ A round holds at most 16 MiB of the provider's answer, and at most 64 tool calls
 a streamed round counts the answer's opened content, a buffered one
 the sealed body as it comes from the router. Past either, it is
 `invalid_sealed_response`. A caller that stops reading is given 30 seconds a
-write; then it is taken as gone, the loop ends, and its slot is free. A web-search
+write (of at most 64 KiB); then it is taken as gone, the loop ends, and its slot is free. A web-search
 answer past the bounds a tool-server answer keeps to (5 results; a title of
 1000, a content of 800, a url of 2048 characters; a `published_date` other than
 YYYY-MM-DD; a `sent_query` of more than 2000 characters; more than 100 `redactions`,
@@ -225,7 +225,8 @@ the router's own report of each call (its `x_0g_trace`), which the gateway canno
 verify. A loop's answer carries no
 `X-Provider`, `ZG-Res-Key` or header the router passed on with a round's answer: after
 several calls they would describe one of them. A request
-that lists a tool not on is `501`; one that lists no 0G tool is served as before.
+that lists a tool not on is `501`; one that lists no 0G tool, and attaches no file
+the loop takes, is served as before.
 Neither `501` is given to a caller that sent `X-0G-Encrypted-Transit: preferred`: its
 request is served as with no tool on, sealed with its `tools` as written when a
 provider can be sealed to, and else in the clear, where the router serves the
@@ -235,7 +236,7 @@ being off. These requests are not counted in the tool-loop metrics.
 
 **Web Fetch.** The model may fetch only a link that stands in the text of a user
 message of this conversation, or one this request's own searches returned; a link a
-fetched page contains is not enough. The tool's `allowed_domains`,
+file or a fetched page contains is not enough. The tool's `allowed_domains`,
 `blocked_domains`, `max_uses` and `max_content_tokens` hold. As on the router, a value
 of the wrong type is not refused but ignored: an `allowed_domains` that is not a list
 restricts nothing, and of a list the entries that are not strings are passed over. Also
@@ -275,6 +276,28 @@ one that lists the web tools, may be given a sealed model or not: with a sealed 
 runs the loop (or is `501` when another tool is on and this one is not), and with any
 other the tool does not run. A caller that needs the tool names a sealed model.
 
+**Files.** Every file of the request is read before the first model round: UTF-8 text
+by the gateway itself, a PDF by `file-parse`, sealed. Its text, cut at 200,000 bytes and
+a PDF's also at 200 pages, takes the file part's place. `n` must be 1, as with a tool: anything else is
+`400 invalid_n`, for `preferred` too. More than 20 files, a PDF over
+7 MiB, one given by URL or `file_id`, or one that is neither is refused before any PDF or
+model round is sent (`400 file_parse_failed` or `unsupported_file_type`), named by its
+position and file name (too many files: by their number); so, once `file-parse` has had
+it, is a PDF it cannot read, or one with no text, as a scan. Only files in `messages` are read: a top-level
+`input` is not sealed on these endpoints, and a request with a file there is refused
+(`400 sealed_request_file_part`), but with `X-0G-Encrypted-Transit: preferred` goes on as
+without the loop, where the router can read that file even when the request is sealed. An Anthropic document's `citations` setting is
+ignored, as on the router. Before a loop slot is taken and a PDF is sent, the gateway asks the router whether
+round 1 can be sealed at all, so that no PDF is charged for a request that cannot be, and
+then goes out in the clear (`preferred`) or is refused. What fails later (round 1, or
+another of the files) does not undo a parse already charged: its fee is in the error's `x_0g_trace`. A parse that fails ends the request: a file
+is never left out silently. `-tool-loop-max-pdf-inflight` bounds the parses at once, and
+`-tool-loop-max-pdf-per-caller` those of one API key; a request past either retries for a few seconds, then is `429 tool_busy`. Parsed text is kept in memory for the API
+key that sent the PDF (`-file-cache-ttl`, `-file-cache-bytes`): sent again while it
+is kept, the same PDF is neither parsed nor charged again. What the parses cost is
+`file_parse_cost` in `x_0g_trace`. "0g/auto" with a file still avoids sealed models
+(but for a malformed `messages`, with an entry that is no object).
+
 **`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
 forwarded through the catch-all as before. Every other method, path and spelling in
 the namespace (`POST /v1/tools`, `/v1/tools/run`, `/v1/tools/`, `/V1/tools`, `//v1/tools`,
@@ -295,18 +318,19 @@ cleaned path, which was then forwarded if followed; here both are the `404`.
 **Settings.** `-tool-loop-max-inflight` (default 64; 0: no cap beyond `-max-inflight`),
 `-tool-loop-max-per-caller` (default 16, counted by API key; 0: no cap; past it a
 request is answered `429` `tool_loop_caller_limit` with `Retry-After`),
-`-tool-loop-max-pdf-inflight` (default 4; 0: no cap), `-file-cache-ttl` (default
+`-tool-loop-max-pdf-inflight` (default 4; 0: no cap), `-tool-loop-max-pdf-per-caller`
+(default 2, counted by API key; 0: no cap), `-file-cache-ttl` (default
 `1h0m0s`) and `-file-cache-bytes` (default 268435456; either at 0 turns the cache
 off). A negative value, or a duration that does not parse, fails startup. None turns a
 tool on. Both deploy targets' compose files pass them in as
 `ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER`,
-`ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`,
+`ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER`,
 `ZG_GATEWAY_FILE_CACHE_TTL` and `ZG_GATEWAY_FILE_CACHE_BYTES` with these defaults, so
 that turning a tool on later is a change of env file alone; adding them changed both
 measured compose files, and so their hashes.
 
 **Tool clients.** With a tool on and `-verify-responses`, the gateway builds a client
-for each tool turned on but datetime, which needs none (`endpoint.WebSearch`, `WebFetch`, and in a later build
+for each tool turned on but datetime, which needs none (`endpoint.WebSearch`, `WebFetch`,
 `FileParse`: sealed under the `tool` profile, `POST /v1/tools/run`), and with `-warm`
 the warmer prepares the providers of the
 tools turned on, and no other tool's (`service_type=tool`, `canonical_id=<tool>`; an
@@ -320,8 +344,8 @@ larger answer as unusable.
 **Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
 show at 0 with no tool on; the limit shows `-tool-loop-max-inflight` once one is and
 the loop can run, and 0 when the loop cannot run (it refuses with 501 every request the
-loop would serve; one with a file part, from a `preferred` caller, or that lists no 0G
-tool, passes as before, and is not counted here); the
+loop would serve; one with a file part while `tool:file_parse` is off, from a `preferred` caller, or that lists no 0G
+tool and attaches no file it takes, passes as before, and is not counted here); the
 loop's counters (`tool_loop_calls_total`, `tool_loop_results_total`,
 `tool_loop_failed_charged_total`, `tool_loop_failed_calls_total`,
 `tool_loop_failed_cost_total`, `tool_loop_failed_cost_unknown_calls_total`,

@@ -59,7 +59,7 @@ func loopGatewayHandler(t *testing.T) http.Handler {
 	clients := map[string]*core.Client{endpoint.Chat.Path: verifying(endpoint.Chat), endpoint.Anthropic.Path: verifying(endpoint.Anthropic)}
 	on := sealModels{tools: map[string]bool{endpoint.WebSearch.Tool: true}}
 	loop, why := toolLoopFor(on, true, true, true, map[string]*core.Client{endpoint.WebSearch.Tool: verifying(endpoint.WebSearch)},
-		toolLoopLimits{requests: 2})
+		toolLoopLimits{requests: 2}, fileCacheConfig{})
 	if loop == nil || why != "" {
 		t.Fatalf("loop %+v %q", loop, why)
 	}

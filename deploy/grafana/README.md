@@ -336,6 +336,9 @@ count its requests and calls.
   shows as `tool_error`, as does a link the tool refuses. `failed` is a broker or router
   that does not answer in time, or an answer the gateway cannot use. An alert needs all
   three.
+  For `file-parse` (round 0), `tool_error` counts a caller's damaged, encrypted or
+  scanned PDF too, and `busy` the gateway's own PDF caps too: neither alone says the
+  parser is at fault.
   `0g:datetime`, which the gateway answers itself, is only in
   `tool_loop_calls_total`, always as `success`.
 - `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,

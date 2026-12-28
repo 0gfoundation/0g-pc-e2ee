@@ -32,14 +32,14 @@
 //	    -sealed-model mock-model -plain-model plain-model
 //
 // -tools-on names a gateway running with server tools on, and -tools which
-// (by -seal-models name: web_search, web_fetch, datetime). A case marked loop (a sealed
+// (by -seal-models name: web_search, web_fetch, file_parse, datetime). A case marked loop (a sealed
 // request listing a server tool) runs the tool loop there and may differ from
 // the baseline, but its answer is still checked (checkLoop): a 500, a 200 with
 // no x_0g_trace or with an X-Provider, or an error with no code fails it, and so does a run in
 // which every loop case of that gateway answered 501 tools_not_enabled, which
-// ran no loop at all. A request with a file and no server tool is no loop
-// case: it is served as main there too (design v3 K7: no file_parse in this
-// build) and compared as any other. A sealed request listing a
+// ran no loop at all. A sealed request with a file and no server tool is a loop
+// case only with file_parse among -tools (design v3 K7); without it, it is
+// compared as any other. A sealed request listing a
 // tool that is not on must answer 501 tools_not_enabled (design v3 K6), but
 // not one whose caller sent X-0G-Encrypted-Transit: preferred.
 // Every other case must match. That needs a gateway that can run the loop
@@ -48,10 +48,11 @@
 // -tools-unavailable names a gateway with tools on (-tools) that cannot run
 // the loop (design v3 K19: no -verify-responses or -attest, as against
 // mockupstream, which has no quote). It refuses only the requests the loop
-// would serve: there every sealed request listing a server tool, and no file
-// part, must answer 501 tools_not_enabled with X-Should-Retry: false (K3,
-// K6), and every other case, one with a file part, listing no 0G tool or whose
-// caller sent preferred, must match, served as before.
+// would serve: there every sealed request listing a server tool (but
+// one with a file while file_parse is off, K7), and with
+// file_parse among -tools every one with a file, must answer 501
+// tools_not_enabled with X-Should-Retry: false (K3, K6), and every other case,
+// one whose caller sent preferred included, must match, served as before.
 //
 // Exit status: 0 no unexplained difference; 1 some, or a scripted case whose
 // script did not fire; 2 a usage or transport error, or a gateway not healthy
@@ -126,6 +127,18 @@ type tcase struct {
 	// ("0g:web_fetch"), "" for none, or for a preferred caller's, which gets
 	// no 501 (notEnabledFor).
 	serverTool string
+	// file: a sealed request that attaches a file. Where file_parse is on it
+	// runs the tool loop, listing a tool or not (design v3 K7); elsewhere it is
+	// served as main does.
+	file bool
+}
+
+// needs says what a request wants of the tool loop.
+func (c tcase) needs() string {
+	if c.serverTool == "" {
+		return "attaches a file"
+	}
+	return "lists " + c.serverTool
 }
 
 // record is one gateway's answer, normalized.
@@ -357,14 +370,15 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 			if notEnabledFor(c, on[g.name], unavailable[g.name], toolsSet) {
 				if why := checkNotEnabled(recs[g.name]); why != "" {
 					failed++
-					fmt.Fprintf(stdout, "DIFFERS   %-40s %s: lists %s, which cannot run there, and %s\n", c.name, g.name, c.serverTool, why)
+					fmt.Fprintf(stdout, "DIFFERS   %-40s %s: %s, which cannot run there, and %s\n", c.name, g.name, c.needs(), why)
 				} else {
 					explained++
-					fmt.Fprintf(stdout, "explained %-40s %s: 501 tools_not_enabled\n            because it lists %s, which cannot run there (design v3 K3, K6, K19)\n", c.name, g.name, c.serverTool)
+					fmt.Fprintf(stdout, "explained %-40s %s: 501 tools_not_enabled\n            because it %s, which cannot run there (design v3 K3, K6, K19)\n", c.name, g.name, c.needs())
 				}
 				continue
 			}
-			if c.loop && on[g.name] {
+			runsLoop := on[g.name] && (c.loop || c.file && toolsSet[fileParse])
+			if runsLoop {
 				if loops[g.name] == nil {
 					loops[g.name] = &loopTally{}
 				}
@@ -375,7 +389,7 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 					continue
 				}
 			}
-			if missing := missingExpected(g.name, c.name, base, recs[g.name]); len(missing) > 0 && !(c.loop && on[g.name]) {
+			if missing := missingExpected(g.name, c.name, base, recs[g.name]); len(missing) > 0 && !runsLoop {
 				failed++
 				fmt.Fprintf(stdout, "DIFFERS   %-40s %s: an expected difference is missing (if this answer changed again on purpose, the entry in `expected` is out of date: remove or narrow it)\n", c.name, g.name)
 				for _, why := range missing {
@@ -387,7 +401,7 @@ func run(args []string, stdout, stderr io.Writer, apiKey string) int {
 				fmt.Fprintf(stdout, "same      %-40s %s = %s (%d)\n", c.name, g.name, gws[0].name, base.Status)
 				continue
 			}
-			if c.loop && on[g.name] {
+			if runsLoop {
 				loopDiffs++
 				fmt.Fprintf(stdout, "loop      %-40s %s: runs the tool loop there, %d differences\n", c.name, g.name, len(diffs))
 				for _, d := range diffs {
@@ -553,20 +567,27 @@ func checkBaseline(c tcase, base record) string {
 // gateway with tools on (on) or with tools on that cannot run the loop
 // (unavailable), tools being those on: a sealed request that lists a server
 // tool there, when the loop cannot run or the tool is not on (design v3 K3,
-// K6, K19).
+// K6, K19), or one with a file, when file_parse is on and the loop cannot run.
 func notEnabledFor(c tcase, on, unavailable bool, tools map[string]bool) bool {
+	if c.file && unavailable && tools[fileParse] {
+		return true
+	}
 	name, ok := serverToolNames[c.serverTool]
 	if !ok {
 		return false
 	}
-	return unavailable || (on && !tools[name])
+	if !tools[name] {
+		return on || unavailable
+	}
+	// K7: with file_parse off, a request with a file is not the loop's.
+	return unavailable && (!c.file || tools[fileParse])
 }
 
 // checkTools reads -tools: -seal-models names of server tools, each one this
 // command has cases for (serverToolNames), so a misspelt one ("web-search")
 // is a usage error, not a run that expects the wrong 501s.
 func checkTools(s string) (map[string]bool, error) {
-	known := map[string]bool{}
+	known := map[string]bool{fileParse: true}
 	for _, n := range serverToolNames {
 		known[n] = true
 	}
@@ -576,12 +597,16 @@ func checkTools(s string) (map[string]bool, error) {
 			continue
 		}
 		if !known[n] {
-			return nil, fmt.Errorf("-tools: %q is no server tool (web_search, web_fetch, datetime)", n)
+			return nil, fmt.Errorf("-tools: %q is no server tool (web_search, web_fetch, file_parse, datetime)", n)
 		}
 		out[n] = true
 	}
 	return out, nil
 }
+
+// fileParse is file_parse's -seal-models name. No request lists it: a file
+// attached to a sealed request is what it is for (tcase.file).
+const fileParse = "file_parse"
 
 // serverToolNames maps each spelling of a server tool the gateway's loop
 // takes to the tool's -seal-models name (toolloop.ListedTools).

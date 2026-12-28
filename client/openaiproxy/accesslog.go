@@ -578,7 +578,7 @@ func noteToolFailures(ctx context.Context, calls []toolloop.Call) {
 		return
 	}
 	for _, c := range calls {
-		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 && !c.PageUnread || c.State == toolloop.STSibling {
+		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 && !c.PageUnread || c.State == toolloop.SF6 || c.State == toolloop.STSibling {
 			continue
 		}
 		f := map[string]any{"tool": logSafe(c.Kind, maxLoggedCodeLen), "round": c.Round, "state": string(c.State), "status": c.Status}
@@ -620,6 +620,17 @@ func noteRoundTooLarge(ctx context.Context) {
 func noteLoopFailure(ctx context.Context, code string) {
 	if l := logFrom(ctx); l != nil {
 		l.loopFailure = code
+	}
+}
+
+// noteUnsentStatus records the status err came with, where no call's own was
+// recorded: a preview the router refused, whose status the answer may not have
+// (E8g, E9a after a PDF was sent). Only an answer of the router's: core's own
+// 503, for no candidate, is none (noteSealedOutcome).
+func noteUnsentStatus(ctx context.Context, err error) {
+	var e *core.Error
+	if l := logFrom(ctx); l != nil && l.upstreamStatus == 0 && errors.As(err, &e) && e.Answer {
+		l.upstreamStatus = e.Status
 	}
 }
 
