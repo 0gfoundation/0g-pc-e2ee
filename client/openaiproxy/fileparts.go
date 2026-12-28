@@ -27,38 +27,23 @@ var filePartTypes = map[string]bool{"file": true, "input_file": true, "document"
 // web_fetch_tool_result in a Claude Code history) is tool output the router
 // forwards as sent, and counting it would cost the rest of the conversation
 // its sealing.
-func HasFilePart(req wire.Request) bool { return hasFilePart(req, false) }
-
-// hasFilePart is HasFilePart; lenient skips an element or part that is not an
-// object, as the router and the loop's file processor read the lists, where
-// HasFilePart, as on main, gives up on the whole list (what it decides, the
-// sealing of a request and 0g/auto's choice, must not change for a request
-// outside the loop: contract v2, "明文请求完全不变").
-func hasFilePart(req wire.Request, lenient bool) bool {
+//
+// It reads `messages` and `input`, and a list with an entry that is neither an
+// object nor null as one without files. The tool loop's toolloop.HasFiles is another reading: one
+// list, whose readable entries count.
+func HasFilePart(req wire.Request) bool {
 	for _, key := range []string{"messages", "input"} {
-		var raws []json.RawMessage
-		if json.Unmarshal(req[key], &raws) != nil {
+		var items []map[string]json.RawMessage
+		if json.Unmarshal(req[key], &items) != nil {
 			continue
 		}
-		items := make([]map[string]json.RawMessage, 0, len(raws))
-		for _, raw := range raws {
-			var item map[string]json.RawMessage
-			if json.Unmarshal(raw, &item) != nil {
-				if !lenient {
-					items = nil
-					break
-				}
-				continue
-			}
-			items = append(items, item)
-		}
 		for _, item := range items {
-			if filePartIn(item["content"], true, lenient) {
+			if filePartIn(item["content"], true) {
 				return true
 			}
 			var typ string
 			_ = json.Unmarshal(item["type"], &typ)
-			if (typ == "function_call_output" || typ == "custom_tool_call_output") && filePartIn(item["output"], false, lenient) {
+			if (typ == "function_call_output" || typ == "custom_tool_call_output") && filePartIn(item["output"], false) {
 				return true
 			}
 		}
@@ -68,23 +53,11 @@ func hasFilePart(req wire.Request, lenient bool) bool {
 
 // filePartIn reports whether a part list holds a file part, or, in a message's
 // own list, an Anthropic tool_result whose part list does (a tool_result cannot
-// hold another). Other blocks are not looked into. A part that is not an
-// object is skipped when lenient, and otherwise makes the list hold none.
-func filePartIn(raw json.RawMessage, inMessage, lenient bool) bool {
-	var raws []json.RawMessage
-	if json.Unmarshal(raw, &raws) != nil {
+// hold another). Other blocks are not looked into.
+func filePartIn(raw json.RawMessage, inMessage bool) bool {
+	var parts []map[string]json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
 		return false
-	}
-	parts := make([]map[string]json.RawMessage, 0, len(raws))
-	for _, r := range raws {
-		var part map[string]json.RawMessage
-		if json.Unmarshal(r, &part) != nil {
-			if !lenient {
-				return false
-			}
-			continue
-		}
-		parts = append(parts, part)
 	}
 	for _, part := range parts {
 		var typ string
@@ -92,7 +65,7 @@ func filePartIn(raw json.RawMessage, inMessage, lenient bool) bool {
 		if filePartTypes[typ] {
 			return true
 		}
-		if typ == "tool_result" && inMessage && filePartIn(part["content"], false, lenient) {
+		if typ == "tool_result" && inMessage && filePartIn(part["content"], false) {
 			return true
 		}
 	}
