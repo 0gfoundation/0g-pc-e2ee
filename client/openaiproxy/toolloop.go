@@ -260,6 +260,7 @@ const (
 	codeToolLoopCallerLimit   = "tool_loop_caller_limit"
 	codeToolLoopTimeout       = "tool_loop_timeout"
 	codeInvalidSealedResponse = "invalid_sealed_response"
+	codeProviderError         = "provider_error" // as the router names it
 	codePinnedProvider        = "pinned_provider_unavailable"
 	codeNoAvailableProvider   = "no_available_provider"
 )
@@ -1110,7 +1111,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			var (
 				resp      map[string]any
 				err       error
-				decodeErr error // the verified answer does not decode (M6)
+				decodeErr error // the verified answer does not decode (M6), or is an error
 				usageSeen bool
 				framed    bool // a frame of the round's 200 came
 				// frameErr: the round's frames ended it, not a write to the
@@ -1131,7 +1132,7 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 						err = cs.Frame(b)
 					}
 					if err != nil && !emitFailed.Load() {
-						frameErr = fmt.Errorf("%w: %v", toolloop.ErrRoundRefused, err)
+						frameErr = fmt.Errorf("%w: %w", toolloop.ErrRoundRefused, err)
 						return frameErr
 					}
 					return err
@@ -1147,10 +1148,16 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 					if b, decodeErr = json.Marshal(wr); decodeErr == nil {
 						resp, decodeErr = toolloop.Decode(b)
 					}
+					if decodeErr == nil && out != nil && toolloop.IsProviderError(resp) {
+						// Framed as a stream it would be an empty answer. A
+						// caller who asked for no stream gets it as it is.
+						decodeErr = toolloop.ErrProviderError
+					}
 				}
 			}
 			// The state is core's answer alone; a verified answer that does
-			// not decode as an object is unusable for the loop (SM7), and is
+			// not decode as an object, or that is an error to be framed as a
+			// stream, is unusable for the loop (SM7), and is
 			// named, its request_id kept, as any answer is.
 			call := classifyRound(callerCtx, runCtx, err, sent.Load(), meta, chatStream, usageSeen)
 			call.AnswerID = headerRequestID(meta)
@@ -1449,6 +1456,9 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 		case toolloop.SM5, toolloop.SM7:
 			lf.code, lf.status, lf.noRetry = "E11", http.StatusBadGateway, true
 			lf.env = codedEnvelope("api_error", codeInvalidSealedResponse, "a model response could not be read, opened or verified")
+			if errors.Is(roundErr, toolloop.ErrProviderError) {
+				lf.env = codedEnvelope("api_error", codeProviderError, "the model's provider reported an error; the answer is not complete")
+			}
 			if lf.call != nil {
 				lf.requestID = lf.call.AnswerID
 			}
