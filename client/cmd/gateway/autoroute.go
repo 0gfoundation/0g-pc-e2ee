@@ -661,6 +661,8 @@ func sealingFor(req wire.Request, size int) string {
 	}
 	_ = json.Unmarshal(req["tools"], &tools)
 	for _, t := range tools {
+		// Not 0g:datetime: the router has no such tool, so it has nothing to
+		// refuse, and only a sealed request gets the tool (the gateway's loop).
 		switch t.Type {
 		case "0g:web_search", "0g:web_fetch", "openrouter:web_fetch":
 			return "avoid"

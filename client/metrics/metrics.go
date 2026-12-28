@@ -577,6 +577,7 @@ const (
 	ToolKindWebSearch = "web-search"
 	ToolKindWebFetch  = "web-fetch"
 	ToolKindFileParse = "file-parse"
+	ToolKindDatetime  = "datetime" // answered by the gateway itself: only in tool_loop_calls_total
 
 	// outcome of one tool call (tool_loop_calls_total).
 	ToolCallSuccess     = "success"
@@ -618,6 +619,7 @@ const (
 var (
 	toolKinds       = labelSet(ToolKindModel, ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
 	toolOnlyKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
+	toolCallKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse, ToolKindDatetime)
 	toolOutcomes    = labelSet(ToolCallSuccess, ToolCallToolError, ToolCallLinkRefused, ToolCallPageUnread, ToolCallBusy, ToolCallFailed)
 	toolResults     = labelSet(ToolLoopCompleted, ToolLoopFailedResult, ToolLoopClientGone, ToolLoopPlaintext, ToolLoopShedResult, ToolLoopRejected, ToolLoopMisconfigured)
 	toolCharges     = labelSet(ToolChargeCharged, ToolChargeMaybe)
@@ -665,7 +667,7 @@ func ToolResponseRefusal(tool, reason string) {
 var (
 	toolLoopCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_calls_total",
-		Help: "Tool calls the tool loop made, by tool (web-search|web-fetch|file-parse), outcome " +
+		Help: "Tool calls the tool loop made, by tool (web-search|web-fetch|file-parse|datetime), outcome " +
 			"(success|tool_error|link_refused|page_unread|busy|failed) and model round (0 for files).",
 	}, []string{"tool", "outcome", "round"})
 	toolLoopResults = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -702,7 +704,7 @@ var (
 
 // ToolLoopCall counts one tool call of the loop.
 func ToolLoopCall(tool, outcome string, round int) {
-	toolLoopCalls.WithLabelValues(inSet(toolOnlyKinds, tool), inSet(toolOutcomes, outcome), roundLabel(round)).Inc()
+	toolLoopCalls.WithLabelValues(inSet(toolCallKinds, tool), inSet(toolOutcomes, outcome), roundLabel(round)).Inc()
 }
 
 // ToolLoopResult counts one loop request as it ends (design v3 L7): its

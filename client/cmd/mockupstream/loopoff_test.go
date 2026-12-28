@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 )
 
 // volatileField matches the fields of an answer that differ from one run to
@@ -33,7 +34,7 @@ var volatileHex = regexp.MustCompile(`[0-9a-fA-F]{32,}`)
 // A sealed request that does not list a 0g tool is answered with the loop on
 // exactly as with the loop off (design v3 8.1), tested where the loop can
 // run: verifying clients, the tool rows built. Each case is sent with the loop
-// off twice and on once, with Web Search and with Web Fetch too: every field but those volatileField names must match
+// off twice and on once, with Web Search and with every tool: every field but those volatileField names must match
 // between the two runs off (else the list is wrong) and between off and on:
 // the status, every header, every field of the body and of each stream line,
 // what the provider received (the fixture's x_mock_received), and the calls
@@ -71,6 +72,7 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 		{"chat caller tool called", endpoint.Chat.Path, chatBody(`MOCKTOOL 1 lookup {"q":"x"}`, fn), nil, nil},
 		{"chat caller tool called stream", endpoint.Chat.Path, chatBody(`MOCKTOOL 1 lookup {"q":"x"}`, fn+`,"stream":true`), nil, nil},
 		{"chat caller web_search function", endpoint.Chat.Path, chatBody("hello", `,"tools":[{"type":"function","function":{"name":"web_search"}}]`), nil, nil},
+		{"chat openrouter datetime", endpoint.Chat.Path, chatBody("hello", `,"tools":[{"type":"openrouter:datetime"}]`), nil, nil},
 		{"chat openrouter web_search", endpoint.Chat.Path, chatBody("hello", `,"tools":[{"type":"openrouter:web_search"}]`), nil, nil},
 		{"chat web plugin", endpoint.Chat.Path, chatBody("hello", `,"plugins":[{"id":"web"}]`), nil, nil},
 		{"chat empty tools", endpoint.Chat.Path, chatBody("hello", `,"tools":[]`), nil, nil},
@@ -174,7 +176,8 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 	}
 	for _, tc := range cases {
 		check(tc.name, tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{})
-		check(tc.name+"/both tools", tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{on: webTools()})
+		check(tc.name+"/every tool", tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{on: map[string]bool{
+			toolloop.NameWebSearch: true, toolloop.NameWebFetch: true, toolloop.NameDatetime: true}})
 	}
 
 	// A caller that sent preferred is not refused for a tool that is not on,
@@ -195,6 +198,7 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 		name, tools, unavailable string
 	}{
 		{"web_fetch not on", `,"tools":[{"type":"0g:web_fetch"}]`, ""},
+		{"datetime not on", `,"tools":[{"type":"0g:datetime"}]`, ""},
 		{"openrouter web_fetch not on", `,"tools":[{"type":"openrouter:web_fetch"}]`, ""},
 		{"web_search on, web_fetch not", `,"tools":[{"type":"0g:web_search"},{"type":"0g:web_fetch"}]`, ""},
 		{"loop cannot run", searchTool, "no -attest"},

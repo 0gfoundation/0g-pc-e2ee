@@ -21,6 +21,9 @@ const (
 	// OpenRouter's takes its options under "parameters"; either spelling may.
 	WebFetchType           = "0g:web_fetch"
 	OpenRouterWebFetchType = "openrouter:web_fetch"
+	// DatetimeType is the datetime tool's only spelling. The router has no such
+	// tool.
+	DatetimeType = "0g:datetime"
 
 	webSearchDefaultUses = 1
 	webSearchMaxUses     = 5
@@ -41,6 +44,7 @@ const (
 const (
 	NameWebSearch = "web_search"
 	NameWebFetch  = "web_fetch"
+	NameDatetime  = "datetime"
 )
 
 // The function tools the model sees in place of the server tools, described as
@@ -49,35 +53,45 @@ const (
 const (
 	webSearchFunction = "web_search"
 	webFetchFunction  = "web_fetch"
+	// Not "datetime", which a caller's own function is likelier to be named.
+	datetimeFunction = "current_datetime"
 
 	webSearchDescription = "Search the web for current information. Call it when the answer depends on recent events, live or changing data, or facts you are not sure of; do not call it for questions you can answer reliably on your own."
 	// The router's, less "or one linked from a page you fetched": the gateway
 	// fetches only links the user gave or a search found (contract v2 §5.3,
 	// §5.4).
 	webFetchDescription = "Fetch a web page by URL and return its text. Call it when the answer needs the content of a specific page: one the user gave, or one a search found."
+	datetimeDescription = "Get the current date and time. Call it when the answer depends on what day or time it is now."
 )
 
 var (
 	webSearchParameters = json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"A concise web search query"}},"required":["query"]}`)
 	webFetchParameters  = json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","description":"The http or https URL of the page"}},"required":["url"]}`)
+	datetimeParameters  = json.RawMessage(`{"type":"object","properties":{}}`)
 )
 
 // spec is what the caller's server-tool entries ask for. A nil member is a
 // tool the request did not list.
 type spec struct {
-	search *searchSpec
-	fetch  *fetchSpec
+	search   *searchSpec
+	fetch    *fetchSpec
+	datetime *datetimeSpec
 }
 
-func (s spec) any() bool { return s.search != nil || s.fetch != nil }
+func (s spec) any() bool { return s.search != nil || s.fetch != nil || s.datetime != nil }
+
+// names are the tools s lists, as ListedTools has them.
+func (s spec) names() map[string]bool {
+	return map[string]bool{NameWebSearch: s.search != nil, NameWebFetch: s.fetch != nil, NameDatetime: s.datetime != nil}
+}
 
 type searchSpec struct {
 	maxUses int
 }
 
 // ListedTools reports which server tools req's `tools` lists, by name
-// (NameWebSearch, NameWebFetch), in any spelling the router reads: the loop's
-// trigger, and what a gateway with some tool on, but not that one, refuses
+// (NameWebSearch, NameWebFetch, NameDatetime), in any spelling the loop reads:
+// its trigger, and what a gateway with some tool on, but not that one, refuses
 // (design v3 K6; with no tool on, nothing is refused, K6a). A `tools` that is
 // not a list lists none.
 //
@@ -153,6 +167,8 @@ func serverTool(raw json.RawMessage) string {
 		return NameWebSearch
 	case WebFetchType, OpenRouterWebFetchType:
 		return NameWebFetch
+	case DatetimeType:
+		return NameDatetime
 	}
 	return ""
 }
@@ -160,12 +176,12 @@ func serverTool(raw json.RawMessage) string {
 // extractTools removes every server-tool entry from the conversation's `tools`
 // and reads their options: of web_search's a later entry's readable max_uses
 // replaces an earlier one's, of web_fetch's the last entry is the one read, as
-// on the router. When they were the only tools, `tools` and `tool_choice` go
-// too, so the model sees a plain request.
+// on the router; of datetime's the last too. When they were the only tools,
+// `tools` and `tool_choice` go too, so the model sees a plain request.
 //
 // A caller tool already named as one of the function tools that take their
 // place is refused (nameTaken; contract v2 §5.3, design v3 K12, E8a): the loop
-// could not tell its calls from the model's searches and fetches. The router
+// could not tell its calls from the model's calls of the loop's tools. The router
 // drops the server tool instead; a sealed request is refused, in the router's
 // words.
 //
@@ -175,9 +191,11 @@ func serverTool(raw json.RawMessage) string {
 func (c *conversation) extractTools() (spec, error) {
 	var s spec
 	raw := c.members["tools"]
-	searchUses := webSearchDefaultUses
+	searchUses, zone := webSearchDefaultUses, ""
 	eachEntry(raw, func(t json.RawMessage) {
 		switch serverTool(t) {
+		case NameDatetime:
+			s.datetime, zone = &datetimeSpec{}, zoneOption(t)
 		case NameWebFetch:
 			s.fetch = parseFetchOptions(t)
 		case NameWebSearch:
@@ -202,14 +220,18 @@ func (c *conversation) extractTools() (spec, error) {
 	if s.search != nil {
 		s.search.maxUses = min(max(searchUses, 1), webSearchMaxUses)
 	}
-	taken := ""
+	if s.datetime != nil {
+		// Once, not for each entry: it may read a file.
+		s.datetime.zone = loadZone(zone)
+	}
+	listed, taken := s.names(), ""
 	kept := append(make(json.RawMessage, 0, len(raw)+1), '[')
 	eachEntry(raw, func(t json.RawMessage) {
 		if serverTool(t) != "" {
 			return
 		}
 		if taken == "" {
-			taken = nameTaken(t, s.search != nil, s.fetch != nil)
+			taken = nameTaken(t, listed)
 		}
 		if len(kept) > 1 {
 			kept = append(kept, ',')
@@ -233,14 +255,15 @@ func nameConflict(name string) *Refusal {
 		Message: fmt.Sprintf("a caller tool is already named %q", name)}
 }
 
-// nameTaken is which function tool of the loop's, of those listed (search,
-// fetch), a caller's entry is already named as, by its name or its
-// function.name, or "" (design v3 K12). For web_search it is the router's check
+// nameTaken is which function tool of the loop's, of the server tools listed, a
+// caller's entry is already named as, by its name or its function.name, or ""
+// (design v3 K12). For web_search it is the router's check
 // (webSearchProbeBody), which takes an entry its struct does not read for one
 // with no name; with web_fetch listed the names of such an entry are read too,
-// for either tool. Either of the two names is enough: the router's
+// for either tool. datetime, which the router does not have, reads them always.
+// Either of the two names is enough: the router's
 // webFetchConversation looks at function.name alone when there is one.
-func nameTaken(raw json.RawMessage, search, fetch bool) string {
+func nameTaken(raw json.RawMessage, listed map[string]bool) string {
 	var n struct {
 		Name     string `json:"name"`
 		Function struct {
@@ -249,11 +272,14 @@ func nameTaken(raw json.RawMessage, search, fetch bool) string {
 	}
 	// What does not fit the struct is left out; the names that do are read.
 	err := json.Unmarshal(raw, &n)
+	named := func(f string) bool { return n.Name == f || n.Function.Name == f }
 	switch {
-	case fetch && (n.Name == webFetchFunction || n.Function.Name == webFetchFunction):
+	case listed[NameWebFetch] && named(webFetchFunction):
 		return webFetchFunction
-	case search && (err == nil || fetch) && (n.Name == webSearchFunction || n.Function.Name == webSearchFunction):
+	case listed[NameWebSearch] && (err == nil || listed[NameWebFetch]) && named(webSearchFunction):
 		return webSearchFunction
+	case listed[NameDatetime] && named(datetimeFunction):
+		return datetimeFunction
 	}
 	return ""
 }
@@ -293,22 +319,14 @@ func Check(req wire.Request) error {
 	// What extractTools decides, read one entry at a time: first which server
 	// tools are listed (a list that is not one, or is empty, has none), then
 	// whether a caller entry is already named as one of theirs.
-	search, fetch := false, false
-	eachEntry(req["tools"], func(t json.RawMessage) {
-		switch serverTool(t) {
-		case NameWebSearch:
-			search = true
-		case NameWebFetch:
-			fetch = true
-		}
-	})
-	if !search && !fetch {
+	listed := ListedTools(req["tools"])
+	if len(listed) == 0 {
 		return nil
 	}
 	taken := ""
 	eachEntry(req["tools"], func(t json.RawMessage) {
 		if taken == "" && serverTool(t) == "" {
-			taken = nameTaken(t, search, fetch)
+			taken = nameTaken(t, listed)
 		}
 	})
 	if taken != "" {

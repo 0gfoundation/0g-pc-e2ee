@@ -32,7 +32,7 @@
 //	    -sealed-model mock-model -plain-model plain-model
 //
 // -tools-on names a gateway running with server tools on, and -tools which
-// (by -seal-models name: web_search, web_fetch). A case marked loop (a sealed
+// (by -seal-models name: web_search, web_fetch, datetime). A case marked loop (a sealed
 // request listing a server tool) runs the tool loop there and may differ from
 // the baseline, but its answer is still checked (checkLoop): a 500, a 200 with
 // no x_0g_trace or with an X-Provider, or an error with no code fails it, and so does a run in
@@ -576,7 +576,7 @@ func checkTools(s string) (map[string]bool, error) {
 			continue
 		}
 		if !known[n] {
-			return nil, fmt.Errorf("-tools: %q is no server tool (web_search, web_fetch)", n)
+			return nil, fmt.Errorf("-tools: %q is no server tool (web_search, web_fetch, datetime)", n)
 		}
 		out[n] = true
 	}
@@ -589,6 +589,7 @@ var serverToolNames = map[string]string{
 	"0g:web_search":        "web_search",
 	"0g:web_fetch":         "web_fetch",
 	"openrouter:web_fetch": "web_fetch",
+	"0g:datetime":          "datetime",
 }
 
 // checkNotEnabled says what is wrong with an answer that must be the

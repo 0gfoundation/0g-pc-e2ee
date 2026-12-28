@@ -441,11 +441,11 @@ services:
       # Server tools are turned on HERE and nowhere else, by name: the entry
       # tool:web_search, beside the chat models it is for, runs Web Search in the
       # gateway's tool loop for sealed chat and messages requests, and
-      # tool:web_fetch Web Fetch; the first release is Web Search alone, so no
-      # environment has the second. tool:file_parse and tool:* (all three) fail
-      # startup until file parsing is in the build (design v3 K1a), as do a
-      # tool: entry naming no tool and one beside no chat or messages model
-      # (cloud-gateway.md §5.5). "*" turns on no tool, nor does any other setting
+      # tool:web_fetch Web Fetch, which no environment has in the first release;
+      # tool:datetime tells the model the date and time, with no provider.
+      # tool:file_parse and tool:* (every tool) fail startup until file parsing
+      # is in the build (design v3 K1a), as do a tool: entry naming no tool and
+      # one beside no chat or messages model (cloud-gateway.md §5.5). "*" turns on no tool, nor does any other setting
       # (the ZG_GATEWAY_TOOL_LOOP_* and ZG_GATEWAY_FILE_CACHE_* below only size
       # the loop).
       - "ZG_GATEWAY_SEAL_MODELS=${ZG_GATEWAY_SEAL_MODELS-0gm-1.0-35b-a3b}"

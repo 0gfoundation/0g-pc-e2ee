@@ -237,12 +237,16 @@ func (c *conversation) addFunctionTools(f Format, s spec) {
 	if s.search != nil {
 		c.tools.tail = append(c.tools.tail, functionToolDef(f, webSearchFunction, webSearchDescription, webSearchParameters))
 	}
+	if s.datetime != nil {
+		c.tools.tail = append(c.tools.tail, functionToolDef(f, datetimeFunction, datetimeDescription, datetimeParameters))
+	}
 }
 
 // isLoopTool reports whether name is one of the function tools this request's
 // loop declared.
 func (s spec) isLoopTool(name string) bool {
-	return name == webSearchFunction && s.search != nil || name == webFetchFunction && s.fetch != nil
+	return name == webSearchFunction && s.search != nil || name == webFetchFunction && s.fetch != nil ||
+		name == datetimeFunction && s.datetime != nil
 }
 
 // round is the conversation as one model round's request: streamed or not as
@@ -271,14 +275,17 @@ func (c *conversation) round(stream bool) (wire.Request, error) {
 // call is one call of a loop tool in a model round.
 type call struct {
 	id, name string
-	arg      string // the query or the url; "" when missing or malformed
+	arg      string // the query or the url; "" when missing or malformed. datetime takes none
 }
 
 // parseRound returns the calls of the loop's tools in a model answer, and the
 // assistant turn to append when there are any: the answer with the caller's
 // own tool calls left out (they are dropped for this round; the model makes
 // them again later if it still needs them, contract v2 §5.3). F1: only a call
-// with a name is a call (an upstream may send an empty tool_calls entry).
+// with a name is a call (an upstream may send an empty tool_calls entry). A kept
+// call whose arguments are not an object, as the empty ones a model may write for
+// a function that takes none, has {} in the turn: an engine that parses the
+// history's calls refuses the round otherwise.
 func parseRound(f Format, s spec, resp map[string]any) ([]call, map[string]any) {
 	var calls []call
 	if f == FormatAnthropic {
@@ -292,8 +299,13 @@ func parseRound(f Format, s spec, resp map[string]any) ([]call, map[string]any) 
 					continue
 				}
 				id, _ := bm["id"].(string)
-				in, _ := bm["input"].(map[string]any)
+				in, ok := bm["input"].(map[string]any)
 				calls = append(calls, call{id: id, name: name, arg: callArg(name, in)})
+				if !ok {
+					bm = maps.Clone(bm)
+					bm["input"] = map[string]any{}
+					b = bm
+				}
 			}
 			kept = append(kept, b)
 		}
@@ -320,6 +332,11 @@ func parseRound(f Format, s spec, resp map[string]any) ([]call, map[string]any) 
 			_ = json.Unmarshal([]byte(a), &in)
 		}
 		calls = append(calls, call{id: id, name: name, arg: callArg(name, in)})
+		if in == nil {
+			fn, tm = maps.Clone(fn), maps.Clone(tm)
+			fn["arguments"], tm["function"] = "{}", fn
+			tc = tm
+		}
 		kept = append(kept, tc)
 	}
 	// The fields a request message may carry, the reasoning ones included

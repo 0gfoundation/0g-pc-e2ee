@@ -711,6 +711,7 @@ func TestSealingFor(t *testing.T) {
 		`{"attachments":[{"file_id":"f1"}]}`:          "avoid",
 		`{"tools":[{"type":"0g:web_search"}]}`:        "avoid",
 		`{"tools":[{"type":"openrouter:web_fetch"}]}`: "avoid",
+		`{"tools":[{"type":"0g:datetime"}]}`:          "any",
 		// Inline file parts: the router cannot read them once sealed.
 		`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AA=="}}]}]}`: "avoid",
 		`{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AA=="}}]}]}`:                            "avoid",

@@ -801,6 +801,8 @@ func TestToolLoopRefusals(t *testing.T) {
 	}{
 		{"K6 web_fetch", chatBody("hi", `,"tools":[{"type":"0g:web_search"},{"type":"0g:web_fetch"}]`), loopOpts{}, 501, "tools_not_enabled", "false", "rejected"},
 		{"K6 openrouter web_fetch", chatBody("hi", `,"tools":[{"type":"openrouter:web_fetch"}]`), loopOpts{}, 501, "tools_not_enabled", "false", "rejected"},
+		{"K6 datetime", chatBody("hi", `,"tools":[{"type":"0g:web_search"},{"type":"0g:datetime"}]`), loopOpts{}, 501, "tools_not_enabled", "false", "rejected"},
+		{"K19 unavailable, datetime", chatBody("hi", datetimeTool), loopOpts{on: map[string]bool{toolloop.NameDatetime: true}, unavailable: "no -attest"}, 501, "tools_not_enabled", "false", "misconfigured"},
 		{"K19 unavailable", chatBody("hi", searchTool), loopOpts{unavailable: "no -attest"}, 501, "tools_not_enabled", "false", "misconfigured"},
 		{"K14b n", chatBody("hi", searchTool+`,"n":2`), loopOpts{}, 400, "invalid_n", "", "rejected"},
 		{"K14b n stream", chatBody("hi", searchTool+`,"n":3,"stream":true`), loopOpts{}, 400, "invalid_n", "", "rejected"},
@@ -852,8 +854,9 @@ func TestToolLoopRefusals(t *testing.T) {
 	if n := len(tp.to("/v1/tools/run")); n != 0 {
 		t.Errorf("no loop: %d tool runs", n)
 	}
-	// K7: a file part beside web_search is refused as without the loop.
-	gw, tp = loopGateway(t, loopOpts{})
+	// K7: a file part beside web_search is refused as without the loop, where
+	// the loop cannot run too.
+	gw, tp = loopGateway(t, loopOpts{unavailable: "no -attest"})
 	file := `{"model":"mock-model","messages":[{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AAAA"}}]}]` + searchTool + `}`
 	resp, raw := post(t, gw, endpoint.Chat.Path, file)
 	if e, _ := decode(t, raw)["error"].(map[string]any); resp.StatusCode != 400 || e["code"] != "sealed_request_file_part" || len(tp.all()) != 0 {
