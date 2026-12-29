@@ -81,6 +81,9 @@
 # Common flags:
 #   --dry-run        show the Cloudflare changes without applying them
 #   --yes            do not prompt for confirmation
+#   --ignore-teetls-readiness
+#                    emergency switch/failover/rollback only. Still require
+#                    on-chain readiness, with no fallback to /healthz.
 #   --probe-url URL  health-check the *target* side directly before switching
 #                    (must return HTTP 200; see blue-green.md for how to obtain one)
 #   --no-verify      skip the post-switch public /healthz check + auto-rollback
@@ -755,7 +758,7 @@ gate_target() { # target-side
         # booting answers 000, and a single early probe would miss the 404 entirely and
         # then burn the whole window on an image that was never going to serve it.
         # A 503 is different — the route exists and says not-ready, a real verdict.
-        if [ -n "$PROBE_URL" ]; then break; fi   # operator chose this URL; respect it
+        if [ -n "$PROBE_URL" ] || [ "$IGNORE_TEETLS_READINESS" = 1 ]; then break; fi
         # Fall back ONCE. The immediate retry below skips the interval on purpose, so
         # re-entering this arm every attempt would spend the whole PROBE_RETRIES budget
         # in a tight loop — the ~5min window collapsing into about a second, and the
@@ -1114,10 +1117,12 @@ usage() {
 # ---------------------------------------------------------------------------
 # Arg parsing
 # ---------------------------------------------------------------------------
+IGNORE_TEETLS_READINESS=0
 POSITIONAL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)   DRY_RUN=1 ;;
+    --ignore-teetls-readiness) IGNORE_TEETLS_READINESS=1 ;;
     --yes|-y)    ASSUME_YES=1 ;;
     --no-verify) NO_VERIFY=1 ;;
     --probe-url) PROBE_URL="${2:?--probe-url needs a URL}"; shift ;;
@@ -1130,6 +1135,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+readonly IGNORE_TEETLS_READINESS
 set -- "${POSITIONAL[@]:-}"
 
 # Load config from an env file before resolving defaults. Precedence:
@@ -1187,6 +1193,18 @@ need curl; need jq
 : "${CF_API_TOKEN:?set CF_API_TOKEN (Cloudflare token for ${CF_ZONE}); put it in ${SECRETS_ENV} or export it}"
 
 cmd="${1:-status}"
+if [ "$IGNORE_TEETLS_READINESS" = 1 ]; then
+  case "$cmd" in
+    switch|failover|rollback) ;;
+    *) die "--ignore-teetls-readiness requires switch, failover or rollback" ;;
+  esac
+  if [ -n "$PROBE_URL" ] || [ "$PROBE_PATH" != /readyz ]; then
+    die "--ignore-teetls-readiness requires the default readiness probe"
+  fi
+  [ "$NO_VERIFY" = 0 ] || die "--ignore-teetls-readiness cannot be combined with --no-verify"
+  PROBE_PATH='/readyz?ignore_teetls=1'
+  warn "emergency cutover: ignoring TeeTLS readiness only; on-chain readiness is still required"
+fi
 case "$cmd" in
   status)   cmd_status ;;
   setup)    cmd_setup "${2:-}" ;;

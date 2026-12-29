@@ -57,6 +57,16 @@ func TestParseOSImages(t *testing.T) {
 	}
 }
 
+// The shared decoder must not tighten the existing OS-image file format.
+func TestParseOSImagesAcceptsPaddedUppercase(t *testing.T) {
+	regValue := " " + strings.ToUpper(reg(0xab)) + " "
+	raw := `{"images":[{"name":"legacy","mrtd":"` + regValue + `","rtmr1":"` + regValue + `","rtmr2":"` + regValue + `"}]}`
+	imgs, err := ParseOSImages([]byte(raw))
+	if err != nil || len(imgs) != 1 || imgs[0].BootChain.MRTD[0] != 0xab {
+		t.Fatalf("legacy OS-image formatting: %v, %v", imgs, err)
+	}
+}
+
 func TestParseOSImages_Rejects(t *testing.T) {
 	full := func(name, mrtd, rtmr1, rtmr2 string) string {
 		return `{"images":[{"name":"` + name + `","mrtd":"` + mrtd +

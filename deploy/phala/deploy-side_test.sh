@@ -251,6 +251,7 @@ app="${host%%-443s.*}"; base="${host#*-443s.}"
 cluster="$(cat "$S/cluster" 2>/dev/null || echo in1.phala.network)"
 [ "$base" = "$cluster" ] || { [ -n "$wfmt" ] && printf 000; exit 0; }
 case "$path" in
+  '/readyz?ignore_teetls=1') printf '%s' "$(cat "$S/chain_readyz" 2>/dev/null || echo 200)" ;;
   /readyz) printf '%s' "$(cat "$S/readyz" 2>/dev/null || echo 200)" ;;
   /v1/gateway/identity)
     jq -n --arg a "$app" --arg r "$(cat "$S/release" 2>/dev/null || true)" \
@@ -289,6 +290,8 @@ cat >"$COMPOSE" <<'EOF'
 services:
   gateway:
     image: ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    environment:
+      - "ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}"
   cvm-identity:
     image: ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 EOF
@@ -587,6 +590,32 @@ fresh; EXTRA_ENV=(CVM_REQUIRED_KEYS=ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_GATEWAY_
 run b --compose "$COMPOSE" --dry-run
 expect_err "…and refused once required" "ZG_GATEWAY_CLIENT_IP_KEY is required"
 
+# Discovery depends on the staging switch, never a secret or a local policy.
+tee_env=(TEETLS_STAGING=1 "TEETLS_SEAL_MODELS=test-a,test-b" CVM_ENV_ZG_GATEWAY_SEAL_MODELS=existing)
+fresh; EXTRA_ENV=("${tee_env[@]}")
+run b --compose "$COMPOSE" --dry-run
+expect_err "TeeTLS refuses mainnet" "restricted to staging"
+fresh; EXTRA_ENV=(CVM_SECRET_ENV="ZG_GATEWAY_TEETLS=true")
+run b --compose "$COMPOSE" --dry-run
+expect_err "secrets alone do not enable TeeTLS" "already set"
+sed '/ZG_GATEWAY_TEETLS/d' "$COMPOSE" > "$WORK/old.yml"
+cat >> "$WORK/old.yml" <<'EOF'
+    environment:
+      - "ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}"
+EOF
+fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging)
+run b --compose "$WORK/old.yml" --dry-run
+expect_err "TeeTLS requires the switch on gateway itself" "does not forward ZG_GATEWAY_TEETLS"
+fresh; EXTRA_ENV=(REGISTRY_ENV=staging)
+run b --compose "$WORK/old.yml" --dry-run
+expect_rc "old release still works without TeeTLS" 0
+fresh; EXTRA_ENV=("${tee_env[@]}" REGISTRY_ENV=staging)
+run b --compose "$COMPOSE" --yes
+expect_rc "TeeTLS staging opt-in" 0
+check "TeeTLS preserves existing models" grep -qx "ZG_GATEWAY_SEAL_MODELS='existing,test-a,test-b'" "$S/deploy.env"
+check "TeeTLS discovery enabled" grep -qx "ZG_GATEWAY_TEETLS='true'" "$S/deploy.env"
+check_not "no policy required" grep -q TEETLS_POLICY "$S/deploy.env"
+
 fresh; EXTRA_ENV=(PHALA_INSTANCE_TYPE=CHANGEME CVM_ENV_ZG_GATEWAY_ROUTER_URL=CHANGEME)
 run b --compose "$COMPOSE" --dry-run
 expect_err "refuses placeholders, naming each" "still CHANGEME in the config: PHALA_INSTANCE_TYPE CVM_ENV_ZG_GATEWAY_ROUTER_URL"
@@ -689,10 +718,11 @@ expect_rc "creates side b and waits for it" 0
 check "prints app_id and url on stdout" \
   [ "$OUT" = $'app_id='"$NEW_APP"$'\nurl=https://'"$NEW_APP"'-443s.'"$BASE" ]
 check "the env file has exactly the fixed keys, the CVM_ENV_ ones by name, then CVM_SECRET_ENV's" \
-  [ "$(cut -d= -f1 "$S/deploy.env" | tr '\n' ' ')" = "DOMAIN DELEGATION_ZONE DNS_SETUP_MODE CLOUDFLARE_API_TOKEN ZG_PROM_ENV ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD GOMEMLIMIT ZG_GATEWAY_NETWORK ZG_GATEWAY_ROUTER_URL " ]
+  [ "$(cut -d= -f1 "$S/deploy.env" | tr '\n' ' ')" = "DOMAIN DELEGATION_ZONE DNS_SETUP_MODE ZG_GATEWAY_TEETLS CLOUDFLARE_API_TOKEN ZG_PROM_ENV ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD GOMEMLIMIT ZG_GATEWAY_NETWORK ZG_GATEWAY_ROUTER_URL " ]
 check "DELEGATION_ZONE is the side's sub-zone" grep -qx "DELEGATION_ZONE='b.${DZ}'" "$S/deploy.env"
 check "a CVM_SECRET_ENV value reaches the env file" grep -qx "ZG_GATEWAY_ROUTER_URL='https://hidden.test'" "$S/deploy.env"
 check_not "…and is never printed" grep -q hidden.test <<<"$ERR$OUT"
+check "TeeTLS discovery defaults off" grep -qx "ZG_GATEWAY_TEETLS='false'" "$S/deploy.env"
 check "DNS_SETUP_MODE is print" grep -qx "DNS_SETUP_MODE='print'" "$S/deploy.env"
 check "a value with # and a space survives, quoted" grep -qx "ZG_PROM_REMOTE_WRITE_PASSWORD='p#ss word'" "$S/deploy.env"
 check_not "ACME_STAGING is not passed" grep -q ACME_STAGING "$S/deploy.env"
@@ -778,6 +808,20 @@ check "…and the side is found there" [ "$OUT" = $'app_id='"$NEW_APP"$'\nurl=ht
 fresh; echo 503 >"$S/readyz"
 run b --compose "$COMPOSE" --yes
 expect_err "fails when /readyz never answers 200" "/readyz answered 503"
+
+fresh; echo 503 >"$S/readyz"
+run b --compose "$COMPOSE" --yes --ignore-teetls-readiness
+expect_rc "emergency deployment can proceed with only chain readiness" 0
+check "emergency probe is explicit" err_has "ignoring TeeTLS readiness only"
+check_not "probe override never enters the CVM" grep -qF "ignore_teetls" "$S/deploy.env"
+
+fresh; echo 503 >"$S/chain_readyz"
+run b --compose "$COMPOSE" --yes --ignore-teetls-readiness
+expect_err "emergency deployment still requires on-chain readiness" "/readyz?ignore_teetls=1 answered 503"
+
+fresh; touch "$S/untrusted"
+run b --compose "$COMPOSE" --yes --ignore-teetls-readiness
+expect_err "emergency deployment still checks the certificate" "no valid certificate"
 
 fresh; touch "$S/untrusted"
 run b --compose "$COMPOSE" --yes
@@ -962,7 +1006,7 @@ check_not "…so production's spent budget is no warning" err_has "warn: Let's E
 # key must be one the scripts read, so a typo does not silently fall back to a
 # default.
 SECRET_KEYS=" CF_API_TOKEN CLOUDFLARE_API_TOKEN ZG_PROM_REMOTE_WRITE_URL ZG_PROM_REMOTE_WRITE_USERNAME ZG_PROM_REMOTE_WRITE_PASSWORD PHALA_CLOUD_API_KEY SMOKE_API_KEY CVM_SECRET_ENV CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY CVM_ENV_ZG_LOG_PUSH_URL CVM_ENV_ZG_LOG_PUSH_TOKEN "
-KNOWN_KEYS=" CVM_REQUIRED_KEYS REGISTRY_ENV DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
+KNOWN_KEYS=" TEETLS_STAGING TEETLS_SEAL_MODELS CVM_REQUIRED_KEYS REGISTRY_ENV DOMAIN CF_ZONE DELEGATION_ZONE PLATFORM_BASE PLATFORM_BASE_COLD CVM_NAME_PREFIX PHALA_INSTANCE_TYPE PHALA_NODE_ID PHALA_NODE_ID_COLD PHALA_OS_IMAGE ZG_PROM_ENV SMOKE_SEALED_MODEL SMOKE_PLAIN_MODEL "
 for f in "$HERE"/env/*.env; do
   name="env/$(basename "$f")"
   keys="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\?\([A-Za-z_][A-Za-z0-9_]*\)=.*/\2/p' "$f")"

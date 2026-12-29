@@ -22,9 +22,10 @@ import (
 // slRouter answers route previews as the 0G Router does: the best 4 of ranked that
 // X-0G-Provider-Block does not name, and a 403 when that leaves nobody.
 type slRouter struct {
-	ranked  []string
-	quotes  string // where every provider's quote is, when one is wanted
-	transit string
+	vendorAddress string
+	ranked        []string
+	quotes        string // where every provider's quote is, when one is wanted
+	transit       string
 	// again answers every preview after the first, when set.
 	again http.HandlerFunc
 	// blocks is the block list of each preview.
@@ -41,7 +42,12 @@ func (s *slRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := previewResponse{Object: "routing.preview", ServiceType: "chatbot", EncryptedTransit: s.transit}
 	for _, a := range s.ranked {
 		if len(resp.Providers) < 4 && !slices.Contains(strings.Split(block, ","), a) {
-			resp.Providers = append(resp.Providers, previewProvider{Address: a, CanonicalID: "m", Endpoint: s.quotes, ModelID: "m"})
+			p := previewProvider{Address: a, CanonicalID: "m", Endpoint: s.quotes, ModelID: "m"}
+			if s.vendorAddress != "" && a == s.vendorAddress {
+				id := "alpha"
+				p.ProviderIdentity = &id
+			}
+			resp.Providers = append(resp.Providers, p)
 		}
 	}
 	if len(resp.Providers) == 0 {
@@ -233,6 +239,7 @@ func TestSealable_SupplyLinesStandWhenAskingAgainFails(t *testing.T) {
 // be read for may be one that can.
 func TestNoneSealable(t *testing.T) {
 	line, spml, tee := slAddr("00000000", 1), slAddr("5", 1), slAddr("7", 1)
+	disabled := testLine(t).Address
 	r := slNew(t, &slRouter{})
 	unread := newOnChainRouter(&stubRegistry{err: errors.New("rpc down")}, true)
 	for _, tc := range []struct {
@@ -242,6 +249,10 @@ func TestNoneSealable(t *testing.T) {
 	}{
 		{r, []string{spml}, true},
 		{r, []string{line, spml}, true},
+		{r, []string{disabled}, true},
+		{r, []string{disabled, line, spml}, true},
+		{r, []string{disabled, tee}, false},
+		{r, []string{"0x00000001bad"}, false},
 		{r, []string{spml, tee}, false},
 		{r, []string{"0xp"}, false},
 		{r, nil, false},

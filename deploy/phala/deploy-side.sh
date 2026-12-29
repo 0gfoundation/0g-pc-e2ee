@@ -117,6 +117,9 @@
 # Flags:
 #   --compose PATH   the release's docker-compose.release.yml (required)
 #   --release TAG    the release it came from; checked against matched_release
+#   --ignore-teetls-readiness
+#                    emergency only: still require on-chain readiness and all
+#                    other gates. Repeat this flag separately when switching.
 #   --dry-run        run the preflight and print what would be created
 #   --yes            do not prompt for confirmation
 #   --env-file PATH  load config from PATH instead of ./deploy.env next to this script
@@ -553,6 +556,11 @@ write_env() { # path
   emit DOMAIN "$DOMAIN"
   emit DELEGATION_ZONE "${SIDE}.${DELEGATION_ZONE}"
   emit DNS_SETUP_MODE print
+  if [ "${TEETLS_STAGING:-0}" = 1 ]; then
+    emit ZG_GATEWAY_TEETLS true
+  else
+    emit ZG_GATEWAY_TEETLS false
+  fi
   emit CLOUDFLARE_API_TOKEN "$CLOUDFLARE_API_TOKEN"
   emit ZG_PROM_ENV "$ZG_PROM_ENV"
   emit ZG_PROM_REMOTE_WRITE_URL "$ZG_PROM_REMOTE_WRITE_URL"
@@ -652,11 +660,11 @@ check_ready() {
   [ -n "$base" ] || stop "side ${SIDE}'s serving CNAME is no longer _.<cluster>: ${raw}"
   host="${APP_ID}-443s.${base}"
   side_cert_ok "$host" || { echo "no valid certificate for ${DOMAIN} at ${host} yet"; return 1; }
-  code="$(http_status "https://${host}/readyz")"
+  code="$(http_status "https://${host}${READY_PATH}")"
   case "$code" in
     2*) echo "$base"; return 0 ;;
-    404) stop "${host}/readyz answered 404: this build predates /readyz, or the -443s route reaches something else" ;;
-    *) echo "/readyz answered ${code} at ${host}"; return 1 ;;
+    404) stop "${host}${READY_PATH} answered 404: this build predates /readyz, or the -443s route reaches something else" ;;
+    *) echo "${READY_PATH} answered ${code} at ${host}"; return 1 ;;
   esac
 }
 
@@ -678,10 +686,12 @@ check_identity() {
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+READY_PATH=/readyz
 POSITIONAL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)    DRY_RUN=1 ;;
+    --ignore-teetls-readiness) READY_PATH='/readyz?ignore_teetls=1' ;;
     --yes|-y)     ASSUME_YES=1 ;;
     --compose)    COMPOSE="${2:?--compose needs a path}"; shift ;;
     --compose=*)  COMPOSE="${1#*=}" ;;
@@ -701,6 +711,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+readonly READY_PATH
+if [ "$READY_PATH" != /readyz ]; then
+  [ "$RESOLVE_SIDE" = 0 ] || die "--ignore-teetls-readiness does not apply to --resolve-side"
+  warn "emergency deployment: ignoring TeeTLS readiness only; on-chain readiness is still required"
+fi
 [ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
 case "${POSITIONAL[0]}" in
   a|b|c|inactive) SIDE="${POSITIONAL[0]}" ;;
@@ -785,6 +800,26 @@ if grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway[@:]' "$COMPOSE"
 fi
 grep -qE '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway@sha256:' "$COMPOSE" \
   || die "${COMPOSE} has no digest-pinned gateway image; is it the gateway compose?"
+# The release is shared. The opt-in, additional model names are staging-only.
+case "${TEETLS_STAGING:-0}" in
+  0) ;;
+  1)
+    [ "$REGISTRY_ENV" = staging ] || die "TeeTLS is restricted to staging"
+    if [ -z "${TEETLS_SEAL_MODELS:-}" ] || [ -z "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ]; then
+      die "missing staging seal lists"
+    fi
+    # The selected release can predate this script. Check the gateway
+    # environment in our release template, not comments or another service.
+    awk '
+      /^  [^ #]/ { gateway = ($1 == "gateway:"); env = 0 }
+      gateway && /^    [^ #]/ { env = ($1 == "environment:") }
+      env && $1 == "-" && $2 == "\"ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}\"" { found = 1 }
+      END { exit !found }
+    ' "$COMPOSE" || die "release compose does not forward ZG_GATEWAY_TEETLS to gateway"
+    CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
+    ;;
+  *) die "TEETLS_STAGING must be 0 or 1" ;;
+esac
 COMPOSE_SHA="$(sha256sum "$COMPOSE" | cut -d' ' -f1)"
 
 resolve_ns
@@ -1016,13 +1051,13 @@ info "created ${NAME}: app_id ${APP_ID}, compose_hash ${COMPOSE_HASH}"
 # --- wait ----------------------------------------------------------------------
 wait_for "$WAIT_PUBLISH" check_published "side ${SIDE}'s records"
 info "published: $(addr_target "$SIDE") -> ${APP_ID}, ${DOMAIN}.${SIDE}.${DELEGATION_ZONE} -> _.${WAIT_RESULT}"
-wait_for "$WAIT_READY" check_ready "the side's /readyz"
+wait_for "$WAIT_READY" check_ready "the side's ${READY_PATH}"
 # The side's cluster: the one it was just found ready on (check_ready's result,
 # not a fresh lookup) — what switch.sh will read, and where the checks below go.
 BASE="$WAIT_RESULT"
 [[ "$BASE" == *.* ]] || die "internal: check_ready reported no cluster (${BASE:-empty})"
 HOST="${APP_ID}-443s.${BASE}"
-info "ready: https://${HOST}/readyz"
+info "ready: https://${HOST}${READY_PATH}"
 if [ -n "$EXPECTED" ] && [ "$BASE" != "$EXPECTED" ]; then
   warn "side ${SIDE} runs in ${BASE}, not $(expected_var "$SIDE")=${EXPECTED}: the platform put node ${NODE}'s new CVM there."
   warn "  switch.sh follows the side, so nothing breaks; update $(expected_var "$SIDE") if the move is permanent."

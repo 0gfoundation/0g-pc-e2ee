@@ -170,6 +170,17 @@ func (r *Router) judgeOSRecord(f osFacts, start bool) osRecordVerdict {
 	return v
 }
 
+func (r *Router) awaitOSRecord(ctx context.Context, f osFacts) osRecordVerdict {
+	v := r.judgeOSRecord(f, true)
+	if v.pending {
+		wctx, cancel := context.WithTimeout(ctx, r.enforceWait())
+		r.osRecords.wait(wctx, v.key)
+		cancel()
+		v = r.judgeOSRecord(f, false)
+	}
+	return v
+}
+
 // decideOS is hop 3 where the registry decides: the verdict on f's boot chain is the
 // registry's answer, waited for within ctx and enforceWait when the image has not been
 // read yet. It returns the measurement verdict and the image name to report beside it —
@@ -180,13 +191,7 @@ func (r *Router) judgeOSRecord(f osFacts, start bool) osRecordVerdict {
 // image with no record is one nobody approved, which is what an unlisted boot chain was.
 // A registry that could not be read is unavailable, which under enforce refuses too.
 func (r *Router) decideOS(ctx context.Context, quoteURL string, f osFacts) (Verdict, string, error) {
-	v := r.judgeOSRecord(f, true)
-	if v.pending {
-		wctx, cancel := context.WithTimeout(ctx, r.enforceWait())
-		r.osRecords.wait(wctx, v.key)
-		cancel()
-		v = r.judgeOSRecord(f, false)
-	}
+	v := r.awaitOSRecord(ctx, f)
 	if v.verdict == VerdictPass {
 		return VerdictPass, f.image, nil
 	}

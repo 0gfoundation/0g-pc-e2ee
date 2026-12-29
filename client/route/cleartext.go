@@ -220,7 +220,7 @@ func (r *Router) sweepCleartext(ctx context.Context, endpoints EndpointResolver)
 // been shut down for good. Without enforce nobody is refused.
 func (r *Router) recheckCleartext(ctx context.Context, endpoints EndpointResolver) {
 	g := r.cleartext
-	refused := g.Blocked()
+	refused := g.blockedChain()
 	if len(refused) == 0 {
 		return
 	}
@@ -387,6 +387,21 @@ func (g *cleartextGate) judge(p *cleartextProvider) cleartextVerdict {
 }
 
 func (g *cleartextGate) Blocked() []string {
+	out := g.blockedChain()
+	if !g.router.providerEnforce || g.router.lines == nil {
+		return out
+	}
+	for addr, line := range g.router.lines.gateLines(false) {
+		if _, v := g.router.lineStatus(line, true); v.refused() {
+			out = append(out, addr)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// Only chain providers can be rechecked via EndpointResolver.Services.
+func (g *cleartextGate) blockedChain() []string {
 	if !g.router.providerEnforce {
 		return nil
 	}
@@ -412,6 +427,10 @@ func (g *cleartextGate) verdict(address string) cleartextVerdict {
 	defer g.mu.Unlock()
 	if p, ok := g.fleet[key]; ok {
 		return g.judge(p)
+	}
+	if g.router.teeEnforced() && isTeeLineAddress(key) && isAddress(key) {
+		_, v := g.router.lineStatus(g.router.lines.gateLines(false)[key], false)
+		return v
 	}
 	if isSupplyLine(key) && g.onChain != nil && !g.onChain[key] {
 		return cleartextSupplyLine

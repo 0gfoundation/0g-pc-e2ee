@@ -458,6 +458,27 @@ health "appb-443s.${BASE} /readyz 503"
 run PLATFORM_BASE=$BASE -- switch b --yes
 expect_fail && expect_out "refusing to switch" && expect_no_writes && ok
 
+t "switch: emergency probe accepts a ready chain and still verifies the switch"
+health "appb-443s.${BASE} /readyz 503"
+run PLATFORM_BASE=$BASE -- switch b --yes --ignore-teetls-readiness
+expect_rc 0 && expect_probed "appb-443s.${BASE}/readyz?ignore_teetls=1" \
+  && expect_out "ignoring TeeTLS readiness only" && expect_out "now served by b (cert changed)" && ok
+
+for code in 503 404; do
+  t "switch: emergency probe refuses $code without falling back to liveness"
+  health "appb-443s.${BASE} /readyz?ignore_teetls=1 $code"
+  run PLATFORM_BASE=$BASE -- switch b --yes --ignore-teetls-readiness
+  expect_fail && expect_out "refusing to switch" && expect_no_writes && ok
+done
+
+t "switch: emergency override cannot replace the readiness URL"
+run PLATFORM_BASE=$BASE -- switch b --yes --ignore-teetls-readiness --probe-url https://custom.example/healthz
+expect_fail && expect_out "requires the default readiness probe" && expect_no_writes && ok
+
+t "switch: emergency override preserves post-switch verification"
+run PLATFORM_BASE=$BASE -- switch b --yes --ignore-teetls-readiness --no-verify
+expect_fail && expect_out "cannot be combined" && expect_no_writes && ok
+
 t "switch: gate 2 waits out a side that becomes ready"
 health "appb-443s.${BASE} /readyz 000 503 200"
 run PLATFORM_BASE=$BASE -- switch b --yes

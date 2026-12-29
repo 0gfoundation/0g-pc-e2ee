@@ -120,3 +120,13 @@ func TestSubmitAsyncRefusesASyncSurface(t *testing.T) {
 		t.Fatal("a sync surface must not submit")
 	}
 }
+
+func TestAsyncTeeRouteRejected(t *testing.T) {
+	upstream := &asyncProvider{status: http.StatusAccepted, addr: "0xB"}
+	p := asyncCandidate(t, upstream.server(t), upstream.addr)
+	p.TeeRoute = &TeeRoutePolicy{Vendor: "vendor"}
+	c := NewWithResolver(fixedResolver{listCandidates{p}}, WithEndpoint(endpoint.AsyncImage))
+	if _, _, err := c.SubmitAsync(t.Context(), asyncSubmitReq()); err == nil || len(upstream.ephs) != 0 {
+		t.Fatal("async TeeTLS must be rejected before dispatch")
+	}
+}
