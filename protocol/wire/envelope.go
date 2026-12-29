@@ -180,6 +180,10 @@ const (
 	// the PSK the enclave seals the response with — see respbind.go. Optional on
 	// the synchronous profiles, mandatory on async-image (§7.5.1).
 	fieldBind = "_bind"
+	// fieldProof carries the salt of a content proof (SPEC §8.3): always sealed,
+	// never forwarded upstream — see contentproof.go. Optional, and only on the
+	// profiles that set profileSpec.contentProof.
+	fieldProof = "_proof"
 )
 
 // b64 is base64url without padding — the wire encoding for binary fields (§3).
@@ -383,6 +387,11 @@ type profileSpec struct {
 	// request be answerable (validateAnswerable at the enclave, a sealable
 	// `client_eph_pub` at the sender). A profile that sets it gets all of them.
 	exactNames bool
+	// contentProof says a request of this profile may ask for a content proof
+	// (`_proof`, SPEC §8.3). Elsewhere a sealed `_proof` is refused at both ends:
+	// an enclave that ignored it would answer without the proof the sender asked
+	// for.
+	contentProof bool
 }
 
 // boundField is one entry of profileSpec.bound.
@@ -793,6 +802,7 @@ var profiles = map[Profile]profileSpec{
 		// content (client/route); nothing routes on the other three.
 		defaultOnly:     []string{"response_format", "metadata", "user", "prompt_cache_key", "stop", "logit_bias"},
 		responsePayload: []payloadField{{name: fieldChoices}},
+		contentProof:    true,
 	},
 	ProfileImage: {
 		// "prompt" is the whole sensitive payload of an image request; "data" —
@@ -838,7 +848,8 @@ var profiles = map[Profile]profileSpec{
 		// caller's end-user id (`user_id`), `stop_sequences` the caller's stop
 		// strings — which the response already seals when echoed back (see
 		// anthropicFrames).
-		defaultOnly: []string{"metadata", "stop_sequences"},
+		defaultOnly:  []string{"metadata", "stop_sequences"},
+		contentProof: true,
 		// The response is frame-typed, so there is no single field a frame must
 		// seal and no meaningful profile-wide default set: both are properties of
 		// the frame (see anthropicFrames). responsePayload stays zero so the
@@ -1250,6 +1261,16 @@ func validatePayloadSealedFor(p Profile, fields []string, msg Request) error {
 		if _, isSealed := sealed[fieldBind]; !isSealed {
 			return fmt.Errorf("%s-profile request carries %q in cleartext: a binding value MUST be sealed", p, fieldBind)
 		}
+	}
+	// `_proof` likewise (§8.3): a salt in the clear lets the router test guesses
+	// of the content against the signed hashes. On a profile without content
+	// proofs it is refused sealed as well.
+	if _, isSealed := sealed[fieldProof]; isSealed {
+		if !spec.contentProof {
+			return fmt.Errorf("%s-profile request carries %q: this profile has no content proof", p, fieldProof)
+		}
+	} else if _, present := msg[fieldProof]; present {
+		return fmt.Errorf("%s-profile request carries %q in cleartext: a content salt MUST be sealed", p, fieldProof)
 	}
 	return nil
 }
@@ -1679,10 +1700,13 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 	}
 	if sealedFields == nil {
 		sealedFields = presentSubset(DefaultSealedFieldsFor(profile), req)
-		// The response binding (§7.6) is not payload of any synchronous profile,
-		// so the default set does not name it; seal it when the request carries it.
-		if _, ok := req[fieldBind]; ok && !slices.Contains(sealedFields, fieldBind) {
-			sealedFields = append(sealedFields, fieldBind)
+		// The response binding (§7.6) is not payload of any synchronous profile, nor
+		// is the content salt (§8.3) of any profile, so the default set does not name
+		// them; seal each when the request carries it.
+		for _, f := range []string{fieldBind, fieldProof} {
+			if _, ok := req[f]; ok && !slices.Contains(sealedFields, f) {
+				sealedFields = append(sealedFields, f)
+			}
 		}
 	}
 	if err := validateSealInputs(profile, spec, sealedFields, unboundFields, signerAddr, clientEphPub); err != nil {
@@ -1790,8 +1814,9 @@ func SealRequestFor(profile Profile, encPub crypto.PublicKey, req Request, seale
 //   - ValidateSealedFieldsFor — the sealed set covers this profile's mandatory
 //     payload fields, so the request did not arrive with its prompt in the clear;
 //   - validatePayloadSealedFor — no optional payload field (`tools` and
-//     `tool_choice` on chat and Anthropic, Anthropic's top-level `system`)
-//     arrived in the cleartext half;
+//     `tool_choice` on chat and Anthropic, Anthropic's top-level `system`), no
+//     `_bind` and no `_proof` arrived in the cleartext half, and no `_proof` on a
+//     profile without content proofs;
 //   - validatePinnedFor — every pinned cleartext field holds a permitted value
 //     (and is present, unless the pin is optional), and none was sealed away or
 //     declared unbound;
@@ -2158,6 +2183,12 @@ func aadFromEnvelope(env map[string]json.RawMessage) ([]byte, error) {
 	}
 	out[e2eeKey] = cleaned
 	return canonicalJSON(out)
+}
+
+// CanonicalJSON returns the JCS (RFC 8785) form of a JSON object, the same one
+// the AAD uses. proof hashes content with it (SPEC §8.3).
+func CanonicalJSON(obj map[string]json.RawMessage) ([]byte, error) {
+	return canonicalJSON(obj)
 }
 
 // canonicalJSON marshals v and returns its JCS (RFC 8785) canonical form.

@@ -37,7 +37,7 @@ broker, the router, and the client all depend on, so every participant agrees
 | **Wire / envelope** | The request envelope: cleartext **route manifest** + **sealed body**; encode/decode; field classification (what is cleartext vs sealed) |
 | **Crypto** | HPKE sealing to a provider enclave key; EIP-191 (`personal_sign`) response-signature recovery/verification; key helpers |
 | **Attestation** | Quote parsing → measurement + `report_data` (signer / encryption pubkey) extraction; binding to the on-chain `teeSignerAddress` |
-| **Proof** | The versioned routing-proof text (`zg-routing-proof-v1: …`), `ChatSignature`, `CapturedCert` |
+| **Proof** | The versioned routing-proof text (`zg-routing-proof-v1: …`), `ChatSignature`, `CapturedCert`; the content signature an outside party can check (SPEC §8.3) |
 | **Types** | Shared types: `Candidate`, `RouteManifest`, `ChatSignature`, … |
 
 ### Design principle: pure, no I/O

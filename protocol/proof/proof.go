@@ -22,11 +22,9 @@ const (
 	// SchemeE2EECiphertextStream binds a streamed E2EE exchange: the request as
 	// above, the response as an ordered aggregate over its sealed frames.
 	SchemeE2EECiphertextStream = "zg-sig-v1/e2ee-ct-stream"
-	// SchemePlaintext binds a plaintext (non-E2EE) exchange over JCS(req)/JCS(resp).
-	// Defined here for the contract's completeness; it is NOT verified in this
-	// module (the plaintext-direct flow never traverses the E2EE client — see
-	// 0g-pc-e2ee#48). Its verifier lives with the out-of-band auditor.
-	SchemePlaintext = "zg-sig-v1/plain"
+	// SchemeContent binds the plaintext a person holds, so that an outside party
+	// can check it: salted hashes of the request and of the response (SPEC §8.3).
+	SchemeContent = "zg-sig-v1/content"
 )
 
 // ChatSignature is the TEE-signed proof the broker caches under a chatKey and
@@ -42,6 +40,9 @@ type ChatSignature struct {
 	// teeSignerAddress, never on this field (SPEC §8 step 4).
 	SigningAddress string `json:"signing_address"`
 	SigningAlgo    string `json:"signing_algo"`
+	// ContentProof is the second signature, over the plaintext (SPEC §8.3). It is
+	// there only when the request asked for one, and does not replace the first.
+	ContentProof *ContentProof `json:"content_proof,omitempty"`
 }
 
 // BindingHash is the per-artifact §8 binding: sha256( sha256(aad) ‖ sha256(ct) ).
