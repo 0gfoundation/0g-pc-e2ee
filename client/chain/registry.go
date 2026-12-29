@@ -265,13 +265,16 @@ type ServiceInfo struct {
 	Signer        string
 	Acknowledged  bool
 	Verifiability string
+	// Model is the model the provider registered. Informational, as URL is: nothing
+	// says that an answer came from it.
+	Model string
 }
 
 // ServiceInfo reads getService(providerAddr) and returns the provider's serving
 // URL alongside its teeSignerAddress, teeSignerAcknowledged and verifiability, from one
 // call. The signer fields and verifiability are fail-closed; the signer fields decode from fixed static offsets (same as AcknowledgedSigner,
-// fail-closed); the URL is a best-effort read of a dynamic string and is left
-// empty rather than erroring, since it is informational, not security-critical.
+// fail-closed); the URL and the model are best-effort reads of a dynamic string and are
+// left empty rather than erroring, since they are informational, not security-critical.
 func (r *OnChainRegistry) ServiceInfo(ctx context.Context, providerAddr string) (ServiceInfo, error) {
 	raw, err := r.getServiceRaw(ctx, providerAddr)
 	if err != nil {
@@ -295,7 +298,8 @@ func decodeServiceInfoAt(raw []byte, base uint64) (ServiceInfo, error) {
 		return ServiceInfo{}, fmt.Errorf("read verifiability: %w", err)
 	}
 	url, _ := decodeStringAt(raw, base, slotURL) // best-effort: where to fetch a quote, "" for none
-	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged, Verifiability: verifiability}, nil
+	model, _ := decodeStringAt(raw, base, slotModel)
+	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged, Verifiability: verifiability, Model: model}, nil
 }
 
 // getServiceRaw builds and sends the getService(provider) eth_call, returning the
@@ -496,6 +500,7 @@ func decodeServiceAt(raw []byte, base uint64) (string, bool, error) {
 // decodeService for the whole layout).
 const (
 	slotURL           = 2
+	slotModel         = 6
 	slotVerifiability = 7
 )
 

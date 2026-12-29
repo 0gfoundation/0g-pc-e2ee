@@ -116,7 +116,7 @@ func TestOnChainRegistry_ServiceInfo(t *testing.T) {
 		url      = "https://prov.example/v1"
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := encodeService(provider, "chatbot", url, "m", "TEE", "", 1, 2, 3, signer, true)
+		raw := encodeService(provider, "chatbot", url, "vendor/model-1", "TEE", "", 1, 2, 3, signer, true)
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x` + hex.EncodeToString(raw) + `"}`))
 	}))
 	defer srv.Close()
@@ -131,6 +131,9 @@ func TestOnChainRegistry_ServiceInfo(t *testing.T) {
 	}
 	if info.URL != url {
 		t.Errorf("URL = %q, want %q", info.URL, url)
+	}
+	if info.Model != "vendor/model-1" {
+		t.Errorf("Model = %q, want %q", info.Model, "vendor/model-1")
 	}
 	if !strings.EqualFold(info.Signer, signer) || !info.Acknowledged {
 		t.Errorf("got (%s, %v), want (%s, true)", info.Signer, info.Acknowledged, signer)
