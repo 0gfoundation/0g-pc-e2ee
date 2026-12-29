@@ -12,7 +12,7 @@ the website. `vectors.json` holds one salt, proof ID and signing key, and a list
 | `request_canonical`, `response_canonical` | What is hashed, after the salt |
 | `request_hash`, `response_hash` | The two hashes |
 | `text`, `signature` | The signed text, and its signature by `signer_private_key` |
-| `jq` | Whether the shell commands of SPEC §8.3 give these hashes too |
+| `jq` | Whether the `jq`-only shell commands of SPEC §8.3 give these hashes too; the ones with `canonicalize` always do |
 
 An implementation should check that each body gives its hash, that the signature
 recovers to `signer_address`, and that changing any one of the request, the

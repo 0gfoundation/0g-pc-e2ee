@@ -4,11 +4,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gowebpki/jcs"
 )
 
 type contentVectors struct {
@@ -106,32 +110,61 @@ func TestContentVectors(t *testing.T) {
 	}
 }
 
+// canonicalizeEnv makes this test binary act as the `canonicalize` command: it
+// writes the JCS form of its standard input.
+const canonicalizeEnv = "PROOF_TEST_CANONICALIZE"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(canonicalizeEnv) == "" {
+		os.Exit(m.Run())
+	}
+	in, err := io.ReadAll(os.Stdin)
+	if err == nil {
+		in, err = jcs.Transform(in)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Stdout.Write(in)
+}
+
 // The commands of SPEC §8.3, run as printed there, give the same hashes: the
-// promise is that a person needs no tool of ours.
+// promise is that a person needs no tool of ours. `npx canonicalize` is replaced
+// by this package's JCS, so that the test needs no network; what it checks is the
+// rest of the line.
 func TestContentShellCommands(t *testing.T) {
 	for _, tool := range []string{"sh", "jq", "sed", "sha256sum"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	npx := "#!/bin/sh\n[ \"$*\" = canonicalize ] && GORACE=atexit_sleep_ms=0 " + canonicalizeEnv + "=1 exec '" + self + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "npx"), []byte(npx), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	spec, err := os.ReadFile("../SPEC.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// In the SPEC's order: with canonicalize, then with jq alone; the request, then
+	// the response.
 	var commands []string
 	for _, line := range strings.Split(string(spec), "\n") {
 		if strings.HasPrefix(line, "{ printf %s \"$SALT\"; ") {
 			commands = append(commands, line)
 		}
 	}
-	if len(commands) != 2 {
-		t.Fatalf("SPEC §8.3 should print 2 commands, found %d", len(commands))
+	if len(commands) != 4 || !strings.Contains(commands[0], "npx") || !strings.Contains(commands[1], "npx") {
+		t.Fatalf("SPEC §8.3 should print 4 commands, the first two with npx; found %q", commands)
 	}
 	v := loadContentVectors(t)
 	for _, tc := range v.Cases {
-		if !tc.JQ {
-			continue
-		}
 		t.Run(tc.Name, func(t *testing.T) {
 			run := func(command, file, body, want string) {
 				t.Helper()
@@ -140,17 +173,23 @@ func TestContentShellCommands(t *testing.T) {
 					t.Fatal(err)
 				}
 				cmd := exec.Command("sh", "-c", command)
-				cmd.Dir, cmd.Env = dir, append(os.Environ(), "SALT="+v.Salt)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "SALT="+v.Salt, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 				out, err := cmd.CombinedOutput()
 				if got := strings.TrimSuffix(string(out), "  -\n"); err != nil || got != want {
 					t.Errorf("%s\n got %s (%v)\nwant %s", command, got, err, want)
 				}
 			}
-			for _, body := range append([]string{tc.Request}, tc.SameRequest...) {
-				run(commands[0], "request.json", body, tc.RequestHash)
-			}
-			for _, body := range append([]string{tc.Response}, tc.SameResponse...) {
-				run(commands[1], "response.txt", body, tc.ResponseHash)
+			for i := 0; i < len(commands); i += 2 {
+				if i == 2 && !tc.JQ {
+					continue
+				}
+				for _, body := range append([]string{tc.Request}, tc.SameRequest...) {
+					run(commands[i], "request.json", body, tc.RequestHash)
+				}
+				for _, body := range append([]string{tc.Response}, tc.SameResponse...) {
+					run(commands[i+1], "response.txt", body, tc.ResponseHash)
+				}
 			}
 		})
 	}
