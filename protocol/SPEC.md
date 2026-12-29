@@ -1882,8 +1882,19 @@ scheme `zg-sig-v1/content`, recompute both hashes, and recover the signer (§8 s
 since, so a tool SHOULD say it does not match the address registered now rather than
 call the signature forged. `ContentProof.Verify` reports each part separately.
 
-The hashes need no tool. For the request, and then for a response in either format,
-where `response.txt` is a JSON body or the raw event stream:
+The hashes need no tool of ours. `canonicalize` is a public JCS command-line tool
+from npm. For the request, and then for a response in either format, where
+`response.txt` is a JSON body or the raw event stream:
+
+```sh
+{ printf %s "$SALT"; jq 'del(.model, .stream_options, .verify_tee)' request.json | npx canonicalize; } | sha256sum
+```
+
+```sh
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -s 'map(select(.type != "ping") | del(.model, .x_0g_trace))' | npx canonicalize; } | sha256sum
+```
+
+Without Node, `jq` alone comes close:
 
 ```sh
 { printf %s "$SALT"; jq -cjS '(..|numbers) |= .+0 | del(.model, .stream_options, .verify_tee)' request.json; } | sha256sum
@@ -1893,9 +1904,9 @@ where `response.txt` is a JSON body or the raw event stream:
 { printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -cjsS '(..|numbers) |= .+0 | map(select(.type != "ping") | del(.model, .x_0g_trace))'; } | sha256sum
 ```
 
-The `+0` has `jq` write `1.0` as `1`, as JCS does. A few values still come out
-differently: numbers closer to zero than 0.0001, common in `logprobs`, and numbers
-of 17 digits or more. On a mismatch with one of these, use a JCS library.
+It writes a few values differently from JCS, so these two give another hash when the
+content has a number closer to zero than 0.0001, common in `logprobs`, or one of 17
+digits or more.
 
 **What it proves.** The holder of the enclave's signing key received this request
 and returned this response. It does **not** prove:

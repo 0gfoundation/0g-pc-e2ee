@@ -140,7 +140,7 @@ JSON_FORMS = case(
     "json-forms",
     "Numbers and strings whose JCS form differs from the text sent: integers beyond 2^53, 1.0, -0 and "
     "exponents take the ECMAScript form, only the required escapes remain, and names sort by UTF-16 "
-    "code unit. jq writes 1e-7 and some of the others differently, so the shell commands do not apply.",
+    "code unit. jq writes 1e-7 and some of the others differently, so the jq-only commands do not apply.",
     '{"model":"glm-5.3","seed":9007199254740993,"temperature":1.0,"top_p":1e-7,"presence_penalty":-0.0,"max_tokens":1E+2,'
     '"messages":[{"role":"user","content":"<a href=\\"\\u002f\\">\\u00e9 \\ud83d\\ude00 \\u2028 \\u0007</a> & \\/"}],'
     '"metadata":{"\ue000":1,"\U0001F600":2,"b":[],"a":{}}}',
