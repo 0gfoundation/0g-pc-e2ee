@@ -1912,10 +1912,14 @@ digits or more.
 and returned this response. It does **not** prove:
 
 - **the model.** `model` is in neither hash, and a verifier MUST NOT present the
-  one in the JSON as proven. The model is the one registered on chain for the
-  provider's address, which is enough while one address serves one model. A
-  provider serving several MUST NOT offer this scheme without first adding the
-  model to the signed text, under a new scheme tag;
+  one in the JSON as proven. What can be looked up is the model registered on chain
+  for the provider's address. One address may serve others as well, such as users'
+  fine-tuned models, so a verifier MUST present the registered model as the
+  provider's, not as the one that answered. This is a known limitation; naming the
+  model takes a new scheme tag;
+- **which vendor answered**, where the enclave passes requests to one. Nothing in
+  the signed text tells such an answer from one of a model that runs in a TEE, so
+  an enclave that forwards chat under this signing key MUST NOT offer this scheme;
 - the other members left out, or anything inside a `ping`;
 - how the enclave called the model afterwards, which rests on its attested code;
 - who sent the request, or when; or what was charged for it.
