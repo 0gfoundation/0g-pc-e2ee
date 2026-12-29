@@ -3,6 +3,7 @@ package proof
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -13,6 +14,11 @@ import (
 // protocol stays dependency-light and portable (mirrors attest's WithQuoteParser
 // seam). sig is the raw 65-byte r‖s‖v signature.
 type RecoverFunc func(text string, sig []byte) (addr string, err error)
+
+// ErrSigner reports a signature made by a key other than the one acknowledged
+// on chain now. On its own it does not mean the signature is forged: a provider
+// that has changed its signing key since leaves the same trace.
+var ErrSigner = errors.New("proof: signer mismatch")
 
 // VerifyE2EE verifies a non-stream E2EE response signature end to end, fail-closed:
 //  1. the signed text uses the non-stream E2EE scheme (unknown/other → reject),
@@ -81,16 +87,23 @@ func (sig ChatSignature) verify(want, wantScheme, expectedSigner string, recover
 	}
 
 	// Recover over the EXACT signed bytes and anchor on the on-chain identity.
-	raw, err := decodeSignature(sig.Signature)
+	return verifySigner(sig.Text, sig.Signature, expectedSigner, recover)
+}
+
+// verifySigner recovers the address that signed text and compares it with
+// expectedSigner. A different address is an ErrSigner; a signature that cannot
+// be read or recovered is a plain error.
+func verifySigner(text, signature, expectedSigner string, recover RecoverFunc) error {
+	raw, err := decodeSignature(signature)
 	if err != nil {
 		return err
 	}
-	addr, err := recover(sig.Text, raw)
+	addr, err := recover(text, raw)
 	if err != nil {
 		return fmt.Errorf("proof: recover signer: %w", err)
 	}
 	if !addrEqual(addr, expectedSigner) {
-		return fmt.Errorf("proof: recovered signer %s != on-chain acknowledged signer %s", addr, expectedSigner)
+		return fmt.Errorf("%w: recovered signer %s != on-chain acknowledged signer %s", ErrSigner, addr, expectedSigner)
 	}
 	return nil
 }

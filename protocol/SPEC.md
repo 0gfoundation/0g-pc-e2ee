@@ -1700,10 +1700,10 @@ enclave's `OpenRequestFor` would refuse for its form and that can be told withou
 the enclave's private key — names, a repeated `_e2ee` member, `_e2ee` member types, `v`, `kem_id`, the `enc`
 and `ciphertext` encodings, an `enc` no key could set up with, a ciphertext
 too short to open (above), an unanswerable request (above), the sealed
-set, a cleartext `input` or `_bind`, a missing, empty or unbound `tool`, a sealed
-field also in cleartext, and an AAD that cannot be computed. What only the
-enclave can tell — decryption, the decrypted fields, whether `key_id` and
-`signer_addr` name it — is left to it.
+set, a cleartext `input` or `_bind`, any `_proof` (§8.3), a missing, empty or
+unbound `tool`, a sealed field also in cleartext, and an AAD that cannot be
+computed. What only the enclave can tell — decryption, the decrypted fields,
+whether `key_id` and `signer_addr` name it — is left to it.
 
 **An intermediary can check the response without a key.** §8 hashes only what is on
 the wire, so a router holding the request it sent and the response it received can
@@ -1748,6 +1748,8 @@ is verified as:
    signer, grounded on-chain (§4.4 / hop 5); **never** the self-reported
    `signing_address` (a hint only).
 
+A reply may also carry `content_proof`, a second signature over the plaintext (§8.3).
+
 ### 8.1 Binding by transport mode
 
 The binding hashes different artifacts depending on how the response travelled.
@@ -1774,18 +1776,6 @@ The streaming `respH` is order-, count- and truncation-sensitive: a dropped,
 reordered, or missing-final frame changes it (double-covering the §7 "final frame
 required" rule).
 
-**Plaintext (plaintext binding)** — scheme `zg-sig-v1/plain`, for a plaintext
-(non-E2EE) exchange (e.g. a browser directly to the broker). There is no
-ciphertext, so the binding is over the plaintext, one hash per half:
-
-```
-reqH = sha256( JCS(req) )     respH = sha256( JCS(resp) )
-```
-
-This is verified **out of band** by an auditor after the fact — a plaintext-mode
-response never traverses the E2EE client — so its verifier is not part of the
-E2EE client. (Streaming plaintext binding is owned by the broker/audit side.)
-
 ### 8.2 Invariant and trust
 
 **The signature covers exactly the non-`unbound_fields` content.** `aad` is the
@@ -1807,6 +1797,118 @@ Verification MUST be fail-closed. The signed-text format and binding are defined
 once, byte-for-byte, in the shared `protocol/proof` package (imported by both the
 broker signer and the client verifier) and locked by the §10 KATs.
 
+### 8.3 Content signature
+
+The §8.1 signature covers ciphertext, so only the party that sealed the request
+can check it. On request, the enclave signs the **plaintext** as well: a person
+who keeps the request, the response and a short proof ID can then check them, or
+hand them to anyone else to check, without keys, ciphertext or our software. The
+content signature is an addition. The §8.1 signature is still made, and the client
+still verifies it on every response.
+
+Covered in this version: the `chat` and `anthropic` profiles, streaming or not.
+Status: defined here and implemented in this library; the broker and the gateway do
+not use it yet.
+
+```
+text  = "zg-sig-v1/content:<reqH>:<respH>"      // lowercase hex, signed as in §8
+reqH  = sha256( salt ‖ JCS( request without model, stream_options, verify_tee ) )
+respH = sha256( salt ‖ JCS( [ each response JSON without model, x_0g_trace ] ) )
+```
+
+`salt` is 32 random bytes written as 64 lowercase hex characters, and it is hashed
+as that text. It is fresh for each request and has a fixed width, so the
+concatenation is injective.
+
+**What is hashed.** Only **top-level** members are removed; everything else is
+covered, whatever it is, so the rule is the same for every format.
+
+- **Request:** the JSON the person sent. The three members left out are the ones a
+  sender or the router changes on the way: `model` (aliases, `0g/auto`, the
+  provider's own name), `stream_options` (a sender turns on usage reporting) and
+  `verify_tee` (an instruction to the router). A sender that changes anything else
+  in the request MUST NOT ask for a content signature on it, since the person's
+  copy would not verify.
+- **Response:** an array of the JSON objects the person received, in order. A
+  non-streaming response is an array of one. The two members left out are the ones
+  the router may change, a sealed response's unbound fields (§5.2). `usage` is
+  covered. So is `message.model` inside Anthropic's `message_start`: it is not
+  top-level, and the router cannot change it.
+- **In a stream,** an object whose `type` is `ping` is skipped, since SDKs drop it,
+  and OpenAI's closing `[DONE]` is not JSON and is not included.
+
+A message carrying `_e2ee`, `_bind` or `_proof` is not one a person holds, and MUST
+NOT be hashed.
+
+**Request side.** The sender adds the salt to the request as `_proof`, a JSON
+string, and MUST seal it. The signature endpoint needs no login and the router
+knows every `chatKey`, so without a secret salt it could test guesses of a short
+answer against the hash. (`sealed_fields` does show the router that a proof was
+asked for.) A request carrying `_proof` in the clear MUST be refused
+by the sender at seal time and by the enclave at open, on every profile. So MUST a
+sealed `_proof` on a profile this section does not cover: ignoring it would answer
+without the proof that was asked for.
+
+**Enclave.** After Open, if the request carries `_proof`, the enclave MUST:
+- take `_proof` and `_bind` out, then compute `reqH` before it changes anything
+  else, and forward the request without them;
+- compute `respH` over each frame as it is before sealing, the frames it adds
+  itself included;
+- sign once the response is complete, and return the result in the
+  `ChatSignature` as `"content_proof": { "text", "signature" }`;
+- never report success without it. When the signature cannot be made, the request
+  fails, or for a stream already sent, `content_proof` is absent. A response cut
+  short is not content-signed.
+
+An enclave implementing this lists `content-proof` in the `e2ee_features` of its
+`/v1/quote` reply. A sender MUST NOT attach `_proof` for one that does not list it:
+an older enclave would forward the field to the model. As in §7.6, the sender reads
+this only over a path the router cannot redirect.
+
+**Proof ID.** What the person keeps, 148 characters with a UUID `chatKey`:
+
+```
+pf1_<chatKey>_<provider address>_<salt>
+```
+
+`chatKey` is limited to letters, digits and hyphens, since a verifier puts it in a
+URL. The address is written in lowercase. The ID is as private as the content: its
+salt lets its holder test guesses.
+
+**Verification.** From the ID, look up the provider's serving URL and
+`teeSignerAddress` on chain, fetch the signature from the provider, require the
+scheme `zg-sig-v1/content`, recompute both hashes, and recover the signer (§8 steps
+3 and 4). A different signer can also mean that the provider has changed its key
+since, so a tool SHOULD say it does not match the address registered now rather than
+call the signature forged. `ContentProof.Verify` reports each part separately.
+
+The hashes need no tool. For the request, and then for a response in either format,
+where `response.txt` is a JSON body or the raw event stream:
+
+```sh
+{ printf %s "$SALT"; jq -cjS '(..|numbers) |= .+0 | del(.model, .stream_options, .verify_tee)' request.json; } | sha256sum
+```
+
+```sh
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -cjsS '(..|numbers) |= .+0 | map(select(.type != "ping") | del(.model, .x_0g_trace))'; } | sha256sum
+```
+
+The `+0` has `jq` write `1.0` as `1`, as JCS does. A few values still come out
+differently: numbers closer to zero than 0.0001, common in `logprobs`, and numbers
+of 17 digits or more. On a mismatch with one of these, use a JCS library.
+
+**What it proves.** The holder of the enclave's signing key received this request
+and returned this response. It does **not** prove:
+
+- **the model.** `model` is in neither hash, and a verifier MUST NOT present the
+  one in the JSON as proven. The model is the one registered on chain for the
+  provider's address, which is enough while one address serves one model. A
+  provider serving several MUST NOT offer this scheme without first adding the
+  model to the signed text, under a new scheme tag;
+- the other members left out, or anything inside a `ping`;
+- how the enclave called the model afterwards, which rests on its attested code;
+- who sent the request, or when; or what was charged for it.
+
 ## 9. Versioning
 
 - `_e2ee.v`, the response `v`, the `report_data` `version`, and the signature
@@ -1824,6 +1926,9 @@ broker signer and the client verifier) and locked by the §10 KATs.
   ignored by the router), `sealed_fields` is self-describing, and unbound fields
   are outside the signature anyway. Only the crypto/format envelope and the
   signature profile are versioned.
+  The content signature (§8.3) is the exception: the members its hashes leave out
+  are fixed per scheme tag. Changing either list, even when an unbound field is
+  added, bumps the tag, or signatures already made would stop verifying.
 - Consumers (broker, router, client) update in lockstep with a version bump.
 
 ## 10. Test vectors
@@ -1857,6 +1962,11 @@ client verifier and the broker signer are proven interoperable, not merely
 self-consistent. (An initial recovery KAT against a broker go-ethereum signature
 is already in `client/sig`; the full shared fixture is tracked with
 `0g-serving-broker` #615.)
+
+**Content signature KATs (§8.3):** `testdata/content-signature/vectors.json`, for
+both formats, streaming and not: the canonical text of each half, both hashes, the
+signed text and its signature by a published key. Every implementation runs the same
+file (its README says how).
 
 The `tool` profile MUST have a signature KAT of its own, because its response
 declares a different unbound set from the other profiles' (§7.8): the fixture
@@ -1930,6 +2040,9 @@ other, that party's column is the load-bearing one.
 | a required quantity's LOCATOR field is neither sealed nor `unbound` — speech's `duration` as well as its `usage` (§5.2 table) | yes | **yes — client**, on every frame. The floor list is the name `usage`, so nothing else in this document reaches a top-level `duration`: derive the rule from the profile's locators rather than from names. The SEALED half is not redundant with the presence check once a quantity has alternatives — see §5.2 |
 | async-image: `_bind` is sealed in the request, and the result is sealed in mode_psk keyed by it (§7.5.1, §7.6) | yes — sender attaches and seals it; enclave strips it before the upstream and seals the result with it, never in base mode | **yes — enclave** refuses a request without it; **yes — sender** opens the result only in mode_psk with the value derived from its `eph_priv`. The sender's half is the one that stops a router-submitted request carrying the victim's key: in base mode, Open and §8 both pass on that frame |
 | synchronous profiles: a request carrying `_bind` seals it, and the response to it is sealed in mode_psk keyed by it (§7.6) | yes — sender seals it; enclave strips it before the upstream and keys the response context with it | **yes — enclave** refuses a cleartext `_bind`; **yes — sender** opens only in mode_psk with the value it derived, and refuses the response at the first frame otherwise. The sender's half is the one that stops a router-substituted stream, and the only one that stops it before delivery |
+| `_proof` is sealed, and is sent only on a profile with content signatures (§8.3) | yes | **yes — enclave**. A router that could read the salt could test guesses against the hashes; an enclave that ignored the field would answer without the proof asked for |
+| the content signature covers the request the person sent and every JSON they receive (§8.3) | yes — the sender changes nothing but the omitted members; the enclave hashes before it rewrites the request and before it seals each frame | **yes — verifier**, after the fact. The client checks only that `content_proof` is there: it verifies the §8.1 signature, not this one |
+| a request that asked for a content signature does not succeed without one (§8.3) | yes — sender picks only an enclave that lists `content-proof`; enclave fails the request | **yes — client**, from the fetched signature. For a stream this comes after the content was delivered, so it can only be reported at the end |
 | async-image: result frame is `completed`, names the polled broker job id, and frees nothing beyond `model` / `x_0g_trace` (§7.5.2) | yes — enclave declares the unbound set at completion | **yes — sender**. `jobId` in the AAD is what refuses a replay's result on the original job; an unbound `jobId` would make that check sender-controlled |
 | async-image: no upstream error text in a sealed job's `failed` body (§7.5.2) | **yes — enclave**, the only side holding the text | sender replaces an unknown `errorMessage`, but cannot tell a code from text that happens to look like one |
 | async-image: the key segment of `user_job_id` never reaches the router or a log (§7.5.3) | **yes — sender** | n/a — no other party sees it |

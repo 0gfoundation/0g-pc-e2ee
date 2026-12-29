@@ -1,0 +1,340 @@
+package proof
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"strings"
+
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
+)
+
+// The content signature (SPEC §8.3): what the broker signs when a request
+// carries `_proof`, and what anyone holding the request, the response and the
+// proof ID can check.
+//
+//	zg-sig-v1/content:<reqH>:<respH>
+//	reqH  = sha256( salt ‖ JCS(request without model, stream_options, verify_tee) )
+//	respH = sha256( salt ‖ JCS([each response JSON without model, x_0g_trace]) )
+//
+// Only top-level members are removed, and nothing else in the JSON is looked at,
+// so the rule is the same for every chat format.
+
+// The members left out are part of the scheme: changing either list needs a new
+// scheme tag, or signatures already made would stop verifying (SPEC §9).
+var (
+	// contentRequestOmitted are the request members the gateway or the router
+	// changes on the way, so the broker does not receive what the person sent.
+	contentRequestOmitted = []string{"model", "stream_options", "verify_tee"}
+	// contentResponseOmitted are the response members the router may change: the
+	// unbound fields of a sealed response (SPEC §5.2).
+	contentResponseOmitted = []string{"model", "x_0g_trace"}
+)
+
+// protocolFields never appear in the JSON a person holds. Finding one means the
+// caller hashed a sealed message, or forgot to take the field out; the resulting
+// signature would never verify, so the hash functions refuse it.
+var protocolFields = []string{"_e2ee", "_bind", "_proof"}
+
+var (
+	// ErrContentRequest and ErrContentResponse say which half of the content does
+	// not match its signed hash. A wrong salt gives both.
+	ErrContentRequest  = errors.New("proof: the request does not match the signed hash")
+	ErrContentResponse = errors.New("proof: the response does not match the signed hash")
+)
+
+// ContentProof is the content signature the broker returns as `content_proof`
+// next to the ciphertext signature. It is signed the same way, with the same key.
+type ContentProof struct {
+	Text      string `json:"text"`
+	Signature string `json:"signature"`
+}
+
+// ContentRequestHash is reqH. The broker calls it on the opened request after
+// taking `_proof` and `_bind` out and before changing anything else; a verifier
+// calls it on the request the person sent.
+func ContentRequestHash(salt string, req map[string]json.RawMessage) ([32]byte, error) {
+	if err := wire.ValidateContentSalt(salt); err != nil {
+		return [32]byte{}, fmt.Errorf("proof: %w", err)
+	}
+	canonical, err := contentJSON(req, contentRequestOmitted)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("proof: content request: %w", err)
+	}
+	h := sha256.New()
+	io.WriteString(h, salt)
+	h.Write(canonical)
+	return [32]byte(h.Sum(nil)), nil
+}
+
+// ContentResponseHasher computes respH one JSON at a time, so a stream need not
+// be kept. The broker adds each frame as it is before sealing, its own closing
+// frame included. Not safe for concurrent use.
+type ContentResponseHasher struct {
+	h     hash.Hash
+	added bool
+	err   error
+}
+
+// NewContentResponseHasher starts respH with the request's salt.
+func NewContentResponseHasher(salt string) (*ContentResponseHasher, error) {
+	if err := wire.ValidateContentSalt(salt); err != nil {
+		return nil, fmt.Errorf("proof: %w", err)
+	}
+	h := sha256.New()
+	io.WriteString(h, salt)
+	return &ContentResponseHasher{h: h}, nil
+}
+
+// Add adds the next response JSON: the whole body of a non-streaming response,
+// or one frame of a stream, in order. An Anthropic `ping` is skipped, because
+// SDKs drop it and the person never sees it.
+//
+// An error is kept: Sum returns it too, so a frame that could not be hashed
+// cannot be left out of a signature by mistake.
+func (c *ContentResponseHasher) Add(frame map[string]json.RawMessage) error {
+	if c.err != nil {
+		return c.err
+	}
+	if isPing(frame) {
+		return nil
+	}
+	canonical, err := contentJSON(frame, contentResponseOmitted)
+	if err != nil {
+		c.err = fmt.Errorf("proof: content response: %w", err)
+		return c.err
+	}
+	// The JCS form of an array is its elements' JCS forms, comma-separated, in
+	// brackets.
+	if c.added {
+		io.WriteString(c.h, ",")
+	} else {
+		io.WriteString(c.h, "[")
+	}
+	c.added = true
+	c.h.Write(canonical)
+	return nil
+}
+
+// Sum finishes respH; the hasher takes no more frames after it. A response with
+// no JSON in it is refused.
+func (c *ContentResponseHasher) Sum() ([32]byte, error) {
+	if c.err != nil {
+		return [32]byte{}, c.err
+	}
+	if !c.added {
+		return [32]byte{}, errors.New("proof: content response: no JSON to hash")
+	}
+	io.WriteString(c.h, "]")
+	c.err = errors.New("proof: content response: already finished")
+	return [32]byte(c.h.Sum(nil)), nil
+}
+
+// ContentResponseHash is respH over a complete response, for a caller that holds
+// all of it.
+func ContentResponseHash(salt string, frames []map[string]json.RawMessage) ([32]byte, error) {
+	c, err := NewContentResponseHasher(salt)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	for _, f := range frames {
+		if err := c.Add(f); err != nil {
+			return [32]byte{}, err
+		}
+	}
+	return c.Sum()
+}
+
+// SignedTextContent is the exact text the broker signs.
+func SignedTextContent(reqH, respH [32]byte) string {
+	return formatText(SchemeContent, reqH, respH)
+}
+
+// contentJSON is the JCS form of obj without its omitted members.
+func contentJSON(obj map[string]json.RawMessage, omitted []string) ([]byte, error) {
+	for _, f := range protocolFields {
+		if _, ok := obj[f]; ok {
+			return nil, fmt.Errorf("carries the protocol field %q", f)
+		}
+	}
+	kept := make(map[string]json.RawMessage, len(obj))
+	for k, v := range obj {
+		kept[k] = v
+	}
+	for _, f := range omitted {
+		delete(kept, f)
+	}
+	return wire.CanonicalJSON(kept)
+}
+
+func isPing(frame map[string]json.RawMessage) bool {
+	var t string
+	return json.Unmarshal(frame["type"], &t) == nil && t == "ping"
+}
+
+// ParseContentRequest reads the request body a person sent.
+func ParseContentRequest(body []byte) (map[string]json.RawMessage, error) {
+	var req map[string]json.RawMessage
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("proof: content request: %w", err)
+	}
+	if req == nil {
+		return nil, errors.New("proof: content request: not a JSON object")
+	}
+	return req, nil
+}
+
+// ParseContentResponse reads the response body a person received and returns its
+// JSON objects in order. It takes a JSON body, the raw text of an event stream,
+// or a stream's objects saved one after another without the event lines.
+//
+// From an event stream only the `data:` lines are read, as an SSE client does,
+// and the closing `[DONE]` is dropped.
+func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
+	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
+		body = eventStreamData(body)
+	}
+	var frames []map[string]json.RawMessage
+	for dec := json.NewDecoder(bytes.NewReader(body)); ; {
+		var frame map[string]json.RawMessage
+		if err := dec.Decode(&frame); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("proof: content response: JSON %d: %w", len(frames)+1, err)
+		}
+		if frame == nil {
+			return nil, fmt.Errorf("proof: content response: JSON %d is not an object", len(frames)+1)
+		}
+		frames = append(frames, frame)
+	}
+	if len(frames) == 0 {
+		return nil, errors.New("proof: content response: no JSON found; for a stream, keep the raw event stream")
+	}
+	return frames, nil
+}
+
+// eventStreamData returns the contents of an event stream's data lines, without
+// the closing [DONE].
+func eventStreamData(body []byte) []byte {
+	var data []byte
+	for line := range bytes.Lines(body) {
+		value, ok := bytes.CutPrefix(line, []byte("data:"))
+		if !ok || string(bytes.TrimSpace(value)) == "[DONE]" {
+			continue
+		}
+		data = append(append(data, value...), '\n')
+	}
+	return data
+}
+
+// Verify checks the content signature against the request and the response a
+// person holds. salt comes from the proof ID; expectedSigner is the provider's
+// on-chain teeSignerAddress, never an address the broker reports.
+//
+// It fails closed, and reports everything that does not match, joined, so a tool
+// can say which part is wrong: ErrContentRequest, ErrContentResponse, ErrSigner.
+//
+// A nil error does not cover the members the scheme leaves out: `model` in either
+// half, `stream_options` and `verify_tee` in the request, `x_0g_trace` in the
+// response, and the whole of a `ping`. A tool must not present them as proven.
+func (p ContentProof) Verify(salt string, req map[string]json.RawMessage, resp []map[string]json.RawMessage, expectedSigner string, recover RecoverFunc) error {
+	if recover == nil {
+		return errors.New("proof: no recover function supplied")
+	}
+	if strings.TrimSpace(expectedSigner) == "" {
+		return errors.New("proof: no expected on-chain signer")
+	}
+	scheme, err := parseScheme(p.Text)
+	if err != nil {
+		return err
+	}
+	if scheme != SchemeContent {
+		return fmt.Errorf("proof: unexpected scheme %q (want %q)", scheme, SchemeContent)
+	}
+	reqH, err := ContentRequestHash(salt, req)
+	if err != nil {
+		return err
+	}
+	respH, err := ContentResponseHash(salt, resp)
+	if err != nil {
+		return err
+	}
+	// parseScheme has checked the shape: exactly three parts.
+	signed := strings.Split(p.Text, ":")
+	var errs []error
+	if signed[1] != hex.EncodeToString(reqH[:]) {
+		errs = append(errs, ErrContentRequest)
+	}
+	if signed[2] != hex.EncodeToString(respH[:]) {
+		errs = append(errs, ErrContentResponse)
+	}
+	return errors.Join(append(errs, verifySigner(p.Text, p.Signature, expectedSigner, recover))...)
+}
+
+// contentProofIDPrefix versions the ID's format, apart from the scheme's.
+const contentProofIDPrefix = "pf1"
+
+// ContentProofID is what a person keeps to have a response checked later. As
+// text it is pf1_<chatKey>_<provider address>_<salt>: where the signature is, and
+// the salt to hash with. Nobody else stores it. It is as private as the content,
+// since its salt lets a short text be guessed from the signed hashes.
+type ContentProofID struct {
+	// ChatKey is the ZG-Res-Key of the response, the key the signature is stored
+	// under.
+	ChatKey string
+	// Provider is the provider's on-chain address, 0x and 40 lowercase hex. The
+	// serving URL and the signer are looked up from it.
+	Provider string
+	// Salt is what the request carried in `_proof`.
+	Salt string
+}
+
+// Encode returns the ID as text, or an error when a part cannot be in one.
+func (id ContentProofID) Encode() (string, error) {
+	id.Provider = strings.ToLower(id.Provider)
+	if err := id.validate(); err != nil {
+		return "", err
+	}
+	return strings.Join([]string{contentProofIDPrefix, id.ChatKey, id.Provider, id.Salt}, "_"), nil
+}
+
+// ParseContentProofID reads an ID. A provider address in mixed case is accepted
+// and returned in lower case.
+func ParseContentProofID(s string) (ContentProofID, error) {
+	parts := strings.Split(s, "_")
+	if parts[0] != contentProofIDPrefix {
+		return ContentProofID{}, fmt.Errorf("proof: not a content proof ID: it must start with %s_", contentProofIDPrefix)
+	}
+	if len(parts) != 4 {
+		return ContentProofID{}, fmt.Errorf("proof: a content proof ID has 4 parts separated by _, got %d", len(parts))
+	}
+	id := ContentProofID{ChatKey: parts[1], Provider: strings.ToLower(parts[2]), Salt: parts[3]}
+	if err := id.validate(); err != nil {
+		return ContentProofID{}, err
+	}
+	return id, nil
+}
+
+// maxChatKeyLen is well above the UUID a broker uses.
+const maxChatKeyLen = 128
+
+// validate limits the chat key to letters, digits and hyphens: a verifier puts it
+// in a URL path, and an ID comes from whoever wants the content checked.
+func (id ContentProofID) validate() error {
+	if id.ChatKey == "" || len(id.ChatKey) > maxChatKeyLen || strings.Trim(id.ChatKey, "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != "" {
+		return errors.New("proof: content proof ID: the chat key must be letters, digits and hyphens")
+	}
+	addr, ok := strings.CutPrefix(id.Provider, "0x")
+	if !ok || len(addr) != 40 || strings.Trim(addr, "0123456789abcdef") != "" {
+		return errors.New("proof: content proof ID: the provider must be 0x and 40 hex characters")
+	}
+	if err := wire.ValidateContentSalt(id.Salt); err != nil {
+		return fmt.Errorf("proof: content proof ID: %w", err)
+	}
+	return nil
+}

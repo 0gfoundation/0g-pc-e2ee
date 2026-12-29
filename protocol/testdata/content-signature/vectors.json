@@ -1,0 +1,97 @@
+{
+  "salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "chat_key": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+  "provider": "0x1234567890abcdef1234567890abcdef12345678",
+  "proof_id": "pf1_3f2504e0-4f89-41d3-9a0c-0305e82c3301_0x1234567890abcdef1234567890abcdef12345678_000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "signer_private_key": "0x4646464646464646464646464646464646464646464646464646464646464646",
+  "signer_address": "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F",
+  "cases": [
+    {
+      "name": "openai",
+      "description": "A chat completion. The gateway and the router change the omitted request members and the router re-serializes the rest; the router renames the response's model and adds its trace.",
+      "request": "{\"model\":\"0g/auto\",\"messages\":[{\"role\":\"user\",\"content\":\"1+1=?\"}]}",
+      "same_request": [
+        "{\"messages\":[{\"content\":\"1+1=?\",\"role\":\"user\"}],\"model\":\"glm-5.3\",\"stream_options\":{\"include_usage\":true}}",
+        "{\n  \"verify_tee\": true,\n  \"model\": \"GLM\",\n  \"messages\": [ {\"role\": \"user\", \"content\": \"1+1=\\u003f\"} ]\n}\n"
+      ],
+      "response": "{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"2\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":1,\"total_tokens\":10}}",
+      "same_response": [
+        "{\n  \"x_0g_trace\": {\"request_id\": \"r1\"},\n  \"usage\": {\"total_tokens\": 10, \"prompt_tokens\": 9, \"completion_tokens\": 1},\n  \"choices\": [{\"finish_reason\": \"stop\", \"message\": {\"content\": \"2\", \"role\": \"assistant\"}, \"index\": 0}],\n  \"created\": 1767000000,\n  \"object\": \"chat.completion\",\n  \"id\": \"chatcmpl-1\",\n  \"model\": \"0g/auto\"\n}\n"
+      ],
+      "jq": true,
+      "request_canonical": "{\"messages\":[{\"content\":\"1+1=?\",\"role\":\"user\"}]}",
+      "request_hash": "00aba43f39067646f0435582a28efc1ece79fa37860288fcf4df82cbcf5244b6",
+      "response_canonical": "[{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"2\",\"role\":\"assistant\"}}],\"created\":1767000000,\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":9,\"total_tokens\":10}}]",
+      "response_hash": "a837e23fc01977a5a8eedfc2e0d1f24e03dd7667c3bfc8de2ea902aa90351fc9",
+      "text": "zg-sig-v1/content:00aba43f39067646f0435582a28efc1ece79fa37860288fcf4df82cbcf5244b6:a837e23fc01977a5a8eedfc2e0d1f24e03dd7667c3bfc8de2ea902aa90351fc9",
+      "signature": "0x76a23ccf0c7979ead21e4f858eff695601d75f08df792a999d8abee73f4615251b15cbfdba724426d3d97d09bad6cd0b2301de2f571146b3cd2759f1eb2afa791b"
+    },
+    {
+      "name": "openai-stream",
+      "description": "A streamed chat completion, ending with the usage frame and [DONE]. The other spellings are CRLF line ends with a comment and no space after `data:`, and the objects saved one per line.",
+      "request": "{\"model\":\"glm-5.3\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"\u6253\u4e2a\u62db\u547c\"}],\"temperature\":0.7}",
+      "same_request": [
+        "{\"temperature\":0.70,\"stream_options\":{\"include_usage\":true},\"stream\":true,\"model\":\"m\",\"messages\":[{\"content\":\"\u6253\u4e2a\u62db\u547c\",\"role\":\"user\"}]}"
+      ],
+      "response": "data: {\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\u4f60\u597d <b>\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12},\"x_0g_trace\":{\"request_id\":\"r2\"}}\n\ndata: [DONE]\n\n",
+      "same_response": [
+        ": keep-alive\r\n\r\ndata:{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\r\n\r\ndata:{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\u4f60\u597d <b>\"},\"finish_reason\":null}]}\r\n\r\ndata:{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata:{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12},\"x_0g_trace\":{\"request_id\":\"r2\"}}\r\n\r\ndata:[DONE]\r\n\r\n",
+        "{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\u4f60\u597d <b>\"},\"finish_reason\":null}]}\n{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n{\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":1767000000,\"model\":\"glm-5.3\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12},\"x_0g_trace\":{\"request_id\":\"r2\"}}\n"
+      ],
+      "jq": true,
+      "request_canonical": "{\"messages\":[{\"content\":\"\u6253\u4e2a\u62db\u547c\",\"role\":\"user\"}],\"stream\":true,\"temperature\":0.7}",
+      "request_hash": "5b9407591742d0f8f00f5ebf8ca647d561ca40a912fc2b06ea6fae539d4dbbef",
+      "response_canonical": "[{\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":null,\"index\":0}],\"created\":1767000000,\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\"},{\"choices\":[{\"delta\":{\"content\":\"\u4f60\u597d <b>\"},\"finish_reason\":null,\"index\":0}],\"created\":1767000000,\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\"},{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":1767000000,\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\"},{\"choices\":[],\"created\":1767000000,\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":3,\"prompt_tokens\":9,\"total_tokens\":12}}]",
+      "response_hash": "fd2942d6c0567b8469bf9031ef8f6fdb1b429bbb37cc575fa166a84ca1f56b74",
+      "text": "zg-sig-v1/content:5b9407591742d0f8f00f5ebf8ca647d561ca40a912fc2b06ea6fae539d4dbbef:fd2942d6c0567b8469bf9031ef8f6fdb1b429bbb37cc575fa166a84ca1f56b74",
+      "signature": "0xb4c9bc694e3dace729700979b3d54d68b02a91215e6935f045dcb455145291066c4afbd177485b91becdbfccd3ee661c82013f3b23440779fc37ef07f7cfcc721b"
+    },
+    {
+      "name": "anthropic",
+      "description": "A message. Only top-level members are omitted, so a `model` deeper in the request is hashed. The temperature is written 1.0, as Python clients do.",
+      "request": "{\"model\":\"glm-5.3\",\"max_tokens\":64,\"temperature\":1.0,\"system\":\"Be brief.\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"1+1=?\"}]}],\"tools\":[{\"name\":\"calc\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"model\":{\"type\":\"string\"}}}}]}",
+      "same_request": [],
+      "response": "{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"glm-5.3\",\"content\":[{\"type\":\"text\",\"text\":\"2\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}",
+      "same_response": [],
+      "jq": true,
+      "request_canonical": "{\"max_tokens\":64,\"messages\":[{\"content\":[{\"text\":\"1+1=?\",\"type\":\"text\"}],\"role\":\"user\"}],\"system\":\"Be brief.\",\"temperature\":1,\"tools\":[{\"input_schema\":{\"properties\":{\"model\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"calc\"}]}",
+      "request_hash": "4d840bdc5d0a7896f7ac63d10ca11ccd29a112e9b8dd6405285a4c92856fd3f0",
+      "response_canonical": "[{\"content\":[{\"text\":\"2\",\"type\":\"text\"}],\"id\":\"msg_2\",\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}]",
+      "response_hash": "a5f2cf255ff62e5e784ef61b6181c40895b7ab822df7385aa6109081bf5b9c83",
+      "text": "zg-sig-v1/content:4d840bdc5d0a7896f7ac63d10ca11ccd29a112e9b8dd6405285a4c92856fd3f0:a5f2cf255ff62e5e784ef61b6181c40895b7ab822df7385aa6109081bf5b9c83",
+      "signature": "0x5f370783b6782d1363c61068626cfc5ef57754bf94bfe4435aa5c871932852c003bf5468f5a1a6449681ad5f3e979c6de9e6387d57ee7b25d7d4581e679dc4aa1b"
+    },
+    {
+      "name": "anthropic-stream",
+      "description": "A streamed message with a ping, which is skipped. `message.model` inside message_start is hashed: only top-level members are omitted. The other spelling is what an SDK hands over: no ping.",
+      "request": "{\"model\":\"glm-5.3\",\"max_tokens\":64,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"1+1=?\"}]}",
+      "same_request": [],
+      "response": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"model\":\"glm-5.3\",\"content\":[],\"usage\":{\"input_tokens\":9,\"output_tokens\":0}}}\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"2\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1},\"x_0g_trace\":{\"request_id\":\"r1\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+      "same_response": [
+        "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"model\":\"glm-5.3\",\"content\":[],\"usage\":{\"input_tokens\":9,\"output_tokens\":0}}}\n{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"2\"}}\n{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1},\"x_0g_trace\":{\"request_id\":\"r1\"}}\n{\"type\":\"message_stop\"}"
+      ],
+      "jq": true,
+      "request_canonical": "{\"max_tokens\":64,\"messages\":[{\"content\":\"1+1=?\",\"role\":\"user\"}],\"stream\":true}",
+      "request_hash": "5a089a4b9e87250ea4dee37cf9a874cd8df1fa446c2699be5fa21e6c2be67dab",
+      "response_canonical": "[{\"message\":{\"content\":[],\"id\":\"msg_1\",\"model\":\"glm-5.3\",\"role\":\"assistant\",\"usage\":{\"input_tokens\":9,\"output_tokens\":0}},\"type\":\"message_start\"},{\"delta\":{\"text\":\"2\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"},{\"delta\":{\"stop_reason\":\"end_turn\"},\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}},{\"type\":\"message_stop\"}]",
+      "response_hash": "1a07202affdc5844ab8bf0b81c2a751b30d5c03d60f079279087efb81e6b08f6",
+      "text": "zg-sig-v1/content:5a089a4b9e87250ea4dee37cf9a874cd8df1fa446c2699be5fa21e6c2be67dab:1a07202affdc5844ab8bf0b81c2a751b30d5c03d60f079279087efb81e6b08f6",
+      "signature": "0x0ba3636e491ee3547d43d0ee5c004f88d374622e3286fa25a5a28507239d21db4db66cec080f6141a48a370eaab800f18245a689c7c2620e510d9c6bf0565bc71c"
+    },
+    {
+      "name": "json-forms",
+      "description": "Numbers and strings whose JCS form differs from the text sent: integers beyond 2^53, 1.0, -0 and exponents take the ECMAScript form, only the required escapes remain, and names sort by UTF-16 code unit. jq writes 1e-7 and some of the others differently, so the shell commands do not apply.",
+      "request": "{\"model\":\"glm-5.3\",\"seed\":9007199254740993,\"temperature\":1.0,\"top_p\":1e-7,\"presence_penalty\":-0.0,\"max_tokens\":1E+2,\"messages\":[{\"role\":\"user\",\"content\":\"<a href=\\\"\\u002f\\\">\\u00e9 \\ud83d\\ude00 \\u2028 \\u0007</a> & \\/\"}],\"metadata\":{\"\ue000\":1,\"\ud83d\ude00\":2,\"b\":[],\"a\":{}}}",
+      "same_request": [],
+      "response": "{\"id\":\"chatcmpl-3\",\"model\":\"glm-5.3\",\"created\":1.767e9,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"logprobs\":{\"content\":[{\"token\":\"ok\",\"logprob\":-0.000001234,\"bytes\":[111,107]}]}}],\"usage\":{\"prompt_tokens\":12345678901234567890,\"completion_tokens\":333333333.33333329}}",
+      "same_response": [],
+      "jq": false,
+      "request_canonical": "{\"max_tokens\":100,\"messages\":[{\"content\":\"<a href=\\\"/\\\">\u00e9 \ud83d\ude00 \u2028 \\u0007</a> & /\",\"role\":\"user\"}],\"metadata\":{\"a\":{},\"b\":[],\"\ud83d\ude00\":2,\"\ue000\":1},\"presence_penalty\":0,\"seed\":9007199254740992,\"temperature\":1,\"top_p\":1e-7}",
+      "request_hash": "03dea15da906eb0e130d42eefddc92390213958ac39e8a9f562a4c484c435e84",
+      "response_canonical": "[{\"choices\":[{\"index\":0,\"logprobs\":{\"content\":[{\"bytes\":[111,107],\"logprob\":-0.000001234,\"token\":\"ok\"}]},\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":1767000000,\"id\":\"chatcmpl-3\",\"usage\":{\"completion_tokens\":333333333.3333333,\"prompt_tokens\":12345678901234567000}}]",
+      "response_hash": "b7937a46cb76acb43f6a193926676c831d0fda4eb1d866cb4e8f0cabfd32b0d9",
+      "text": "zg-sig-v1/content:03dea15da906eb0e130d42eefddc92390213958ac39e8a9f562a4c484c435e84:b7937a46cb76acb43f6a193926676c831d0fda4eb1d866cb4e8f0cabfd32b0d9",
+      "signature": "0x3693c904f7a7bd564e3f1a036e1854b9b584bfef6d84a10e571e1d3b3ec02a075ecbacac08e3701eba965f40d2081fa71c2e52cd3ea77d3393376628ef4b0a561c"
+    }
+  ]
+}
