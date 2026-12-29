@@ -102,7 +102,7 @@ func (c *Client) verifyNonStream(ctx context.Context, provider Provider, header 
 		c.metricVerifyFail("signature")
 		return UpstreamUnverified, fmt.Errorf("response signature: %w", err)
 	}
-	return "", nil
+	return c.requireContentProof(ctx, sig)
 }
 
 // verifyStream verifies a streamed E2EE response after the final frame, using the
@@ -120,12 +120,13 @@ func (c *Client) verifyStream(ctx context.Context, provider Provider, header htt
 		c.metricVerifyFail("signature")
 		return UpstreamUnverified, fmt.Errorf("response signature: %w", err)
 	}
-	return "", nil
+	return c.requireContentProof(ctx, sig)
 }
 
 // metricVerifyFail reports one response-verification failure to the metrics hook
 // (no-op when unset), matching logOpenFailure's independence from the debug
-// logger. reason is a fixed low-cardinality label ("fetch" or "signature").
+// logger. reason is a fixed low-cardinality label ("fetch", "signature" or
+// "content_proof", a content proof asked for and not returned).
 func (c *Client) metricVerifyFail(reason string) {
 	if c.metrics != nil {
 		c.metrics.ResponseVerificationFailure(reason)

@@ -1769,6 +1769,10 @@ and warmer liveness).
   on by default, SPEC §7.6): a provider whose quote at its on-chain URL advertises
   `"e2ee_features": ["resp-bind"]` gets requests whose response the router cannot
   substitute, refused at the first frame rather than after the stream.
+  The same sweep decides which providers can make a **content proof**
+  (`ZG_GATEWAY_CONTENT_PROOF`, off by default, SPEC §8.3). Off, a request with
+  `X-0G-Proof` is refused with 501; on, it goes only to a provider whose quote
+  advertises `content-proof`.
   The **boot-chain** check (hop 3) is **enforced** (`ZG_GATEWAY_ATTEST_ENFORCE`): a
   provider whose boot chain is not in the allowlist is refused rather than warned about,
   and the request falls back to the next candidate — with a single provider registered

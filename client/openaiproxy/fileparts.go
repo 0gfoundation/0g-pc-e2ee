@@ -165,7 +165,8 @@ func autoRouted(r *http.Request) bool {
 //
 // The message offers only what can work for this caller:
 //   - "0g/auto", where the caller of Register routes it (WithAutoRouting) and
-//     this request did not already come that way (MarkAutoRouted);
+//     this request did not already come that way (MarkAutoRouted) and does not
+//     ask for a content proof, which a model that reads files cannot have;
 //   - the off header, where there is a cleartext path and the caller did not
 //     itself just ask for required (preferred never gets here). It may still
 //     be refused, with 403 encrypted_transit_mismatch, if the account or API
@@ -173,7 +174,7 @@ func autoRouted(r *http.Request) bool {
 //     preview; it says so.
 func (o options) refuseFilePart(w http.ResponseWriter, r *http.Request) {
 	ways := []string{"remove the file or paste its text"}
-	if o.autoRouting && !autoRouted(r) {
+	if want, _ := proofRequested(r.Header); o.autoRouting && !autoRouted(r) && !want {
 		ways = append(ways, `use model "0g/auto"`)
 	}
 	if o.cleartext != nil && callerTransit(r) != core.TransitRequired {

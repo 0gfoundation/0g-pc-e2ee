@@ -259,7 +259,7 @@ var (
 	})
 	verificationFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "response_verification_failures_total",
-		Help: "§8 response-signature verification failures by reason (fetch|signature).",
+		Help: "§8 response-signature verification failures by reason (fetch|signature|content_proof).",
 	}, []string{"reason"})
 
 	// Route preview (route.preview) — the ONE outbound dependency on the request
@@ -865,7 +865,7 @@ func Completion(result, source, stage string) {
 func ResponseOpenFailure() { openFailures.Inc() }
 
 // ResponseVerificationFailure counts one §8 response-signature verification
-// failure, by reason ("fetch" or "signature").
+// failure, by reason ("fetch", "signature" or "content_proof").
 func ResponseVerificationFailure(reason string) {
 	verificationFailures.WithLabelValues(reason).Inc()
 }

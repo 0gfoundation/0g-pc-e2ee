@@ -600,7 +600,7 @@ func main() {
 				providers:      cleartextProviders,
 				noneSealable:   built.NoneSealable(),
 			}),
-			withQuoter(quoter), withToolLoop(toolLoop)))),
+			withQuoter(quoter), withToolLoop(toolLoop), withContentProofs(f.ContentProofs())))),
 		ReadHeaderTimeout: 10 * time.Second, // mitigate slow-header (Slowloris) clients
 		// Backstop for every route: see serverReadTimeout. The sealed inference
 		// routes are bounded tighter, from admission, by defaultBodyReadTimeout.
@@ -1002,6 +1002,9 @@ type handlerConfig struct {
 	quoterURL *url.URL
 	// toolLoop, when set, serves the tools it turns on (openaiproxy.WithToolLoop).
 	toolLoop *openaiproxy.ToolLoop
+	// contentProofs serves X-0G-Proof (openaiproxy.ProofGuard); without it the
+	// header is refused.
+	contentProofs bool
 }
 
 // withEntryPolicy sets the whole policy in one call, which is how main passes it:
@@ -1018,6 +1021,11 @@ func withQuoter(u *url.URL) handlerOption {
 // withToolLoop serves l on the chat and messages surfaces; nil changes nothing.
 func withToolLoop(l *openaiproxy.ToolLoop) handlerOption {
 	return func(dst *handlerConfig) { dst.toolLoop = l }
+}
+
+// withContentProofs serves requests that ask for a content proof.
+func withContentProofs(on bool) handlerOption {
+	return func(dst *handlerConfig) { dst.contentProofs = on }
 }
 
 // newHandler mounts the shared OpenAI proxy, the gateway-only operational routes
@@ -1078,7 +1086,10 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 	// cleartext claim is made, and the one that could go stale.
 	sealingOn := policy.sealingOn()
 	routerProxy := checkCleartextProviders(newRouterProxy(routerTarget, logger), policy.providers)
-	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, dropInformational(routerProxy))
+	// A request asking for a content proof is refused here rather than sent on: the
+	// model it names is not sealed, and no proof can be made of a cleartext request.
+	// ProofGuard keeps such a request off every other route.
+	passthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone, openaiproxy.RefuseProofInClear(dropInformational(routerProxy)))
 	// The catalog's `e2ee` field is written UNDER the cache (catalogstamp.go), so
 	// a cached body is stamped once per fill.
 	cachedPassthrough := openaiproxy.MarkE2EE(openaiproxy.E2EEValueNone,
@@ -1437,7 +1448,9 @@ func newHandler(clients map[string]*core.Client, routerTarget *url.URL, allowedO
 			evidenceRoute(evidenceDir,
 				freshEvidenceRoute(cfg.quoterURL,
 					openaiproxy.CORS(allowedOrigins, policy.credentialsAllowed(),
-						toolsGuard(sealedNamespaceGuard(surfaces, mux)))))))
+						// Inside the namespace guard, so the path it reads is the
+						// canonical one.
+						toolsGuard(sealedNamespaceGuard(surfaces, openaiproxy.ProofGuard(cfg.contentProofs, mux))))))))
 }
 
 // withClientIP records each request's client address for clientip.Stamp, when the

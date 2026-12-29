@@ -52,13 +52,15 @@ const DefaultAllowedOriginsCSV = "https://0g.ai,https://*.0g.ai,http://localhost
 const corsAllowMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
 // corsAllowHeaders is the FIXED part of the preflight's Access-Control-Allow-Headers:
-// the router's own list, the two headers only the gateway sees, and every routing
+// the router's own list, the headers only the gateway sees, and every routing
 // directive the router consumes today.
 //
 //   - x-api-key — the Anthropic-convention credential this proxy accepts
 //     alongside Authorization (see credential()). The router does not list it;
 //     the gateway must, or an Anthropic-SDK-shaped browser call fails preflight.
 //   - X-Request-Id — honored inbound for cross-hop correlation (see accesslog.go).
+//   - X-0G-Proof — a request for a content proof (proofs.go), answered here and
+//     never forwarded.
 //   - The Max-Price-Usd caps are header-only on the router (no body equivalent), so
 //     omitting them here does not merely make a header awkward to send — it puts
 //     price ceilings entirely out of reach of a browser client.
@@ -77,7 +79,8 @@ const corsAllowHeaders = "Origin, Content-Type, Authorization, x-api-key, X-Requ
 	"X-0G-Source-Id, HTTP-Referer, X-Title, " +
 	"X-0G-Provider-Address, X-0G-Provider-Identity, X-0G-Provider-Sort, X-0G-Provider-Trust-Mode, X-0G-Provider-Allow-Fallbacks, " +
 	"X-0G-Provider-Require-Parameters, X-0G-Provider-Max-Price-Usd-Prompt, " +
-	"X-0G-Provider-Max-Price-Usd-Completion, X-0G-Provider-Max-Price-Usd-Image"
+	"X-0G-Provider-Max-Price-Usd-Completion, X-0G-Provider-Max-Price-Usd-Image, " +
+	HeaderProof
 
 // corsFixedAllowHeaderSet indexes corsAllowHeaders for case-insensitive lookup, so
 // allowHeadersFor does not repeat a name the fixed list already advertises.
@@ -171,10 +174,10 @@ func isHeaderToken(s string) bool {
 const corsMaxAge = "43200"
 
 // corsExposeHeaders is derived from the SAME list the proxy actually re-emits
-// (passthroughResponseHeaders) plus the three headers the proxy originates itself —
-// ZG-Res-Key, which setResKey surfaces separately; X-Provider, which setProvider
-// emits from the client's own routing pin rather than forwarding the router's
-// same-named claim; and HeaderGatewayInstance, which StampInstance sets when the
+// (passthroughResponseHeaders) plus the headers the proxy originates itself —
+// among them ZG-Res-Key, which setResKey surfaces separately; X-Provider, which
+// setProvider emits from the client's own routing pin rather than forwarding the
+// router's same-named claim; HeaderProofID; and HeaderGatewayInstance, which StampInstance sets when the
 // gateway is configured to identify its replica.
 // Deriving it instead of restating it is what keeps the two from drifting: a
 // header added to the passthrough set becomes readable by browser JS
@@ -188,7 +191,7 @@ const corsMaxAge = "43200"
 // the response does not carry is a no-op, and making the advertisement depend on
 // the toggle would put a deployment flag into the CORS answer for no gain.
 var corsExposeHeaders = strings.Join(append(
-	[]string{headerResKey, headerProvider, HeaderGatewayInstance, HeaderE2EE,
+	[]string{headerResKey, headerProvider, HeaderProofID, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
 		HeaderAutoTask, HeaderAutoTier, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...), ", ")
 

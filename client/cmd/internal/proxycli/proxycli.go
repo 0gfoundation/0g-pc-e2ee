@@ -212,6 +212,7 @@ type Flags struct {
 	providerReg     *string
 	providerRegRPC  *string
 	respBind        *bool
+	contentProof    *bool
 }
 
 // defaultWarmInterval is the refresh-ahead period of the background quote-cache
@@ -236,7 +237,7 @@ const defaultCollateralTTL = time.Hour
 // default: <envPrefix>_LISTEN, _ROUTER_URL, _PROVIDER_URL,
 // _ATTEST, _ATTEST_ENFORCE, _ONCHAIN, _ONCHAIN_ENFORCE, _NETWORK,
 // _CHAIN_RPC_URL, _SERVING_CONTRACT, _WARM, _PCCS_URL, _RUNTIME_RELEASES,
-// _PROVIDER_ENFORCE, _RESP_BIND.
+// _PROVIDER_ENFORCE, _RESP_BIND, _CONTENT_PROOF.
 // defaultListen is the built-in listen address used when neither the flag nor
 // <envPrefix>_LISTEN is set.
 //
@@ -284,6 +285,8 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 			fmt.Sprintf("JSON-RPC endpoint of the -provider-registry environment's chain. Empty: its public endpoint (env %s)", env("PROVIDER_REGISTRY_RPC_URL"))),
 		respBind: fs.Bool("resp-bind", envBool(env("RESP_BIND"), true),
 			fmt.Sprintf("seal requests with the response binding (SPEC §7.6) to every provider whose quote, read by the -warm warmer at the provider's on-chain URL, advertises it, so a stream the router substitutes is refused at its first frame instead of after the whole stream; inert without -warm, which is the only source it trusts. false is the kill switch (env %s)", env("RESP_BIND"))),
+		contentProof: fs.Bool("content-proof", envBool(env("CONTENT_PROOF"), false),
+			fmt.Sprintf("serve X-0G-Proof: content, a proof of one request and its response that an outside party can check (SPEC §8.3). Such a request goes only to a provider whose quote, read by the -warm warmer at the provider's on-chain URL, offers it, and fails when none does; requires -warm and -verify-responses. Off, the header is refused (env %s)", env("CONTENT_PROOF"))),
 	}
 }
 
@@ -487,6 +490,10 @@ func sealingClients(r core.Resolver, served []endpoint.Endpoint, coreOpts []core
 // Build makes will check each response's signature.
 func (f *Flags) VerifiesResponses() bool { return *f.verifyResponses }
 
+// ContentProofs reports whether -content-proof is set: whether the front end should
+// serve requests that ask for a content proof (openaiproxy.ProofGuard).
+func (f *Flags) ContentProofs() bool { return *f.contentProof }
+
 // Build validates the parsed flags and constructs the wired client core: a
 // per-request route resolver (optionally DCAP-verifying each provider's TDX
 // quote) feeding one core.Client per served row. label is used only for the
@@ -562,6 +569,12 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	}
 	if *f.warmOn && (!*f.attestOn || !*f.onchainOn) {
 		logger.Error("-warm requires -attest and -onchain")
+		os.Exit(1)
+	}
+	// The warmer is the only source of which providers make proofs, and the signature
+	// fetch the only place a missing one is noticed.
+	if *f.contentProof && (!*f.warmOn || !*f.verifyResponses) {
+		logger.Error("-content-proof requires -warm and -verify-responses")
 		os.Exit(1)
 	}
 	// The provider registry follows the gateway's domain when given one (providerRegistryEnv).
@@ -753,6 +766,10 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	if *f.warmOn && resolver != nil && *f.respBind {
 		routerOpts = append(routerOpts, route.WithResponseBinding())
 		logger.Info("response binding enabled for providers that advertise it", "label", label)
+	}
+	if *f.contentProof {
+		routerOpts = append(routerOpts, route.WithContentProofs())
+		logger.Info("content proofs enabled, with the providers that offer them", "label", label)
 	}
 	router := route.New(*f.RouterURL, routerOpts...)
 

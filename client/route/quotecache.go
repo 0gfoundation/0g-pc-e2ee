@@ -83,6 +83,9 @@ type quoteFacts struct {
 	// reply is unauthenticated and, on the request path, came from a URL the router
 	// chose, so only the warmer acts on it (respbind.go).
 	respBind bool
+	// contentProof is whether it advertised content proofs (SPEC §8.3), under the
+	// same rule (contentproof.go).
+	contentProof bool
 }
 
 func newQuoteCache(ttl time.Duration) *quoteCache {

@@ -23,6 +23,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
+	"github.com/0gfoundation/0g-pc-e2ee/client/toolloop"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
@@ -235,6 +236,9 @@ func (o options) errorEnvelope(r *http.Request, err error) map[string]any {
 			"_0g":   map[string]any{"source": "gateway"},
 		}
 	}
+	if body := proofEnvelope(err); body != nil {
+		return body
+	}
 	var e *core.Error
 	if !errors.As(err, &e) {
 		return map[string]any{
@@ -359,6 +363,11 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			readBodyError(w, err)
 			return
 		}
+		wantProof, err := proofRequested(r.Header)
+		if err != nil {
+			refuseProof(w, r, http.StatusBadRequest, ErrCodeUnsupportedProof, err.Error()+".")
+			return
+		}
 		// The caller asked for plaintext in its own header: forward as sent.
 		if o.cleartext != nil && callerTransit(r) == core.TransitOff {
 			o.forwardOff(w, r, body)
@@ -388,6 +397,18 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		noteModel(r.Context(), req["model"])
+		if _, ok := req[fieldProof]; ok {
+			// Protocol, not a parameter. Sent on as it is, a salt of the caller's own
+			// would be in the clear in the route preview.
+			writeGatewayError(w, http.StatusBadRequest, fmt.Sprintf(
+				"field %q is reserved; ask for a content proof with the header %s: %s", fieldProof, HeaderProof, ProofContent))
+			return
+		}
+		if wantProof && len(toolloop.ListedTools(req["tools"])) > 0 {
+			refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable,
+				"A request that uses 0G server tools cannot have a content proof: it runs the model several times.")
+			return
+		}
 		// A sync image request asking for a URL cannot be sealed (imagePreSeal,
 		// SPEC §7.1). The caller's own preferred permits plaintext for it, so it is
 		// handled as the async submit's is (serveUnsealable): in the clear, marked,
@@ -436,6 +457,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		if ep.PreSeal != nil {
+			sent := req
 			if req, err = ep.PreSeal(req); err != nil {
 				msg := err.Error()
 				// The url refusal, to a caller that sent no readable header: say
@@ -445,6 +467,12 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 						`" to let this request go to the router unencrypted`
 				}
 				writeGatewayError(w, http.StatusBadRequest, msg)
+				return
+			}
+			if wantProof && changedBySealing(sent, req) != "" {
+				refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable,
+					"This request adds a tool mid-conversation (tool_addition). The gateway has to move it into \"tools\", "+
+						"so what the provider signs would not be the request you sent.")
 				return
 			}
 		}
@@ -472,6 +500,14 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		meta := &core.ResponseMeta{}
 		ctx = core.WithResponseMeta(ctx, meta)
 		noteMeta(ctx, meta)
+		if wantProof {
+			salt, err := wire.NewContentSalt()
+			if err != nil {
+				writeGatewayError(w, http.StatusInternalServerError, "generate the content proof's salt")
+				return
+			}
+			ctx = core.WithContentProof(ctx, salt)
+		}
 		// The caller's header may permit a downgrade when nothing can be
 		// sealed; see transitFallback.
 		fallback := o.transitFallback(w, r, body)
@@ -503,6 +539,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 		setPassthrough(w, meta.Header)
 		setResKey(w, meta)
 		setProvider(w, meta)
+		setProofID(w, meta)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(out)
 	})
@@ -559,6 +596,8 @@ func routingHeaders(h http.Header) http.Header {
 	// router-bound request).
 	if out != nil {
 		clientip.Strip(out)
+		// Asked of this proxy, and nothing the router should know or act on.
+		out.Del(HeaderProof)
 	}
 	return out
 }
@@ -687,6 +726,7 @@ func serveStream(ctx context.Context, w http.ResponseWriter, r *http.Request, ep
 		setPassthrough(w, meta.Header)
 		setResKey(w, meta)
 		setProvider(w, meta)
+		setProofID(w, meta)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no") // ask a fronting proxy (nginx) not to buffer

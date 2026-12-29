@@ -1807,8 +1807,10 @@ content signature is an addition. The §8.1 signature is still made, and the cli
 still verifies it on every response.
 
 Covered in this version: the `chat` and `anthropic` profiles, streaming or not.
-Status: defined here and implemented in this library; the broker and the gateway do
-not use it yet.
+Status: implemented in this library, the gateway (the request header
+`X-0G-Proof: content`, off unless it runs with `-content-proof`) and the checker
+`pcverify content`; the broker's half is in
+[0g-serving-broker](https://github.com/0gfoundation/0g-serving-broker).
 
 ```
 text  = "zg-sig-v1/content:<reqH>:<respH>"      // lowercase hex, signed as in §8

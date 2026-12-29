@@ -225,7 +225,7 @@ func (c *Client) Sealable(ctx context.Context, req wire.Request) error {
 	walk := candidateWalk{budget: c.resolveBudgetTO, sealedOnly: c.ep.Tool != ""}
 	otherTools := 0
 	unwanted := 0 // candidates WithCandidateFilter's filter refused
-	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
+	keep := candidateFilter(ctx)
 	for i := 0; i < cands.Len(); i++ {
 		if c.otherToolUnprepared(cands, i) {
 			otherTools++
@@ -263,5 +263,5 @@ func (c *Client) Sealable(ctx context.Context, req wire.Request) error {
 	if otherTools > 0 && otherTools == cands.Len() {
 		return &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoToolProvider}
 	}
-	return filteredEnd(unwanted, otherTools, false, cands.Len(), walkEnd(ctx, cands, &walk, false, fail))
+	return filteredEnd(ctx, unwanted, otherTools, false, cands.Len(), walkEnd(ctx, cands, &walk, false, fail))
 }

@@ -35,8 +35,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-
-	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
 // WithResponseBinding makes the Router seal requests with the response binding
@@ -46,37 +44,37 @@ import (
 // a sweep has seen a provider advertise the feature, requests to it are sealed as
 // before.
 func WithResponseBinding() Option {
-	return func(r *Router) { r.respBind = newRespBindStore(maxProviderIdentities) }
+	return func(r *Router) { r.respBind = newFeatureStore(maxProviderIdentities) }
 }
 
-// quoteAdvertisesRespBind reports whether a /v1/quote reply lists the response
-// binding among its `e2ee_features`. A reply without the field, or with one this
-// version cannot read, does not.
-func quoteAdvertisesRespBind(reply []byte) bool {
+// quoteAdvertises reports whether a /v1/quote reply lists feature among its
+// `e2ee_features`. A reply without the field, or with one this version cannot
+// read, lists none.
+func quoteAdvertises(reply []byte, feature string) bool {
 	var r struct {
 		Features []string `json:"e2ee_features"`
 	}
 	if err := json.Unmarshal(reply, &r); err != nil {
 		return false
 	}
-	return slices.Contains(r.Features, wire.FeatureResponseBind)
+	return slices.Contains(r.Features, feature)
 }
 
-// respBindStore holds, per provider address, whether the warmer last saw that
-// provider advertise the response binding. Safe for concurrent use.
-type respBindStore struct {
+// featureStore holds, per provider address, whether the warmer last saw that
+// provider advertise one feature. Safe for concurrent use.
+type featureStore struct {
 	mu  sync.Mutex
 	max int
 	on  map[string]struct{}
 }
 
-func newRespBindStore(max int) *respBindStore {
-	return &respBindStore{max: max, on: map[string]struct{}{}}
+func newFeatureStore(max int) *featureStore {
+	return &featureStore{max: max, on: map[string]struct{}{}}
 }
 
 // observe records what a verified quote fetched at addr's on-chain URL said.
 // Addresses compare case-insensitively: the catalog may use EIP-55 or lowercase.
-func (s *respBindStore) observe(addr string, advertised bool) {
+func (s *featureStore) observe(addr string, advertised bool) {
 	key := strings.ToLower(addr)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,15 +84,15 @@ func (s *respBindStore) observe(addr string, advertised bool) {
 	}
 	if _, ok := s.on[key]; !ok && len(s.on) >= s.max {
 		// Bounded by the warmer's enumeration, which only reaches addresses with an
-		// on-chain service; the cap is for a catalog that lists absurdly many. Not
-		// binding is the behavior before this existed.
+		// on-chain service; the cap is for a catalog that lists absurdly many. An
+		// address left out is treated as not having the feature.
 		return
 	}
 	s.on[key] = struct{}{}
 }
 
-// supports reports whether requests to addr are sealed with the binding.
-func (s *respBindStore) supports(addr string) bool {
+// supports reports whether addr was last seen advertising the feature.
+func (s *featureStore) supports(addr string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ok := s.on[strings.ToLower(addr)]

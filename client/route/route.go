@@ -299,7 +299,10 @@ type Router struct {
 	// respBind, when non-nil, is which providers the warmer saw advertise the
 	// response binding (respbind.go); requests to them carry it. Nil leaves every
 	// request unbound.
-	respBind *respBindStore
+	respBind *featureStore
+	// contentProof, when non-nil, is which providers the warmer saw offer content
+	// proofs (contentproof.go).
+	contentProof *featureStore
 	// identities keeps, per provider address, the outcome of the checks this process
 	// ran before sealing to that provider — read by the gateway's provider-identity
 	// endpoint (see provideridentity.go). Written only from the path that materializes
@@ -1244,10 +1247,12 @@ func (c *routeCandidates) Len() int { return len(c.providers) }
 // Preview implements core.CandidatePreviewer: candidate i as the route preview
 // gave it, nothing fetched, so core.WithCandidateFilter's filter can refuse it
 // before its key or quote is. Address, RouterProviderIdentity and Model are
-// what materialize puts in the same fields.
+// what materialize puts in the same fields, and so is ContentProof, which the
+// warmer already knows.
 func (c *routeCandidates) Preview(i int) core.Provider {
 	prov := c.providers[i]
-	return core.Provider{Address: prov.Address, RouterProviderIdentity: prov.ProviderIdentity, Model: prov.CanonicalID}
+	return core.Provider{Address: prov.Address, RouterProviderIdentity: prov.ProviderIdentity, Model: prov.CanonicalID,
+		ContentProof: c.router.offersContentProof(prov.Address)}
 }
 
 // EncryptedTransit implements core.TransitCandidates: the preview's
@@ -1475,6 +1480,8 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 		// Whether the warmer saw this provider advertise the response binding at its
 		// on-chain URL (respbind.go) — never anything this request path read.
 		BindResponse: c.router.bindsResponse(prov.Address),
+		// Likewise for content proofs (contentproof.go).
+		ContentProof: c.router.offersContentProof(prov.Address),
 	}, nil
 }
 
@@ -1736,7 +1743,8 @@ func (r *Router) verifyQuoteAt(ctx context.Context, quoteURL string) (res quoteR
 	}
 	// Recorded for every verification but trusted only from the warmer's, which
 	// fetched quoteURL from the provider's on-chain URL — see respbind.go.
-	facts.respBind = quoteAdvertisesRespBind(reply)
+	facts.respBind = quoteAdvertises(reply, wire.FeatureResponseBind)
+	facts.contentProof = quoteAdvertises(reply, wire.FeatureContentProof)
 	// The same reply, so the log cannot belong to another quote; and the RTMR3 it must
 	// replay to is the verified one, never a value read out of the reply.
 	facts.runtime = runtimeFacts{signer: verified.SignerAddr, encPub: verified.EncPub}
