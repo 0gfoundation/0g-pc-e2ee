@@ -46,7 +46,9 @@ const (
 	NameWebFetch  = "web_fetch"
 	// NameFileParse no request lists: it is for the files one attaches.
 	NameFileParse = "file_parse"
-	NameDatetime  = "datetime"
+	// NameFileOCR neither: it has the scanned pages of those files' PDFs read.
+	NameFileOCR  = "file_ocr"
+	NameDatetime = "datetime"
 )
 
 // The function tools the model sees in place of the server tools, described as

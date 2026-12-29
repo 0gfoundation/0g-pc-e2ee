@@ -11,7 +11,8 @@ import (
 // the list element and the map slot, roughly.
 const entryOverhead = 128
 
-// fileCache keeps the text of parsed PDFs by a SHA-256 key (cacheKey): each
+// fileCache keeps the text of parsed PDFs, and what is read of their scanned
+// pages, by a SHA-256 key (cacheKey, cacheKeyOf): each
 // entry for ttl from when it was stored, at most max bytes in all, the least
 // recently used going first.
 type fileCache struct {
@@ -119,6 +120,22 @@ func (c *fileCache) put(key [sha256.Size]byte, text string) {
 	}
 	if c.expiry == nil {
 		c.expiry = time.AfterFunc(c.ttl, c.sweep)
+	}
+}
+
+// replace changes the text kept for key, if one is, until when it was kept
+// already.
+func (c *fileCache) replace(key [sha256.Size]byte, text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old, ok := c.getLocked(key)
+	if !ok {
+		return
+	}
+	c.entries[key].Value.(*cacheEntry).text = text
+	c.size += int64(len(text)) - int64(len(old))
+	for c.size > c.max {
+		c.remove(c.order.Back())
 	}
 }
 

@@ -70,6 +70,11 @@ type Loop struct {
 	File        FileCall
 	FileContext func(ctx context.Context) (context.Context, context.CancelFunc)
 	Caller      string
+	// OCR, when set, has the scanned pages of PDFs read, one call a page, and
+	// OCRContext is CallContext for all of a request's together. Unset, a PDF
+	// with nothing but scans is refused by file-parse.
+	OCR        OCRCall
+	OCRContext func(ctx context.Context) (context.Context, context.CancelFunc)
 	// clock is what the datetime tool tells the time by: time.Now when nil.
 	clock func() time.Time
 }
@@ -688,16 +693,16 @@ func (st *state) observe(round int, c Call) {
 		if c.PageUnread {
 			outcome = OutcomePageUnread
 		}
-	case SF6:
+	case SF6, SM4: // SM4: a scanned page read; a model round is not counted here
 		outcome = OutcomeSuccess
 	case SF3, SF4:
 		outcome = OutcomeBusy
-	case ST3:
+	case ST3, SM3, SM1: // SM1 has a status when the router refused the preview
 		outcome = OutcomeToolError
 		if c.Status == 429 {
 			outcome = OutcomeBusy
 		}
-	case ST2, ST4, SF5, SF9a, SF9b, SF9c:
+	case ST2, ST4, SF5, SF9a, SF9b, SF9c, SM3a:
 		outcome = OutcomeToolError
 	case STSibling:
 		return // not a call's own outcome (S14)

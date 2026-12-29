@@ -115,8 +115,12 @@ type FileFailure struct {
 	// text: for the answer, never a log.
 	File string
 	Err  error
+	// OCR: this gateway reads scanned pages, so having only those is not why
+	// the file could not be read.
+	OCR bool
 	// Call is the record of the call that ended the request; nil when that was
-	// another request's call for the same file, which this one waited for.
+	// another request's call for the same file, which this one waited for, or no
+	// one call's.
 	Call *Call
 }
 
@@ -147,11 +151,16 @@ func (st *state) readFiles(ctx context.Context) error {
 	if err != nil || len(files) == 0 {
 		return err
 	}
+	if st.l.OCR != nil {
+		if err := st.readPDFs(ctx, files); err != nil {
+			return err
+		}
+	}
 	for i := range files {
 		if files[i].pdf == nil {
 			continue
 		}
-		text, err := st.parsePDF(ctx, &files[i])
+		text, err := st.parsePDF(ctx, &files[i], noOCR)
 		if err != nil {
 			return err
 		}
@@ -509,23 +518,28 @@ func decodeFileData(s string) ([]byte, error) {
 	return nil, errors.New("file data is not valid base64")
 }
 
+// noOCR, as ocrPages, is a parse for a gateway that does not read scanned pages:
+// file-parse is not told of them.
+const noOCR = -1
+
 // parsePDF returns a PDF's text, from the cache (design v3 SF1) or from
-// file-parse. With the cache on, a PDF the same caller already has being parsed
+// file-parse; with ocrPages, how many scanned pages the gateway can still read
+// for the request, a parsedPDF encoded instead. With the cache on, a PDF the same caller already has being parsed
 // (for another request) is waited for rather than parsed, and charged, a second
 // time.
-func (st *state) parsePDF(ctx context.Context, a *attachment) (string, error) {
+func (st *state) parsePDF(ctx context.Context, a *attachment, ocrPages int) (string, error) {
 	files := st.l.Files
 	if files.cache == nil || st.l.Caller == "" { // no credential to keep it for
-		return st.callParse(ctx, a)
+		return st.callParse(ctx, a, ocrPages)
 	}
-	key := cacheKey(st.l.Caller, a.pdf)
+	key := parsedKey(st.l.Caller, sha256.Sum256(a.pdf), ocrPages)
 	for {
 		text, ok, wait, done := files.cache.claim(key)
 		if ok {
 			return text, nil
 		}
 		if done != nil {
-			return st.parseOnce(ctx, a, done)
+			return st.parseOnce(ctx, a, ocrPages, done)
 		}
 		// Another call holds it: wait for it. What file-parse said about the
 		// file holds for this one too, and so do its not answering in time and
@@ -547,9 +561,9 @@ func (st *state) parsePDF(ctx context.Context, a *attachment) (string, error) {
 			switch ff.State {
 			case SF3, SF4:
 				// With its error, whose Retry-After holds here too.
-				return "", &FileFailure{State: ff.State, File: a.label, Err: ff.Err}
+				return "", &FileFailure{State: ff.State, File: a.label, OCR: ff.OCR, Err: ff.Err}
 			case SF5, SF8, SF8a:
-				return "", &FileFailure{State: ff.State, Code: ff.Code, File: a.label, Err: errors.New("the same file failed for another request")}
+				return "", &FileFailure{State: ff.State, Code: ff.Code, File: a.label, OCR: ff.OCR, Err: errors.New("the same file failed for another request")}
 			}
 		}
 	}
@@ -560,26 +574,41 @@ func (st *state) parsePDF(ctx context.Context, a *attachment) (string, error) {
 // so a hit (no charge, a quick answer) tells nobody what another caller has
 // read.
 func cacheKey(caller string, data []byte) [sha256.Size]byte {
-	c, d := sha256.Sum256([]byte(caller)), sha256.Sum256(data)
-	return sha256.Sum256(append(c[:], d[:]...))
+	return cacheKeyOf(caller, sha256.Sum256(data))
+}
+
+// parsedKey is cacheKey for a PDF parsed with ocrPages: which of its pages are
+// pictures depends on it.
+func parsedKey(caller string, content [sha256.Size]byte, ocrPages int) [sha256.Size]byte {
+	if ocrPages == noOCR {
+		return cacheKeyOf(caller, content)
+	}
+	return cacheKeyOf(caller, content, byte(ocrPages))
+}
+
+// cacheKeyOf is cacheKey for a PDF whose SHA-256 is content; what is kept of it
+// other than its text has a use of its own.
+func cacheKeyOf(caller string, content [sha256.Size]byte, use ...byte) [sha256.Size]byte {
+	c := sha256.Sum256([]byte(caller))
+	return sha256.Sum256(append(append(c[:], content[:]...), use...))
 }
 
 // parseOnce parses a PDF claimed in the cache, and always ends the claim, also
 // on a panic, so that no request waits for it in vain.
-func (st *state) parseOnce(ctx context.Context, a *attachment, done func(string, error)) (string, error) {
+func (st *state) parseOnce(ctx context.Context, a *attachment, ocrPages int, done func(string, error)) (string, error) {
 	text, err := "", errParseAborted // what the waiters see if callParse panics
 	defer func() { done(text, err) }()
-	text, err = st.callParse(ctx, a)
+	text, err = st.callParse(ctx, a, ocrPages)
 	return text, err
 }
 
 // callParse has file-parse read a PDF, trying again while it, or the gateway's
 // own slots for it, are busy (design v3 SF3, SF4). Of the attempts only the last
 // is recorded: one that was replaced cost nothing and is not listed.
-func (st *state) callParse(ctx context.Context, a *attachment) (string, error) {
+func (st *state) callParse(ctx context.Context, a *attachment, ocrPages int) (string, error) {
 	for attempt := 0; ; attempt++ {
 		seq := st.next()
-		text, c, err := st.parseAttempt(ctx, seq, a.pdf)
+		text, c, err := st.parseAttempt(ctx, seq, a.pdf, ocrPages)
 		if (c.State == SF3 || c.State == SF4) && attempt < len(busyBackoff) {
 			if st.l.Files.pause(ctx, busyBackoff[attempt]) == nil {
 				continue
@@ -602,12 +631,12 @@ func (st *state) callParse(ctx context.Context, a *attachment) (string, error) {
 		if err == nil {
 			err = fmt.Errorf("file-parse call ended in %s", c.State)
 		}
-		return "", &FileFailure{State: c.State, Code: c.Code, File: a.label, Err: err, Call: &c}
+		return "", &FileFailure{State: c.State, Code: c.Code, File: a.label, OCR: ocrPages != noOCR, Err: err, Call: &c}
 	}
 }
 
 // parseAttempt is one file-parse call and, when it can be used, its text.
-func (st *state) parseAttempt(ctx context.Context, seq int, pdf []byte) (string, Call, error) {
+func (st *state) parseAttempt(ctx context.Context, seq int, pdf []byte, ocrPages int) (string, Call, error) {
 	callCtx, cancel := ctx, context.CancelFunc(func() {})
 	if st.l.FileContext != nil {
 		callCtx, cancel = st.l.FileContext(ctx)
@@ -624,11 +653,23 @@ func (st *state) parseAttempt(ctx context.Context, seq int, pdf []byte) (string,
 	}()
 	// The name is the caller's and may be personal; file-parse does not need it,
 	// so it gets a fixed one. The bytes encode as base64.
-	out, c, err := st.l.File(callCtx, map[string]any{"filename": "file.pdf", "file_data": pdf})
+	input := map[string]any{"filename": "file.pdf", "file_data": pdf}
+	if ocrPages != noOCR {
+		input["ocr_pages"] = ocrPages
+	}
+	out, c, err := st.l.File(callCtx, input)
 	returned = true
 	c.Kind, c.Round = ToolFileParse, 0
 	if c.State != SF6 {
 		return "", c, err
+	}
+	if ocrPages != noOCR {
+		text, err := readParsedPDF(out, ocrPages)
+		if err != nil {
+			c.State = SF7
+			st.refused(ToolFileParse, RefusalInvalidOutput)
+		}
+		return text, c, err
 	}
 	var o struct {
 		Text *string `json:"text"`

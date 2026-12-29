@@ -31,6 +31,9 @@ const (
 	ToolWebSearch = "web-search"
 	ToolWebFetch  = "web-fetch"
 	ToolFileParse = "file-parse"
+	// ToolFileOCR is no tool row: each of its calls is a request to a chat model,
+	// which reads one scanned page of a PDF, and has a model round's states.
+	ToolFileOCR = "file-ocr"
 	// ToolDatetime is no tool row and no Call's kind: the gateway answers it
 	// itself. It is a metric label.
 	ToolDatetime = "datetime"
@@ -78,7 +81,7 @@ const (
 // text from the cache and a text file, are never a Call; one that ends with the
 // request's time, or with the caller, is ST9, as another tool's.
 const (
-	SF3  State = "SF3"  // the gateway's own PDF slots are full: not sent
+	SF3  State = "SF3"  // the gateway's own slots (for PDFs, or for scanned pages) are full: not sent
 	SF4  State = "SF4"  // 429 tool_busy: not charged
 	SF5  State = "SF5"  // file-parse refused the file: not charged
 	SF6  State = "SF6"  // a 2xx it could use
@@ -109,15 +112,19 @@ const (
 // x_0g_trace (Summary) and its charge follow from.
 type Call struct {
 	Kind  string // KindModel, or a tool's name
-	Round int    // the model round it belongs to (1–6); 0 for file-parse
+	Round int    // the model round it belongs to (1–6); 0 for file-parse and file-ocr
 	State State
 	// Sent: the request was sealed and about to go out (core's notify, design
 	// v3 1.1); Answered: it got a status code back.
 	Sent, Answered bool
+	// SentBefore: an attempt before this one, for the same scanned page, was
+	// sent and refused as busy. It cost nothing, but part of the request is out.
+	SentBefore bool
 	// RequestID, TotalCost and Currency come from the router (Trace, and the
 	// answer's X-Request-ID when the trace names none).
 	RequestID, TotalCost, Currency string
-	// InputCost and OutputCost are the parts of a model round's TotalCost.
+	// InputCost and OutputCost are the parts of the TotalCost of a request to a
+	// model.
 	InputCost, OutputCost string
 	// Provider and ProviderIdentity are the provider a model round was sealed
 	// to, once a 200 came (SetProvider).
@@ -165,11 +172,15 @@ func (c Call) Charge() Charge {
 
 // Free reports whether the call cost nothing: it was not charged, or is a tool
 // call whose trace has no billing, which the router leaves out when there was
-// nothing to charge (design v3 L7). On a model round the router leaves it out
+// nothing to charge (design v3 L7). On a request to a model the router leaves it out
 // when it could not work the price out, so there the cost is not known.
 func (c Call) Free() bool {
-	return c.Charge() == ChargeNone || c.Kind != KindModel && c.NoBilling
+	return c.Charge() == ChargeNone || !c.toModel() && c.NoBilling
 }
+
+// toModel reports whether the call was a request to a model, which the router
+// charges by its tokens.
+func (c Call) toModel() bool { return c.Kind == KindModel || c.Kind == ToolFileOCR }
 
 // Listed reports whether the router answered the call (design v3 S3, the one
 // rule): it was sent and answered. core reports only a call's last attempt, so
@@ -319,7 +330,8 @@ type summary struct {
 
 // summaryBilling is what a request's calls cost together, in the smallest
 // unit of Currency. As in the router's trace, the tools' fees are part of
-// InputCost and TotalCost, and WebSearchCost, WebFetchCost and FileParseCost say
+// InputCost and TotalCost (a scanned page read is no tool's fee, but tokens in
+// and out), and WebSearchCost, WebFetchCost and FileParseCost say
 // how much of them each is.
 type summaryBilling struct {
 	InputCost     string `json:"input_cost"`
@@ -382,7 +394,7 @@ func billingOf(calls []Call) (b *summaryBilling, unknown bool) {
 			return nil, true
 		}
 		currency = c.Currency
-		if c.Kind == KindModel {
+		if c.toModel() {
 			if !addCost(&in, c.InputCost) || !addCost(&out, c.OutputCost) || !addCost(&total, c.TotalCost) {
 				return nil, true
 			}

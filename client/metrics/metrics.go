@@ -577,6 +577,7 @@ const (
 	ToolKindWebSearch = "web-search"
 	ToolKindWebFetch  = "web-fetch"
 	ToolKindFileParse = "file-parse"
+	ToolKindFileOCR   = "file-ocr" // one scanned page of a PDF, read by a model
 	ToolKindDatetime  = "datetime" // answered by the gateway itself: only in tool_loop_calls_total
 
 	// outcome of one tool call (tool_loop_calls_total).
@@ -617,16 +618,16 @@ const (
 )
 
 var (
-	toolKinds       = labelSet(ToolKindModel, ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
+	toolKinds       = labelSet(ToolKindModel, ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse, ToolKindFileOCR)
 	toolOnlyKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse)
-	toolCallKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse, ToolKindDatetime)
+	toolCallKinds   = labelSet(ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse, ToolKindFileOCR, ToolKindDatetime)
 	toolOutcomes    = labelSet(ToolCallSuccess, ToolCallToolError, ToolCallLinkRefused, ToolCallPageUnread, ToolCallBusy, ToolCallFailed)
 	toolResults     = labelSet(ToolLoopCompleted, ToolLoopFailedResult, ToolLoopClientGone, ToolLoopPlaintext, ToolLoopShedResult, ToolLoopRejected, ToolLoopMisconfigured)
 	toolCharges     = labelSet(ToolChargeCharged, ToolChargeMaybe)
 	toolFormats     = labelSet(ToolFormatChat, ToolFormatMessages)
 	toolCurrencies  = labelSet("0g", "usd")
 	toolRefusalSet  = labelSet(ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable)
-	toolFailureCode = labelSet("", "E3a", "E3b", "E8", "E8a", "E8c", "E8d", "E8e", "E8f", "E8g", "E8h", "E8i", "E8j",
+	toolFailureCode = labelSet("", "E3a", "E3b", "E8", "E8a", "E8c", "E8d", "E8e", "E8f", "E8g", "E8h", "E8i", "E8j", "E8k",
 		"E9", "E9a", "E9b", "E10", "E11", "E12", "E13", "E14", "E15", "E17", "E18", "E19")
 )
 
@@ -667,7 +668,7 @@ func ToolResponseRefusal(tool, reason string) {
 var (
 	toolLoopCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_calls_total",
-		Help: "Tool calls the tool loop made, by tool (web-search|web-fetch|file-parse|datetime), outcome " +
+		Help: "Tool calls the tool loop made, by tool (web-search|web-fetch|file-parse|file-ocr|datetime), outcome " +
 			"(success|tool_error|link_refused|page_unread|busy|failed) and model round (0 for files).",
 	}, []string{"tool", "outcome", "round"})
 	toolLoopResults = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -681,7 +682,7 @@ var (
 	}, []string{"charge", "failure", "stream", "format"})
 	toolLoopFailedCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_failed_calls_total",
-		Help: "Calls of the requests in tool_loop_failed_charged_total, by kind (model|web-search|web-fetch|file-parse) and charge (charged|maybe).",
+		Help: "Calls of the requests in tool_loop_failed_charged_total, by kind (model|web-search|web-fetch|file-parse|file-ocr) and charge (charged|maybe).",
 	}, []string{"kind", "charge"})
 	toolLoopFailedCost = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "tool_loop_failed_cost_total",
