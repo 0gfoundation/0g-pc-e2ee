@@ -16,6 +16,8 @@ toolchain go1.27.5
 require (
 	github.com/0gfoundation/0g-pc-e2ee/client v0.0.0
 	github.com/0gfoundation/0g-pc-e2ee/protocol v0.0.0
+	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0
+	golang.org/x/crypto v0.61.0
 )
 
 require (
@@ -98,7 +100,6 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261204221139-988db5b9fb6e // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
 	golang.org/x/mod v0.44.0 // indirect

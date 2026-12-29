@@ -196,6 +196,16 @@
 //
 //	pcverify record -environment staging [-json] [-rpc-url https://...] <app-compose.json>
 //
+// # content: one request and its response
+//
+// Whether a TEE provider received this request and returned this response, from the
+// proof ID that the gateway returned for a request sent with X-0G-Proof: content
+// (protocol/SPEC.md §8.3). The hashing is local. Details, what a pass does not say, and
+// exit codes are in content.go.
+//
+//	pcverify content -id pf1_... -request request.json -response response.txt
+//	                 [-network mainnet|testnet] [-save signature.json | -signature signature.json]
+//
 // # Shared
 //
 // -pccs-url applies to whichever mode verifies a quote: it points DCAP collateral
@@ -338,6 +348,9 @@ func run(ctx context.Context, out io.Writer, args []string) int {
 	}
 	if len(args) > 0 && args[0] == "record" {
 		return runRecord(ctx, out, args[1:])
+	}
+	if len(args) > 0 && args[0] == "content" {
+		return runContent(ctx, out, args[1:])
 	}
 	fs := flag.NewFlagSet("pcverify", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -1375,9 +1388,18 @@ func (c *dcapChecker) fetchQuoteReply(ctx context.Context, endpoint string) ([]b
 	return body, nil
 }
 
-// quoteURLFromEndpoint turns a provider endpoint into its DCAP quote URL,
-// mirroring client/route: normalize to the /v1 base, then /quote?legacy=false.
+// quoteURLFromEndpoint turns a provider endpoint into its DCAP quote URL.
 func quoteURLFromEndpoint(endpoint string) (string, error) {
+	base, err := v1BaseFromEndpoint(endpoint)
+	if err != nil {
+		return "", err
+	}
+	return base + "/quote?legacy=false", nil
+}
+
+// v1BaseFromEndpoint normalizes a provider endpoint to its /v1 base, mirroring
+// client/route.
+func v1BaseFromEndpoint(endpoint string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil {
 		return "", fmt.Errorf("%q is not a valid URL: %w", endpoint, err)
@@ -1397,5 +1419,5 @@ func quoteURLFromEndpoint(endpoint string) (string, error) {
 	default:
 		base += "/v1"
 	}
-	return u.Scheme + "://" + u.Host + base + "/quote?legacy=false", nil
+	return u.Scheme + "://" + u.Host + base, nil
 }
