@@ -339,6 +339,10 @@ count its requests and calls.
   For `file-parse` (round 0), `tool_error` counts a caller's damaged, encrypted or
   scanned PDF too, and `busy` the gateway's own PDF caps too: neither alone says the
   parser is at fault.
+  `file-ocr` (round 0) is one scanned page of a PDF, a request to the chat model that reads
+  it: `tool_error` is that model down or with no provider to seal to, or the caller refused
+  (out of balance); `busy` is a `429`, or none of the gateway's own slots for pages free in
+  time; `failed` is as above, a provider's error in a `200` too.
   `0g:datetime`, which the gateway answers itself, is only in
   `tool_loop_calls_total`, always as `success`.
 - `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,

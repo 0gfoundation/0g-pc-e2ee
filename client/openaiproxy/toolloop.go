@@ -57,7 +57,8 @@ type ToolLoop struct {
 	// tool on but datetime needs one that verifies responses (design v3 K2,
 	// K21); checked here, not trusted. A key that is no tool row this build
 	// runs makes the loop unavailable, so a mixed-up key is said at startup
-	// (Reason).
+	// (Reason). file_ocr has no row: under toolloop.ToolFileOCR it needs a client
+	// of the chat surface, which its calls are requests on.
 	Tools map[string]*core.Client
 	// MaxInFlight caps the loop requests served at once (design v3 P1); 0 is
 	// no cap of its own. A negative one makes the loop unavailable.
@@ -73,6 +74,10 @@ type ToolLoop struct {
 	// in flight at once, so that none takes every one of MaxPDFInFlight; 0 is no
 	// such cap. A negative one makes the loop unavailable.
 	MaxPDFPerCaller int
+	// MaxOCRInFlight caps the scanned pages read at once, over all requests, each
+	// a request to a model; 0 is no cap. A negative one makes the loop
+	// unavailable. One caller has at most ocrPerCaller at once.
+	MaxOCRInFlight int
 	// FileCacheTTL and FileCacheBytes are how long a parsed PDF's text is kept
 	// for its caller, and how much text in all; either at 0 or below, none is
 	// (toolloop.NewFiles).
@@ -100,16 +105,18 @@ func WithToolLoop(cfg *ToolLoop) Option {
 
 // loopTools maps a tool's -seal-models name to its tool row. The tools this
 // build runs: one turned on that is not here cannot run. "" is a tool with no
-// row, which the gateway runs itself.
+// row, which the gateway runs itself; file_ocr's is not one, but a request to a
+// chat model (toolloop.ToolFileOCR).
 var loopTools = map[string]string{
 	toolloop.NameWebSearch: toolloop.ToolWebSearch,
 	toolloop.NameWebFetch:  toolloop.ToolWebFetch,
 	toolloop.NameFileParse: toolloop.ToolFileParse,
+	toolloop.NameFileOCR:   toolloop.ToolFileOCR,
 	toolloop.NameDatetime:  "",
 }
 
-// loopRows are the tool rows of loopTools: the keys a ToolLoop's Tools may have.
-var loopRows = map[string]bool{toolloop.ToolWebSearch: true, toolloop.ToolWebFetch: true, toolloop.ToolFileParse: true}
+// loopRows are the values of loopTools: the keys a ToolLoop's Tools may have.
+var loopRows = map[string]bool{toolloop.ToolWebSearch: true, toolloop.ToolWebFetch: true, toolloop.ToolFileParse: true, toolloop.ToolFileOCR: true}
 
 func (cfg *ToolLoop) config() *loopConfig {
 	cfg.once.Do(func() {
@@ -151,6 +158,12 @@ func (cfg *ToolLoop) config() *loopConfig {
 				l.broken[name] = "no client for the tool " + name
 			case !c.VerifiesResponses():
 				l.broken[name] = "the client of the tool " + name + " does not verify responses"
+			case tool == toolloop.ToolFileOCR:
+				if c.Endpoint().Path != endpoint.Chat.Path {
+					l.broken[name] = "the client of the tool " + name + " is not the chat surface's"
+				} else {
+					l.tools[tool] = c
+				}
 			case c.Endpoint().Tool != tool:
 				l.broken[name] = "the client of the tool " + name + " is not that tool's row"
 			default:
@@ -183,6 +196,15 @@ func (cfg *ToolLoop) config() *loopConfig {
 			l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("a negative cap of file-parse calls per caller (%d)", cfg.MaxPDFPerCaller))
 		case cfg.MaxPDFPerCaller > 0:
 			l.pdfCallers = &callerSlots{max: cfg.MaxPDFPerCaller, held: map[[sha256.Size]byte]int{}}
+		}
+		switch {
+		case cfg.MaxOCRInFlight < 0:
+			l.unavailable = cmpOr(l.unavailable, fmt.Sprintf("a negative cap of scanned pages read at once (%d)", cfg.MaxOCRInFlight))
+		default:
+			l.ocrSlots = newPageSlots(cfg.MaxOCRInFlight, ocrPerCaller)
+		}
+		if on[toolloop.NameFileOCR] && !on[toolloop.NameFileParse] {
+			l.broken[toolloop.NameFileOCR] = "file_ocr reads pages of what file_parse parses, which is not on"
 		}
 		if on[toolloop.NameFileParse] {
 			l.files = toolloop.NewFiles(cfg.FileCacheTTL, cfg.FileCacheBytes)
@@ -240,6 +262,7 @@ type loopConfig struct {
 	files      *toolloop.Files
 	pdfSlots   chan struct{} // nil: no cap
 	pdfCallers *callerSlots  // nil: no cap per caller
+	ocrSlots   *pageSlots    // the scanned pages being read
 	// unavailable: why the loop cannot run here; "" when it can.
 	unavailable string
 	// broken: why a tool that is on cannot run, by name, though the loop can.
@@ -281,6 +304,88 @@ type callerSlots struct {
 	max  int
 	mu   sync.Mutex
 	held map[[sha256.Size]byte]int
+}
+
+// ocrPerCaller is the most scanned pages of one caller read at once: as many as
+// one request may have.
+const ocrPerCaller = 10
+
+// pageSlots bounds the scanned pages read at once, in all and per caller (known
+// as callerSlots knows it). Unlike a request or a PDF, a page past either waits
+// its turn: a free slot goes to the caller that has the fewest, and of its pages, or
+// of callers with as many, to the first that came. So callers with many pages
+// share the slots with one that has a few, however long theirs have waited.
+type pageSlots struct {
+	max, perCaller int // max 0: no cap in all
+	mu             sync.Mutex
+	inUse          int
+	held           map[[sha256.Size]byte]int
+	waiting        []*pageWaiter
+}
+
+type pageWaiter struct {
+	caller [sha256.Size]byte
+	turn   chan struct{} // closed when it has its slot
+}
+
+func newPageSlots(max, perCaller int) *pageSlots {
+	return &pageSlots{max: max, perCaller: perCaller, held: map[[sha256.Size]byte]int{}}
+}
+
+// take waits for a slot for the caller key names, until ctx ends. release gives
+// it back, and is called once.
+func (s *pageSlots) take(ctx context.Context, key string) (release func(), err error) {
+	w := &pageWaiter{caller: sha256.Sum256([]byte(key)), turn: make(chan struct{})}
+	s.mu.Lock()
+	s.waiting = append(s.waiting, w)
+	s.grantLocked()
+	s.mu.Unlock()
+	release = func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.inUse--
+		if s.held[w.caller]--; s.held[w.caller] == 0 {
+			delete(s.held, w.caller)
+		}
+		s.grantLocked()
+	}
+	select {
+	case <-w.turn:
+		if ctx.Err() == nil {
+			return release, nil
+		}
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	i := slices.Index(s.waiting, w)
+	if i >= 0 {
+		s.waiting = slices.Delete(s.waiting, i, i+1)
+	}
+	s.mu.Unlock()
+	if i < 0 { // its turn came meanwhile
+		release()
+	}
+	return nil, context.Cause(ctx)
+}
+
+// grantLocked gives the free slots to those waiting.
+func (s *pageSlots) grantLocked() {
+	for s.max <= 0 || s.inUse < s.max {
+		next := -1
+		for i, w := range s.waiting {
+			if n := s.held[w.caller]; n < s.perCaller && (next < 0 || n < s.held[s.waiting[next].caller]) {
+				next = i
+			}
+		}
+		if next < 0 {
+			return
+		}
+		w := s.waiting[next]
+		s.waiting = slices.Delete(s.waiting, next, next+1)
+		s.inUse++
+		s.held[w.caller]++
+		close(w.turn)
+	}
 }
 
 // callerKey is what callerSlots knows r's caller by: its API key, however the
@@ -340,6 +445,7 @@ const (
 	codePinnedProvider        = "pinned_provider_unavailable"
 	codeNoAvailableProvider   = "no_available_provider"
 	codeToolBusy              = "tool_busy"
+	codeOCRUnavailable        = "ocr_unavailable"
 )
 
 // headerShouldRetry: "false" tells an OpenAI-style SDK, which retries a 5xx by
@@ -574,6 +680,9 @@ var (
 	// fileParseLimit bounds one file-parse attempt likewise (L3f): not the
 	// waits between two (T7).
 	fileParseLimit = newKnob(60 * time.Second)
+	// ocrLimit bounds the reading of all scanned pages of one request, the wait
+	// for a slot included.
+	ocrLimit = newKnob(60 * time.Second)
 	// loopPingInterval: a committed stream gets a ping when nothing else was
 	// written for this long (F6).
 	loopPingInterval = newKnob(10 * time.Second)
@@ -588,6 +697,7 @@ var (
 	errLoopDeadline      = errors.New("the request with tools or files took longer than the gateway allows")
 	errToolCallDeadline  = errors.New("the tool did not answer in time")
 	errFileParseDeadline = errors.New("the PDF was not parsed in time")
+	errOCRDeadline       = errors.New("the scanned pages were not read in time")
 	// errCallerStalled: a write to the caller failed or did not go out in
 	// loopWriteTimeout (P2a); the caller is taken as gone (SM9, E17).
 	errCallerStalled = errors.New("the caller does not take the response")
@@ -889,6 +999,17 @@ func toolHeaders(h http.Header) http.Header {
 		}
 	}
 	return out
+}
+
+// toolContext is ctx for a call of the loop's own (a tool, a scanned page), not
+// about the caller's model.
+func toolContext(ctx context.Context) context.Context {
+	if h := toolHeaders(core.ForwardedHeadersFrom(ctx)); len(h) > 0 {
+		ctx = core.WithForwardedHeaders(ctx, h)
+	} else {
+		ctx = core.WithoutForwardedHeaders(ctx)
+	}
+	return core.WithCandidateFilter(ctx, nil)
 }
 
 // headerProviderAddress and headerProviderIdentity are the router's
@@ -1359,16 +1480,9 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 		}
 		name, _ := json.Marshal(tool)
 		treq := wire.Request{"tool": name, "input": in}
-		tctx := ctx
-		if h := toolHeaders(core.ForwardedHeadersFrom(ctx)); len(h) > 0 {
-			tctx = core.WithForwardedHeaders(tctx, h)
-		} else {
-			tctx = core.WithoutForwardedHeaders(tctx)
-		}
 		meta := &core.ResponseMeta{}
 		var sent atomic.Bool
-		tctx = core.WithCandidateFilter(tctx, nil)
-		tctx = core.WithAttemptNotify(core.WithResponseMeta(tctx, meta), func(core.Provider) { sent.Store(true) })
+		tctx := core.WithAttemptNotify(core.WithResponseMeta(toolContext(ctx), meta), func(core.Provider) { sent.Store(true) })
 		resp, err := tc.Complete(tctx, treq)
 		output, call, err := classifyTool(callerCtx, runCtx, ctx, tool, treq, resp, err, sent.Load(), meta)
 		call.AnswerID = headerRequestID(meta)
@@ -1525,6 +1639,40 @@ func serveLoop(ctx context.Context, w http.ResponseWriter, r *http.Request, f to
 			return output, call, err
 		}
 	}
+	if ocr := lp.tools[toolloop.ToolFileOCR]; files && ocr != nil {
+		loop.OCRContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeoutCause(ctx, ocrLimit.get(), errOCRDeadline)
+		}
+		// One scanned page: sealed or not sent, whatever the caller permits, and
+		// not sent again once it may have been charged for.
+		loop.OCR = func(ctx context.Context, page func() wire.Request) (wire.Response, toolloop.Call, error) {
+			release, err := lp.ocrSlots.take(ctx, callerKey(r))
+			switch {
+			case err == nil:
+			case callerCtx.Err() != nil:
+				return nil, toolloop.Call{State: toolloop.SM9}, err
+			case runCtx.Err() != nil:
+				return nil, toolloop.Call{State: toolloop.SM8}, err
+			default:
+				return nil, toolloop.Call{State: toolloop.SF3}, err
+			}
+			defer release()
+			meta := &core.ResponseMeta{}
+			var sent atomic.Bool
+			octx := core.WithResponseLimit(core.WithoutRetryAfterAnswer(toolContext(ctx)), toolloop.MaxOCRAnswerBytes)
+			octx = core.WithAttemptNotify(core.WithResponseMeta(octx, meta), func(core.Provider) { sent.Store(true) })
+			resp, err := ocr.Complete(octx, page())
+			call := classifyRound(callerCtx, runCtx, err, sent.Load(), meta, false, false)
+			call.AnswerID = headerRequestID(meta)
+			if call.State == toolloop.SM6 && call.Answered {
+				call.State = toolloop.SM7 // a 200 the time for the pages cut
+			}
+			if ce := (*core.Error)(nil); call.State == toolloop.SM1 && previewRefused(err) && errors.As(err, &ce) {
+				call.Status = ce.Status
+			}
+			return resp, call, err
+		}
+	}
 	if out != nil {
 		loop.Progress = out.progress
 	}
@@ -1638,9 +1786,10 @@ func includeUsage(req wire.Request) bool {
 	return json.Unmarshal(req["stream_options"], &so) == nil && so.IncludeUsage
 }
 
+// anySent reports whether anything of the request went out sealed.
 func anySent(calls []toolloop.Call) bool {
 	for _, c := range calls {
-		if c.Sent {
+		if c.Sent || c.SentBefore {
 			return true
 		}
 	}
@@ -1707,6 +1856,7 @@ type loopFailure struct {
 	header     http.Header    // the failing answer's passthrough headers (E6)
 	requestID  string         // set alone where the row names only X-Request-ID
 	noRetry    bool           // E5's own: whatever S2 says
+	sharedErr  error          // passed on as coreErr is, but another request's: not logged as this one's
 	clientGone bool
 	coreErr    error
 	// tooLarge: a round was past the loop's bounds (toolloop.ErrRoundTooLarge,
@@ -1831,7 +1981,7 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 }
 
 // classifyFileFailure is the row of a PDF that could not be parsed: E8d to E8h,
-// E12, E14, all before round 1 (design v3 §1.4). The file is named only where
+// E8k, E12, E14, all before round 1 (design v3 §1.4). The file is named only where
 // the answer is about the file itself.
 func classifyFileFailure(ff *toolloop.FileFailure) loopFailure {
 	lf := loopFailure{call: ff.Call}
@@ -1855,6 +2005,9 @@ func classifyFileFailure(ff *toolloop.FileFailure) loopFailure {
 		msg := ff.File + ": only PDF and UTF-8 text files are supported"
 		if ff.Code == toolloop.CodeFileParseFailed {
 			msg = ff.File + " could not be read: the PDF is damaged, encrypted, too large or too complex to read in time, or has no extractable text (a scanned or image-only PDF?); text recognition (OCR) is not supported"
+			if ff.OCR {
+				msg = ff.File + " could not be read: the PDF is damaged, encrypted, too large or too complex to read in time, or no text could be read on its pages"
+			}
 		}
 		lf.code, lf.status, lf.header = "E8d", http.StatusBadRequest, upstreamHeader(ff.Err)
 		lf.env = codedEnvelope("invalid_request_error", ff.Code, msg)
@@ -1864,6 +2017,25 @@ func classifyFileFailure(ff *toolloop.FileFailure) loopFailure {
 		if ff.Call != nil {
 			lf.requestID = ff.Call.AnswerID
 		}
+	case toolloop.ScanUnusable:
+		lf.code, lf.status, lf.noRetry = "E14", http.StatusBadGateway, true
+		lf.env = codedEnvelope("api_error", codeInvalidSealedResponse, "the model's answer for a scanned page could not be opened, verified or used")
+		if ff.Call != nil {
+			lf.requestID = ff.Call.AnswerID
+		}
+	case toolloop.ScanRefused:
+		// The router's own word on this caller, as for E8h below.
+		lf.code, lf.status, lf.header = "E8h", statusFor(ff.Err), upstreamHeader(ff.Err)
+		if ff.Call == nil {
+			// Another request's call, as for SF4 above.
+			lf.sharedErr = ff.Err
+			lf.header = http.Header{"Retry-After": lf.header.Values("Retry-After")}
+		}
+	case toolloop.ScanUnavailable:
+		// Not to be sent again by an SDK: the PDF was parsed, or its pages failed
+		// too often to be tried again yet.
+		lf.code, lf.status, lf.noRetry = "E8k", http.StatusServiceUnavailable, true
+		lf.env = codedEnvelope("gateway_error", codeOCRUnavailable, ff.File+" has only scanned pages, and they could not be read right now")
 	case toolloop.SF8, toolloop.SF8a:
 		lf.code, lf.status = "E8f", http.StatusGatewayTimeout
 		lf.env = codedEnvelope("gateway_error", codeToolLoopTimeout, "a PDF was not parsed in time")
@@ -1932,7 +2104,11 @@ func writeLoopFailure(w http.ResponseWriter, r *http.Request, o options, f tooll
 	env := lf.env
 	if env == nil {
 		// A router or core error passed on as the sealed path passes it on.
-		env = o.errorEnvelope(r, lf.coreErr)
+		err := lf.coreErr
+		if err == nil {
+			err = lf.sharedErr
+		}
+		env = o.errorEnvelope(r, err)
 	}
 	if committed {
 		frame := map[string]any{"error": errorObject(env)}
@@ -1999,6 +2175,10 @@ func SetToolCallLimitForTest(d time.Duration) (restore func()) { return toolCall
 // SetFileParseLimitForTest sets one file-parse attempt's deadline to d, and
 // returns what puts it back. For tests outside this package only.
 func SetFileParseLimitForTest(d time.Duration) (restore func()) { return fileParseLimit.set(d) }
+
+// SetOCRLimitForTest sets the time a request's scanned pages have to be read, and
+// returns what puts it back. For tests outside this package only.
+func SetOCRLimitForTest(d time.Duration) (restore func()) { return ocrLimit.set(d) }
 
 // SetWriteTimeoutForTest sets how long a write to the caller may take (P2a),
 // and returns what puts it back. For tests outside this package only.

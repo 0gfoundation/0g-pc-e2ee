@@ -57,9 +57,10 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		MaxChars int    `json:"max_chars"`
 		Filename string `json:"filename"`
 		FileData []byte `json:"file_data"`
+		OCRPages *int   `json:"ocr_pages"`
 	}
 	if json.Unmarshal(opened["input"], &in) != nil || (tool == "web-fetch" && (in.URL == "" || in.MaxChars < 1)) ||
-		(tool == "file-parse" && (in.Filename == "" || len(in.FileData) == 0)) {
+		(tool == "file-parse" && (in.Filename == "" || len(in.FileData) == 0 || in.OCRPages != nil && (*in.OCRPages < 0 || *in.OCRPages > 10))) {
 		writeToolError(w, http.StatusBadRequest, "invalid_tool_input")
 		return
 	}
@@ -71,6 +72,10 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		// What a PDF "says" is its bytes after the first line.
 		_, text, _ := strings.Cut(string(in.FileData), "\n")
 		q = text
+	}
+	pdf := q
+	if in.OCRPages != nil {
+		q = withoutScans(q)
 	}
 	if status, code, ok := mockToolFailure(q); ok {
 		if code == "uncoded" {
@@ -127,6 +132,9 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		output = map[string]any{"text": q, "pages": units, "truncated": strings.Contains(q, "mock-truncated")}
 		if strings.Contains(q, "mock-bad-output") {
 			output["text"] = 7
+		}
+		if in.OCRPages != nil {
+			output, units = scannedPDF(pdf, *in.OCRPages)
 		}
 	}
 	ephPub, err := b64.DecodeString(meta.ClientEphPub)
@@ -213,6 +221,9 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 //     PDF's text no string;
 //   - mock-unavailable: the page to fetch cannot be read (fetch_error);
 //   - mock-truncated: the PDF's text is not all of it;
+//   - a line "MOCKSCAN <text>" in a PDF: a scanned page (ocr.go), when asked
+//     for with ocr_pages: mock-units, mock-bad-output and mock-truncated do
+//     nothing then;
 //   - mock-results-<n>: the output has n results;
 //   - mock-title-<n>, mock-content-<n>, mock-url-<n>: the first result's
 //     title, content or url is n code points long, of three bytes each but

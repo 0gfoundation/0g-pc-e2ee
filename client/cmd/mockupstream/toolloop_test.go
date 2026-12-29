@@ -188,6 +188,9 @@ type loopOpts struct {
 	cleartext http.Handler
 	// wrap, when set, wraps the gateway's handler.
 	wrap func(http.Handler) http.Handler
+	// ocr gives the loop a client for scanned pages (they are read with
+	// file_ocr among on).
+	ocr bool
 	// maxPDFs is the limit of PDFs parsed at once (0: none).
 	maxPDFs int
 	// maxPDFsPerCaller is that limit for one caller (0: none).
@@ -245,6 +248,9 @@ func loopGateway(t *testing.T, o loopOpts) (*httptest.Server, *tap) {
 		endpoint.WebFetch.Tool: verifying(up, endpoint.WebFetch), endpoint.FileParse.Tool: verifying(up, endpoint.FileParse)},
 		FileCacheTTL: time.Hour, FileCacheBytes: 1 << 20, MaxPDFInFlight: o.maxPDFs, MaxPDFPerCaller: o.maxPDFsPerCaller,
 		MaxInFlight: o.maxInFlight, MaxPerCaller: o.maxPerCaller, Unavailable: o.unavailable}
+	if o.ocr {
+		loop.Tools[toolloop.ToolFileOCR] = verifying(up, endpoint.Chat)
+	}
 	if o.cache != nil {
 		o.cache(loop)
 	}

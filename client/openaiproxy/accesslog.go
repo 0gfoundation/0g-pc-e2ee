@@ -578,7 +578,7 @@ func noteToolFailures(ctx context.Context, calls []toolloop.Call) {
 		return
 	}
 	for _, c := range calls {
-		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 && !c.PageUnread || c.State == toolloop.SF6 || c.State == toolloop.STSibling {
+		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 && !c.PageUnread || c.State == toolloop.SF6 || c.State == toolloop.SM4 || c.State == toolloop.STSibling {
 			continue
 		}
 		f := map[string]any{"tool": logSafe(c.Kind, maxLoggedCodeLen), "round": c.Round, "state": string(c.State), "status": c.Status}

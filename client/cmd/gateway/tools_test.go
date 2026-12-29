@@ -44,8 +44,8 @@ func withImplementedTools(t *testing.T, rows ...string) {
 var allToolRows = []string{endpoint.WebSearch.Tool, endpoint.WebFetch.Tool, endpoint.FileParse.Tool}
 
 // allTools are the tools of `tool:*`, as sealModels.tools names them: datetime
-// has no row.
-var allTools = append(slices.Clone(allToolRows), toolloop.ToolDatetime)
+// and file_ocr have no row.
+var allTools = append(slices.Clone(allToolRows), toolloop.ToolDatetime, toolloop.ToolFileOCR)
 
 // This build runs every tool: their entries turn them on beside a model or
 // `chatbot:*`, `tool:*` all of them, whatever stands beside it (design v3 K1a); a name no tool has is
@@ -62,12 +62,22 @@ func TestSealModelsToolEntriesThisBuild(t *testing.T) {
 		t.Errorf("datetime and web_search = %v, rows %v, %v", s.toolNames(), s.toolRows(), err)
 	}
 	for csv, want := range map[string][]string{
-		"*,tool:web_search,tool:web_fetch": {endpoint.WebFetch.Tool, endpoint.WebSearch.Tool},
-		"glm-5, TOOL:File_Parse":           {endpoint.FileParse.Tool},
-		"*,tool:*":                         {toolloop.ToolDatetime, endpoint.FileParse.Tool, endpoint.WebFetch.Tool, endpoint.WebSearch.Tool},
+		"*,tool:web_search,tool:web_fetch":    {endpoint.WebFetch.Tool, endpoint.WebSearch.Tool},
+		"glm-5, TOOL:File_Parse":              {endpoint.FileParse.Tool},
+		"*,tool:*":                            {toolloop.ToolDatetime, toolloop.ToolFileOCR, endpoint.FileParse.Tool, endpoint.WebFetch.Tool, endpoint.WebSearch.Tool},
+		"glm-5,tool:file_ocr,tool:file_parse": {toolloop.ToolFileOCR, endpoint.FileParse.Tool},
 	} {
 		if s, err := parseSealModels(csv); err != nil || !slices.Equal(s.toolNames(), want) {
 			t.Errorf("parseSealModels(%q) = %v, %v, want %v", csv, s.toolNames(), err, want)
+		}
+	}
+	if s, _ := parseSealModels("*,tool:*"); !slices.Equal(s.toolRows(), []string{endpoint.FileParse.Tool, endpoint.WebFetch.Tool, endpoint.WebSearch.Tool}) {
+		t.Errorf("rows of tool:* %v", s.toolRows())
+	}
+	// file_ocr reads pages of what file_parse parses.
+	for _, csv := range []string{"*,tool:file_ocr", "glm-5,tool:web_search,tool:file_ocr"} {
+		if _, err := parseSealModels(csv); err == nil || !strings.Contains(err.Error(), "tool:file_parse") {
+			t.Errorf("parseSealModels(%q) = %v, want file_parse asked for", csv, err)
 		}
 	}
 	// Alone they seal no model, so none would run.
@@ -119,6 +129,12 @@ func TestToolLoopFor(t *testing.T) {
 	if l, _ := toolLoopFor(on, true, true, true, clients, toolLoopLimits{pdfs: 5, pdfsPerCaller: 3}, fileCacheConfig{ttl: time.Minute, bytes: 77}); l == nil ||
 		l.MaxPDFInFlight != 5 || l.MaxPDFPerCaller != 3 || l.FileCacheTTL != time.Minute || l.FileCacheBytes != 77 {
 		t.Errorf("the PDF limit or the cache's do not reach the loop: %+v", l)
+	}
+	if l, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{ocrPages: 9}, fileCacheConfig{}); l == nil || why != "" || l.MaxOCRInFlight != 9 {
+		t.Errorf("the limit of pages does not reach the loop: %+v %q", l, why)
+	}
+	if _, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{ocrPages: -1}, fileCacheConfig{}); !strings.Contains(why, "scanned pages") {
+		t.Errorf("negative limit of pages: %q", why)
 	}
 	if l, why := toolLoopFor(on, true, true, true, clients, toolLoopLimits{requests: -1}, fileCacheConfig{}); l == nil || !strings.Contains(why, "negative") {
 		t.Errorf("negative cap: %+v %q", l, why)
@@ -403,20 +419,20 @@ func TestToolsNamespace(t *testing.T) {
 // The new settings (design v3 K20): 0 is no cap or no cache, a negative value
 // or one that does not parse fails startup.
 func TestToolLoopSettings(t *testing.T) {
-	if l, err := parseToolLoopLimits(toolLoopLimits{defaultToolLoopMaxInFlight, defaultToolLoopMaxPerCaller, defaultToolLoopMaxPDF, defaultToolLoopMaxPDFPerCaller}); err != nil || l != (toolLoopLimits{64, 16, 4, 2}) {
+	if l, err := parseToolLoopLimits(toolLoopLimits{defaultToolLoopMaxInFlight, defaultToolLoopMaxPerCaller, defaultToolLoopMaxPDF, defaultToolLoopMaxPDFPerCaller, defaultToolLoopMaxOCR}); err != nil || l != (toolLoopLimits{64, 16, 4, 2, 24}) {
 		t.Errorf("defaults: %+v, %v", l, err)
 	}
 	if _, err := parseToolLoopLimits(toolLoopLimits{}); err != nil {
 		t.Errorf("0, 0, 0: %v", err)
 	}
-	for _, bad := range []toolLoopLimits{{-1, 2, 4, 2}, {8, -1, 4, 2}, {8, 2, -1, 2}, {8, 2, 4, -1}} {
+	for _, bad := range []toolLoopLimits{{-1, 2, 4, 2, 24}, {8, -1, 4, 2, 24}, {8, 2, -1, 2, 24}, {8, 2, 4, -1, 24}, {8, 2, 4, 2, -1}} {
 		if _, err := parseToolLoopLimits(bad); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
 	}
 	for l, want := range map[toolLoopLimits]bool{
-		{64, 16, 4, 2}: false, {64, 16, 4, 4}: true, {64, 16, 4, 0}: true, {64, 0, 4, 0}: true,
-		{64, 3, 4, 0}: false, {64, 16, 0, 0}: false, {64, 16, 1, 1}: true,
+		{64, 16, 4, 2, 1}: false, {64, 16, 4, 4, 1}: true, {64, 16, 4, 0, 1}: true, {64, 0, 4, 0, 1}: true,
+		{64, 3, 4, 0, 1}: false, {64, 16, 0, 0, 1}: false, {64, 16, 1, 1, 1}: true,
 	} {
 		if got := l.oneCallerTakesAllPDFs(); got != want {
 			t.Errorf("%+v: one caller takes all PDF slots: %v", l, got)
@@ -446,8 +462,14 @@ func TestToolLoopSettings(t *testing.T) {
 		}
 	}
 	for c, small := range map[fileCacheConfig]bool{{time.Hour, 256}: true, {time.Hour, 200_000}: true, {time.Hour, defaultFileCacheBytes}: false, {time.Hour, 0}: false, {0, 256}: false} {
-		if c.tooSmall() != small {
+		if c.tooSmall(false) != small {
 			t.Errorf("%+v is too small: %v", c, !small)
+		}
+	}
+	// With scanned pages it has their pictures to keep too.
+	for c, small := range map[fileCacheConfig]bool{{time.Hour, 5 << 20}: true, {time.Hour, toolloop.MaxScannedFile}: false, {time.Hour, 0}: false, {0, 256}: false} {
+		if c.tooSmall(true) != small {
+			t.Errorf("%+v is too small with OCR: %v", c, !small)
 		}
 	}
 	t.Setenv("ZG_TEST_EMPTY", "  ")
@@ -475,6 +497,7 @@ func TestComposeToolLoopDefaults(t *testing.T) {
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":     "16",
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT":   "4",
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER": "2",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_OCR_INFLIGHT":   "24",
 		"ZG_GATEWAY_FILE_CACHE_TTL":               "1h0m0s",
 		"ZG_GATEWAY_FILE_CACHE_BYTES":             "268435456",
 	}
@@ -484,10 +507,11 @@ func TestComposeToolLoopDefaults(t *testing.T) {
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER":     "16",
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT":   "4",
 		"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER": "2",
+		"ZG_GATEWAY_TOOL_LOOP_MAX_OCR_INFLIGHT":   "24",
 		"ZG_GATEWAY_FILE_CACHE_TTL":               defaultFileCacheTTL.String(),
 		"ZG_GATEWAY_FILE_CACHE_BYTES":             "268435456",
 	}
-	if defaultToolLoopMaxInFlight != 64 || defaultToolLoopMaxPerCaller != 16 || defaultToolLoopMaxPDF != 4 || defaultToolLoopMaxPDFPerCaller != 2 || defaultFileCacheBytes != 268435456 {
+	if defaultToolLoopMaxInFlight != 64 || defaultToolLoopMaxPerCaller != 16 || defaultToolLoopMaxPDF != 4 || defaultToolLoopMaxPDFPerCaller != 2 || defaultToolLoopMaxOCR != 24 || defaultFileCacheBytes != 268435456 {
 		t.Errorf("the binary's defaults moved: update the compose files and this test together")
 	}
 	for k, v := range want {
@@ -755,15 +779,22 @@ func TestGatewayMainWiresTheFileSettings(t *testing.T) {
 		"-attest", "-verify-responses", "-tool-loop-max-pdf-inflight", "3", "-tool-loop-max-pdf-per-caller", "5", "-file-cache-ttl", "7m", "-file-cache-bytes", "4096"})
 	out := logs()
 	on := regexp.MustCompile(`(?m)^.*msg="tool loop: tools on".*$`).FindString(out)
-	if !strings.Contains(on, "max_pdf_inflight=3 max_pdf_per_caller=5 file_cache_ttl=7m0s file_cache_bytes=4096") || !strings.Contains(out, "the file cache cannot keep every PDF's text") ||
+	if !strings.Contains(on, "max_pdf_inflight=3 max_pdf_per_caller=5 max_ocr_inflight=24 file_cache_ttl=7m0s file_cache_bytes=4096") || !strings.Contains(out, "the file cache cannot keep every PDF's text (with file_ocr") ||
 		!strings.Contains(out, "one API key may take every PDF slot") {
 		t.Errorf("startup:\n%s", out)
 	}
 	// By their environment variables, as the compose files set them.
 	_, logs = startGatewayMainLog(t, router.URL, []string{"ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT=6", "ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER=1",
 		"ZG_GATEWAY_FILE_CACHE_TTL=9m", "ZG_GATEWAY_FILE_CACHE_BYTES=8192"}, []string{"-seal-models", sealedModel + ",tool:file_parse", "-attest", "-verify-responses"})
-	if out := logs(); !strings.Contains(out, "max_pdf_inflight=6 max_pdf_per_caller=1 file_cache_ttl=9m0s file_cache_bytes=8192") {
+	if out := logs(); !strings.Contains(out, "max_pdf_inflight=6 max_pdf_per_caller=1 max_ocr_inflight=24 file_cache_ttl=9m0s file_cache_bytes=8192") {
 		t.Errorf("startup, from the environment:\n%s", out)
+	}
+	// file_ocr has the chat surface's client, and the cache its pictures to keep.
+	_, logs = startGatewayMainLog(t, router.URL, []string{"ZG_GATEWAY_TOOL_LOOP_MAX_OCR_INFLIGHT=5", "ZG_GATEWAY_FILE_CACHE_BYTES=4194304"},
+		[]string{"-seal-models", sealedModel + ",tool:file_parse,tool:file_ocr", "-attest", "-verify-responses"})
+	if out := logs(); !strings.Contains(out, "tools=\"[file_ocr file_parse]\"") || !strings.Contains(out, "max_ocr_inflight=5") ||
+		strings.Contains(out, "cannot run") || !strings.Contains(out, "the file cache cannot keep every PDF's text (with file_ocr") {
+		t.Errorf("startup with file_ocr:\n%s", out)
 	}
 }
 

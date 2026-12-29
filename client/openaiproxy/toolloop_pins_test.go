@@ -227,6 +227,30 @@ func TestSharedBusyParseHeaders(t *testing.T) {
 	}
 }
 
+// The same for a scanned page that another request asked for: its refusal is
+// passed on, and is not logged as this request's.
+func TestSharedRefusedPageHeaders(t *testing.T) {
+	err := &core.Error{Status: 429, Answer: true, Header: http.Header{"Retry-After": {"7"}, "X-Request-Id": {"other"}}}
+	lf := classifyFileFailure(&toolloop.FileFailure{State: toolloop.ScanRefused, Err: err})
+	if len(lf.header) != 1 || lf.header.Get("Retry-After") != "7" || lf.coreErr != nil || lf.sharedErr == nil || lf.status != 429 {
+		t.Errorf("waited: %+v", lf)
+	}
+	lf = classifyFileFailure(&toolloop.FileFailure{State: toolloop.ScanRefused, Err: err, Call: &toolloop.Call{}})
+	if lf.header.Get("X-Request-Id") != "other" || lf.coreErr == nil || lf.sharedErr != nil {
+		t.Errorf("its own: %+v", lf)
+	}
+}
+
+// A page given up on costs nothing more, and still says not to send the
+// request again by itself.
+func TestUnreadPagesNoRetry(t *testing.T) {
+	for state, status := range map[toolloop.State]int{toolloop.ScanUnusable: 502, toolloop.ScanUnavailable: 503} {
+		if lf := classifyFileFailure(&toolloop.FileFailure{State: state, Err: errors.New("x")}); lf.status != status || !lf.noRetry {
+			t.Errorf("%s: %+v", state, lf)
+		}
+	}
+}
+
 // E8h or E8g: what the preview of file-parse answered decides whether the
 // router's word is passed on. E12: an answer that is no error's is a 502.
 func TestFileFailureStatus(t *testing.T) {
@@ -260,9 +284,10 @@ func TestFileFailureStatus(t *testing.T) {
 	}
 }
 
-// L3, L3f: a tool call and a parse have 60 seconds.
+// L3, L3f: a tool call and a parse have 60 seconds, and all the
+// scanned pages of a request.
 func TestToolCallLimits(t *testing.T) {
-	if toolCallLimit.get() != 60*time.Second || fileParseLimit.get() != 60*time.Second {
-		t.Errorf("%v, %v", toolCallLimit.get(), fileParseLimit.get())
+	if toolCallLimit.get() != 60*time.Second || fileParseLimit.get() != 60*time.Second || ocrLimit.get() != 60*time.Second {
+		t.Errorf("%v, %v, %v", toolCallLimit.get(), fileParseLimit.get(), ocrLimit.get())
 	}
 }

@@ -146,14 +146,14 @@ the pages nor the files reach the router in the clear (contract v2). What is in
 place, and what it changes:
 
 **Turning a tool on.** Only by name, in `-seal-models` (`ZG_GATEWAY_SEAL_MODELS`):
-`tool:web_search`, `tool:web_fetch`, `tool:file_parse`, `tool:datetime`, or `tool:*` for
+`tool:web_search`, `tool:web_fetch`, `tool:file_parse`, `tool:file_ocr`, `tool:datetime`, or `tool:*` for
 all of them, beside the chat models it is for. `*` turns on no tool, and may stand beside `tool:`
 entries (`*,tool:web_search`: every model sealed, Web Search on) though still
 not beside a model. A `tool:` entry is never a model name, and any other entry is one,
 `0g:web_search` included, read as before. Startup fails for a `tool:`
 name it does not know, for `tool:` entries beside nothing that seals chat or messages
-(`tool:web_search` alone, `embedding:*,tool:web_search`). No deployment turns on
-Web Fetch or file parsing. A list with no `tool:` entry, the
+(`tool:web_search` alone, `embedding:*,tool:web_search`), and for `tool:file_ocr` without
+`tool:file_parse`. No deployment turns on Web Fetch, file parsing or the reading of scanned pages. A list with no `tool:` entry, the
 default `*` included, means what it did.
 
 **The loop.** With its tool on, a sealed chat or messages request that lists
@@ -164,7 +164,7 @@ without the loop): each model round and each tool call (but datetime's, below)
 is a sealed request through the router, verified (`-verify-responses`, `-attest`;
 without them, or in direct-broker mode, such a request is `501 tools_not_enabled`, unless its caller
 sent `preferred`: see the end of this section). A tool that is on but has no client here
-is `501` alone, by name: requests that do not need it are served.
+is `501` alone, by name: requests that do not need it are served (`file_ocr` is never needed: without a client, no scanned page is read).
 The answer, and an error body (not a stream's error frame, below) once a call was answered or may have been charged, carry one `x_0g_trace` for the
 whole request, in the format of the router's own: the `request_id` of the last model
 round that was answered, `request_ids`, those of the answered calls in order (the router
@@ -173,10 +173,11 @@ router's claim of who served them; left out when round 1 got no `200`) and its
 `provider_identity` (the router's word: from before the round, or else from the round's
 own trace if that names the same provider), and in `billing` what the
 calls cost together (`input_cost`, `output_cost`, `total_cost`, `currency`, in whole wei or
-micro-USD). The fees of searches, fetches and parsed PDFs are part of `input_cost` and `total_cost`, and
+micro-USD). A scanned page read is a request to a model and is
+counted as a model round is, in input, output and total. The fees of searches, fetches and parsed PDFs are part of `input_cost` and `total_cost`, and
 `web_search_cost`, `web_fetch_cost` and `file_parse_cost` say how much of them each is. `billing` is all or nothing: it is left
 out when nothing was charged, when any call's cost is not known (one sent and never
-answered, one that may have been charged, a model round the router gave no `billing`
+answered, one that may have been charged, a model round or a scanned page the router gave no `billing`
 for), and when the calls were charged in two currencies. When something
 was or may have been charged but no total can be given, two currencies included,
 `billing_unknown` is `true`, and is all there is when no call was answered; an `x_0g_trace` with
@@ -283,7 +284,7 @@ a PDF's also at 200 pages, takes the file part's place. `n` must be 1, as with a
 7 MiB, one given by URL or `file_id`, or one that is neither is refused before any PDF or
 model round is sent (`400 file_parse_failed` or `unsupported_file_type`), named by its
 position and file name (too many files: by their number); so, once `file-parse` has had
-it, is a PDF it cannot read, or one with no text, as a scan. Only files in `messages` are read: a top-level
+it, is a PDF it cannot read, or one with no text, as a scan (but see **Scanned pages**). Only files in `messages` are read: a top-level
 `input` is not sealed on these endpoints, and a request with a file there is refused
 (`400 sealed_request_file_part`), but with `X-0G-Encrypted-Transit: preferred` goes on as
 without the loop, where the router can read that file even when the request is sealed. An Anthropic document's `citations` setting is
@@ -294,9 +295,45 @@ another of the files) does not undo a parse already charged: its fee is in the e
 is never left out silently. `-tool-loop-max-pdf-inflight` bounds the parses at once, and
 `-tool-loop-max-pdf-per-caller` those of one API key; a request past either retries for a few seconds, then is `429 tool_busy`. Parsed text is kept in memory for the API
 key that sent the PDF (`-file-cache-ttl`, `-file-cache-bytes`): sent again while it
-is kept, the same PDF is neither parsed nor charged again. What the parses cost is
+is kept, the same PDF is neither parsed nor charged again (with scanned pages read, below, if as many of them come before it in the request: how many
+of its own may be read depends on that). What the parses cost is
 `file_parse_cost` in `x_0g_trace`. "0g/auto" with a file still avoids sealed models
 (but for a malformed `messages`, with an entry that is no object).
+
+**Scanned pages.** With `tool:file_ocr` on too, the pages of a PDF that are scans are read by
+the model `unlimited-ocr`: `file-parse` returns a picture of each, and each picture is one chat
+request of the gateway's, sealed, verified, made with the caller's key and charged to it
+(there is no page fee of `file-parse` for such a page). The caller asks for nothing: a PDF with scanned pages
+is enough. A page is never sent in the clear, whatever the caller permits, and the
+caller's provider preferences, being about its own model, do not apply. The model need not be among the
+sealed ones of `-seal-models`; a key that may not use it gets its `403` when a file has no other text.
+
+At most 10 scanned pages are read for one request, given out in the order of its files; the same PDF attached twice
+is read once. All PDFs are parsed first, then the pages are read at once, in 60 seconds for all,
+`-tool-loop-max-ocr-inflight` at a time over all requests and 10 for one API key; a page past
+either waits its turn, which comes first to the key with the fewest being read. A `429` is followed by two more tries, after 1 and 2 seconds.
+
+What is read takes the page's place in the file's text, at most 32 KiB a page, without the model's
+layout marks (tables stay HTML), after a line that says it was read from a scanned image and that dates, numbers and
+names in it may be wrong: a faded page comes back as fluent text with other dates and names, and handwriting is mostly not read. Text the PDF has on that page and its reading lacks (as whole words) is kept. One with no text on it, as a photograph,
+is `[Page 5: no text was found on this scanned page]`. A page that was not
+read does not end the request: `[Page 5 could not be read]` stands in its place, or
+`[Pages 11-40 were not read: over the limit for scanned pages in one request]`. So does a page the model ran to its
+limit of tokens on with hardly a word (less than a tenth of the answer is text, the tags of table cells with something in them aside), as on some handwriting; that one was charged, and is not tried again
+while it is kept. An answer that is a provider's error, or was broken off, is one that cannot be used. Only a file with no text at all may
+end the request, by the first of these that holds:
+
+- the router refused the caller, as for its key, its balance or its rate: that `401`, `402`, `403` or `429`, passed on;
+- a page's call failed in any way but the next: `503 ocr_unavailable`, with `X-Should-Retry: false`;
+- a page's answer cannot be used or verified: `502 invalid_sealed_response`, with `X-Should-Retry: false`;
+- no page is past the limit: there is nothing on its pages, or nothing that can be read, `400 file_parse_failed`.
+
+When none holds, the request goes on, with the lines that say what is missing.
+Pages read are kept as parsed text is, each for itself, so that the conversation sent again pays for
+the missing ones alone (not for those `file-parse` could make no picture of: they stay so while its answer is kept); one that may have been charged for and was not read three times is not tried again while
+that is remembered, and ends a file the same way until then. A page cut off because the caller left, or the whole request's time ran out, does not
+count among the three, though it may have been charged for: a caller that keeps leaving before its pages are read can pay for them each time. Two requests of one key that need the same page read it once.
+A `file-parse` that does not know scanned pages answers as before, and nothing is read.
 
 **`/v1/tools`.** `GET /v1/tools` and `HEAD /v1/tools`, the router's tool catalog, are
 forwarded through the catch-all as before. Every other method, path and spelling in
@@ -319,21 +356,22 @@ cleaned path, which was then forwarded if followed; here both are the `404`.
 `-tool-loop-max-per-caller` (default 16, counted by API key; 0: no cap; past it a
 request is answered `429` `tool_loop_caller_limit` with `Retry-After`),
 `-tool-loop-max-pdf-inflight` (default 4; 0: no cap), `-tool-loop-max-pdf-per-caller`
-(default 2, counted by API key; 0: no cap), `-file-cache-ttl` (default
+(default 2, counted by API key; 0: no cap), `-tool-loop-max-ocr-inflight` (scanned pages; default 24; 0: no cap but
+10 for one API key), `-file-cache-ttl` (default
 `1h0m0s`) and `-file-cache-bytes` (default 268435456; either at 0 turns the cache
 off). A negative value, or a duration that does not parse, fails startup. None turns a
 tool on. Both deploy targets' compose files pass them in as
 `ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER`,
 `ZG_GATEWAY_TOOL_LOOP_MAX_PDF_INFLIGHT`, `ZG_GATEWAY_TOOL_LOOP_MAX_PDF_PER_CALLER`,
-`ZG_GATEWAY_FILE_CACHE_TTL` and `ZG_GATEWAY_FILE_CACHE_BYTES` with these defaults, so
+`ZG_GATEWAY_TOOL_LOOP_MAX_OCR_INFLIGHT`, `ZG_GATEWAY_FILE_CACHE_TTL` and `ZG_GATEWAY_FILE_CACHE_BYTES` with these defaults, so
 that turning a tool on later is a change of env file alone; adding them changed both
 measured compose files, and so their hashes.
 
 **Tool clients.** With a tool on and `-verify-responses`, the gateway builds a client
-for each tool turned on but datetime, which needs none (`endpoint.WebSearch`, `WebFetch`,
+for each tool turned on but datetime, which needs none, and file_ocr, which uses the chat surface's (`endpoint.WebSearch`, `WebFetch`,
 `FileParse`: sealed under the `tool` profile, `POST /v1/tools/run`), and with `-warm`
 the warmer prepares the providers of the
-tools turned on, and no other tool's (`service_type=tool`, `canonical_id=<tool>`; an
+tools turned on, and no other tool's (nor, for `file_ocr`, those of its model, unless that is among the sealed ones) (`service_type=tool`, `canonical_id=<tool>`; an
 entry naming another or no `canonical_id` is dropped), after each sweep has published
 its result and without counting them: `/readyz`, the warm state and the warmer's own
 counters are what they are without tools (the quote, provider-record and on-chain

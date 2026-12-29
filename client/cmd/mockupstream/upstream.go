@@ -419,6 +419,10 @@ func (s *server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if page, ok := scannedPage(opened); ok {
+		s.serveScannedPage(w, r, ephPub, reqH, chatKey, idRaw, createdRaw, page)
+		return
+	}
 	calls, results, scripted := script(opened, false)
 	if streamRequested(env) {
 		if scripted {

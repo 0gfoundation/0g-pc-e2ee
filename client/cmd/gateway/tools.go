@@ -38,8 +38,11 @@ const (
 	// the cap above. A PDF that takes its whole time and is refused costs its
 	// sender nothing, so without it one key could keep every slot.
 	defaultToolLoopMaxPDFPerCaller = 2
+	// defaultToolLoopMaxOCR is -tool-loop-max-ocr-inflight's: two requests of the
+	// most pages and some.
+	defaultToolLoopMaxOCR = 24
 	// defaultFileCacheTTL and defaultFileCacheBytes are -file-cache-ttl's and
-	// -file-cache-bytes': an hour, and 256 MiB of parsed text.
+	// -file-cache-bytes': an hour, and 256 MiB of parsed text (and pictures of scanned pages).
 	defaultFileCacheTTL   = time.Hour
 	defaultFileCacheBytes = 256 << 20
 )
@@ -71,8 +74,9 @@ func toolsGuard(next http.Handler) http.Handler {
 }
 
 // toolLoopLimits are -tool-loop-max-inflight, -tool-loop-max-per-caller,
-// -tool-loop-max-pdf-inflight and -tool-loop-max-pdf-per-caller.
-type toolLoopLimits struct{ requests, perCaller, pdfs, pdfsPerCaller int }
+// -tool-loop-max-pdf-inflight, -tool-loop-max-pdf-per-caller and
+// -tool-loop-max-ocr-inflight.
+type toolLoopLimits struct{ requests, perCaller, pdfs, pdfsPerCaller, ocrPages int }
 
 // sharesAll reports whether loop requests can take every slot of -max-inflight,
 // maxInFlight (0: no such cap, so none to take).
@@ -96,9 +100,9 @@ func (l toolLoopLimits) oneCallerTakesAllPDFs() bool {
 // as for -max-inflight, and a negative value fails startup rather than quietly
 // meaning no cap.
 func parseToolLoopLimits(l toolLoopLimits) (toolLoopLimits, error) {
-	if l.requests < 0 || l.perCaller < 0 || l.pdfs < 0 || l.pdfsPerCaller < 0 {
-		return toolLoopLimits{}, fmt.Errorf("-tool-loop-max-inflight %d / -tool-loop-max-per-caller %d / -tool-loop-max-pdf-inflight %d / -tool-loop-max-pdf-per-caller %d: must not be negative",
-			l.requests, l.perCaller, l.pdfs, l.pdfsPerCaller)
+	if l.requests < 0 || l.perCaller < 0 || l.pdfs < 0 || l.pdfsPerCaller < 0 || l.ocrPages < 0 {
+		return toolLoopLimits{}, fmt.Errorf("-tool-loop-max-inflight %d / -tool-loop-max-per-caller %d / -tool-loop-max-pdf-inflight %d / -tool-loop-max-pdf-per-caller %d / -tool-loop-max-ocr-inflight %d: must not be negative",
+			l.requests, l.perCaller, l.pdfs, l.pdfsPerCaller, l.ocrPages)
 	}
 	return l, nil
 }
@@ -110,9 +114,27 @@ type fileCacheConfig struct {
 	bytes int64
 }
 
-// tooSmall reports whether the cache is on and yet one PDF's text may not fit.
-func (c fileCacheConfig) tooSmall() bool {
-	return c.ttl > 0 && c.bytes > 0 && c.bytes < toolloop.MaxFileText
+// tooSmall reports whether the cache is on and yet what is kept of one PDF may
+// not fit: its text, and with ocr the pictures of its scanned pages.
+func (c fileCacheConfig) tooSmall(ocr bool) bool {
+	least := int64(toolloop.MaxFileText)
+	if ocr {
+		least = toolloop.MaxScannedFile
+	}
+	return c.ttl > 0 && c.bytes > 0 && c.bytes < least
+}
+
+// loopClients are the clients of the loop's tools: those of the tool rows and,
+// for file_ocr, the chat surface's, which its calls are requests on.
+func loopClients(s sealModels, rows, surfaces map[string]*core.Client) map[string]*core.Client {
+	if !s.tools[toolloop.ToolFileOCR] {
+		return rows
+	}
+	out := map[string]*core.Client{toolloop.ToolFileOCR: surfaces[endpoint.Chat.Path]}
+	for row, c := range rows {
+		out[row] = c
+	}
+	return out
 }
 
 // parseFileCacheConfig reads -file-cache-ttl and -file-cache-bytes. A value
@@ -177,7 +199,7 @@ func toolLoopFor(s sealModels, verify, attest, routerMode bool, tools map[string
 	case !routerMode:
 		unavailable = "direct-broker mode (-provider-url): there is no router to reach the tools"
 	}
-	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, MaxPerCaller: limits.perCaller, MaxPDFInFlight: limits.pdfs, MaxPDFPerCaller: limits.pdfsPerCaller,
+	loop = &openaiproxy.ToolLoop{On: on, Tools: tools, MaxInFlight: limits.requests, MaxPerCaller: limits.perCaller, MaxPDFInFlight: limits.pdfs, MaxPDFPerCaller: limits.pdfsPerCaller, MaxOCRInFlight: limits.ocrPages,
 		FileCacheTTL: cache.ttl, FileCacheBytes: cache.bytes, Unavailable: unavailable}
 	// The reason is the loop's own, whichever it refuses on: those checked
 	// here, or one the loop checks (a tool's client missing among them).

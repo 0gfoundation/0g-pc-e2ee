@@ -116,9 +116,9 @@ import (
 //
 // # Tools: `tool:<name>`
 //
-// An entry `tool:web_search`, `tool:web_fetch`, `tool:file_parse` or
-// `tool:datetime` turns on that server tool for the sealed chat and messages
-// requests of this gateway, whose loop then runs it; `tool:*` turns on all of them. Tools are turned on
+// An entry `tool:web_search`, `tool:web_fetch`, `tool:file_parse`,
+// `tool:file_ocr` (only with `tool:file_parse`) or `tool:datetime` turns on
+// that server tool for the sealed chat and messages requests of this gateway, whose loop then runs it; `tool:*` turns on all of them. Tools are turned on
 // only by name: `*` seals every model and turns on no tool (design v3 K1), so a
 // deployment on the default turns on none. A `tool:` entry is not a model and
 // changes no other entry's meaning, and it may stand beside `*`
@@ -135,8 +135,8 @@ type sealModels struct {
 	// off reports that nothing is sealed (an empty -seal-models).
 	off bool
 	// tools is the set of tools turned on, by the tool row's name
-	// (endpoint.Endpoint.Tool), or toolloop.ToolDatetime for the one with no
-	// row; empty when none is (toolsOn).
+	// (endpoint.Endpoint.Tool), or toolloop.ToolDatetime or ToolFileOCR for the
+	// two with no row; empty when none is (toolsOn).
 	tools map[string]bool
 	// allow is the lower-cased set of models to seal. See all() for what an
 	// empty list means.
@@ -251,13 +251,15 @@ const (
 
 // toolEntryNames maps the name of a `tool:` entry to its tool row's name
 // (endpoint.Endpoint.Tool), or for datetime, which the gateway runs itself and
-// has no row, to toolloop.ToolDatetime: the flag spells a tool `tool:<name>`
+// has no row, to toolloop.ToolDatetime, and for file_ocr, which has scanned pages
+// read by a chat model, to toolloop.ToolFileOCR: the flag spells a tool `tool:<name>`
 // with an underscore (tool:web_search), the rows as the router does
 // (web-search). Any other entry, `0g:web_search` among them, is a model id, read as on main.
 var toolEntryNames = map[string]string{
 	"web_search": endpoint.WebSearch.Tool,
 	"web_fetch":  endpoint.WebFetch.Tool,
 	"file_parse": endpoint.FileParse.Tool,
+	"file_ocr":   toolloop.ToolFileOCR,
 	"datetime":   toolloop.ToolDatetime,
 }
 
@@ -265,7 +267,7 @@ var toolEntryNames = map[string]string{
 // entry naming another fails startup (design v3 K1a), as `tool:*` does unless
 // all are here.
 var implementedTools = map[string]bool{endpoint.WebSearch.Tool: true, endpoint.WebFetch.Tool: true, endpoint.FileParse.Tool: true,
-	toolloop.ToolDatetime: true}
+	toolloop.ToolFileOCR: true, toolloop.ToolDatetime: true}
 
 // parseToolEntries reads the `tool:` entries (lower-cased) into the set of
 // tool rows they turn on. A name it does not know, or one this build does not
@@ -311,6 +313,9 @@ func parseToolEntries(entries []string) (map[string]bool, error) {
 	if len(unbuilt) > 0 {
 		return nil, fmt.Errorf("%v: this build cannot run that tool yet", unbuilt)
 	}
+	if tools[toolloop.ToolFileOCR] && !tools[endpoint.FileParse.Tool] {
+		return nil, fmt.Errorf("%sfile_ocr reads the scanned pages of what file_parse parses: list %sfile_parse with it", toolPrefix, toolPrefix)
+	}
 	return tools, nil
 }
 
@@ -329,9 +334,9 @@ func (s sealModels) toolNames() []string {
 }
 
 // toolRows are the tool rows of the tools turned on, sorted: toolNames without
-// datetime, which has none.
+// datetime and file_ocr, which have none.
 func (s sealModels) toolRows() []string {
-	return slices.DeleteFunc(s.toolNames(), func(name string) bool { return name == toolloop.ToolDatetime })
+	return slices.DeleteFunc(s.toolNames(), func(name string) bool { return name == toolloop.ToolDatetime || name == toolloop.ToolFileOCR })
 }
 
 // all reports whether every model is sealed, i.e. no list was configured. It says
