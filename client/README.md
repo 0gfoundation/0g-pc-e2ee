@@ -163,6 +163,43 @@ the name of the client program it was sent from (`clientip`, deploy/phala/README
 See [`docs/design/router-e2e.md`](../docs/design/router-e2e.md) for the full trust
 model, the control-plane / data-plane split, and the encryption-key lifecycle.
 
+## Proving one request to someone else
+
+The signature above covers ciphertext, so only this client can check it. A caller that
+wants to show a request and its response to an outside party asks for a second one, over
+the plaintext ([SPEC §8.3](../protocol/SPEC.md)). It is off unless the gateway or the
+sidecar runs with `-content-proof` (`ZG_GATEWAY_CONTENT_PROOF`, `ZG_SIDECAR_CONTENT_PROOF`),
+which needs `-warm` and `-verify-responses`.
+
+1. Send the request with the header `X-0G-Proof: content`, and keep the request JSON, the
+   response as received, and the response header `X-0G-Proof-Id`.
+2. Whoever holds the three runs:
+
+   ```sh
+   pcverify content -id pf1_… -request request.json -response response.txt
+   ```
+
+   For a stream, `response.txt` is the text of the event stream. The hashing is local; the
+   provider is asked only for its signature. It keeps one for 24 hours: `-save` writes it to
+   a file, and `-signature` checks from that file later.
+
+The ID contains the salt of the hashes, so it is as private as the conversation.
+
+A request with the header gets a proof or an error, never an answer without one. It works on
+`POST /v1/chat/completions` and `POST /v1/messages` with an encrypted model, and is refused
+where there can be none: another endpoint, a model sent unencrypted, 0G server tools
+(`0g:web_search`), Anthropic's `tool_addition`.
+
+| `error.code` | HTTP | meaning |
+|---|---|---|
+| `unsupported_proof` | 400 | the header has a value other than `content` |
+| `proof_unavailable` | 400, 503 | this request cannot have a proof (400), or no provider of the model makes them right now (503); nothing was sent |
+| `proof_not_enabled` | 501 | this gateway does not run with `-content-proof` |
+| `proof_missing` | 502 | the provider answered without a proof; the request may have been charged. A stream reports it as its last event, and its `X-0G-Proof-Id` is then of no use |
+
+A proof says that this provider received this request and returned this response. It does not
+say which model answered, who asked, or when.
+
 ## Checking the trust chain yourself
 
 **If you are a user of a 0G-hosted gateway and want to verify it, start here:**
@@ -177,6 +214,7 @@ pcverify -provider 0x…            # a provider: DCAP quote + on-chain signer (
 pcverify -gateway <domain>        # the cloud-TEE gateway: its /evidences bundle + served certificate
 pcverify cert -domain <domain> -archive <records> <cert_sha256>   # a certificate, long after: the archived gateway evidence and the CA's CRL (protocol/GATEWAY-EVIDENCE.md §6)
 pcverify record -environment <env> <app-compose.json>              # before a deploy: would a certificate issued now pass for this app-compose (its GATEWAY record in force)
+pcverify content -id pf1_… -request request.json -response response.txt   # one request and its response: did a TEE provider receive and return them (below)
 ```
 
 Provider mode goes one step past the hops: hop 3 pins the provider's **OS image** and

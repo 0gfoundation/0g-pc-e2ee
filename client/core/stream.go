@@ -72,6 +72,9 @@ func (c *Client) completeStream(ctx context.Context, req wire.Request, onFrame f
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	if err := c.checkContentProof(ctx); err != nil {
+		return true, err
+	}
 	// Pick the candidates to seal to, best first (a static resolver returns one
 	// fixed provider; the route resolver consults the router/broker — a network
 	// call bounded by ctx).
@@ -99,7 +102,7 @@ func (c *Client) completeStream(ctx context.Context, req wire.Request, onFrame f
 	walk := candidateWalk{budget: c.resolveBudgetTO}
 	attempted := false // see downgradeUnsent
 	unwanted := 0      // candidates WithCandidateFilter's filter refused
-	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
+	keep := candidateFilter(ctx)
 	for i := 0; i < cands.Len(); i++ {
 		// As in Complete: refused on the preview, before it is prepared.
 		if refusedUnprepared(keep, cands, i) {
@@ -140,7 +143,7 @@ func (c *Client) completeStream(ctx context.Context, req wire.Request, onFrame f
 			// this one's, should it fail before an answer (a seal, a transport
 			// error).
 			*answer = nil
-			sealed, err := c.seal(p, req, ephPriv, ephPub)
+			sealed, err := c.seal(p, req, ephPriv, ephPub, contentSalt(ctx))
 			if err != nil {
 				// Request-level failure — identical for every candidate; fail fast.
 				return false, stageErr(StageRequest, fmt.Errorf("seal request: %w", err))
@@ -170,7 +173,7 @@ func (c *Client) completeStream(ctx context.Context, req wire.Request, onFrame f
 		return false, err
 	}
 
-	return true, filteredEnd(unwanted, 0, attempted, cands.Len(), walkEnd(ctx, cands, &walk, attempted, fail))
+	return true, filteredEnd(ctx, unwanted, 0, attempted, cands.Len(), walkEnd(ctx, cands, &walk, attempted, fail))
 }
 
 // addStreamFrame is (*proof.StreamBinder).AddFrame, a variable only so a test
@@ -251,6 +254,14 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 		outcome = UpstreamNotStream
 		return !noRetry, &Error{Stage: StageUpstream, Err: fmt.Errorf("provider did not stream (content-type %q)", ct), Body: string(body), Header: resp.Header.Clone(),
 			Unusable: true, answerHeader: resp.Header.Clone()}
+	}
+
+	// Known from the header, so an answer that cannot lead to the proof asked for
+	// is refused before any of it reaches the caller.
+	proofID, err := contentProofID(ctx, provider, resp.Header)
+	if err != nil {
+		outcome = UpstreamUnverifiable
+		return !noRetry, unusable(err)
 	}
 
 	// Abort if the provider stalls between frames.
@@ -389,7 +400,7 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			// is the metadata for the response the caller receives; surface it for a
 			// caller that asked (WithResponseMeta). Recorded before the first onFrame
 			// so a front end can set the headers before it writes response headers.
-			recordMeta(ctx, provider, resp.Header)
+			recordMeta(ctx, provider, resp.Header, proofID)
 		}
 		recordTrace(ctx, out)
 		if err := onFrame(out); err != nil {

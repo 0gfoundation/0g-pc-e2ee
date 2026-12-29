@@ -65,7 +65,9 @@ func main() {
 	// debugging and never leaves the user's machine (localhost); the gateway
 	// deliberately does not do this. The access-log middleware is the same one the
 	// gateway runs — no reason for the local form to log differently.
-	handler := openaiproxy.LogRequests(logger, openaiproxy.Handler(built.Clients[endpoint.Chat.Path], openaiproxy.WithVerboseUpstreamErrors()))
+	// ProofGuard answers X-0G-Proof as the gateway does (-content-proof).
+	handler := openaiproxy.LogRequests(logger, openaiproxy.ProofGuard(f.ContentProofs(),
+		openaiproxy.Handler(built.Clients[endpoint.Chat.Path], openaiproxy.WithVerboseUpstreamErrors())))
 	srv := &http.Server{
 		Addr:              *f.Listen,
 		Handler:           handler,

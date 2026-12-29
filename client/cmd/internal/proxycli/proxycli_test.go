@@ -365,8 +365,9 @@ func TestBuildClientsFollowWhatTheBinaryServes(t *testing.T) {
 // -provider-enforce gates on a record keyed by the router-supplied provider address, so
 // every combination in which that address is not bound to the enclave — or in which no
 // provider could pass — must refuse to start rather than run a gate that means nothing.
+// Likewise -content-proof without what it is read from and noticed by.
 // Build exits the process on a bad combination, so each runs in a child.
-func TestBuildProviderEnforceRefusesUnsafeCombinations(t *testing.T) {
+func TestBuildRefusesUnsafeCombinations(t *testing.T) {
 	if args := os.Getenv("PROXYCLI_BUILD_ARGS"); args != "" {
 		fs := flag.NewFlagSet("t", flag.ContinueOnError)
 		f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
@@ -392,9 +393,14 @@ func TestBuildProviderEnforceRefusesUnsafeCombinations(t *testing.T) {
 		{"-attest -onchain -onchain-enforce -provider-registry staging -provider-enforce", ""}, // starts
 		{"-attest -onchain -onchain-enforce -provider-registry router-api-staging.0g.ai -provider-enforce", ""},
 		{"-attest -provider-registry example.com", ""}, // observe-only: warns, starts without the check
+		// Content proofs: the warmer says who makes them, and the signature fetch
+		// notices a missing one.
+		{"-attest -onchain -verify-responses -content-proof", "requires -warm and -verify-responses"},
+		{"-attest -onchain -warm -verify-responses=false -content-proof", "requires -warm and -verify-responses"},
+		{"-attest -onchain -warm -verify-responses -content-proof", ""},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildProviderEnforceRefusesUnsafeCombinations$")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildRefusesUnsafeCombinations$")
 			cmd.Env = append(os.Environ(), "PROXYCLI_BUILD_ARGS="+tc.args)
 			out, err := cmd.CombinedOutput()
 			code := 0
@@ -505,7 +511,7 @@ func TestTeeDiscoveryRequiresTrust(t *testing.T) {
 		{"no signatures", args + " -provider-enforce -verify-responses=false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildProviderEnforceRefusesUnsafeCombinations$")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBuildRefusesUnsafeCombinations$")
 			cmd.Env = append(os.Environ(), "PROXYCLI_BUILD_ARGS="+tc.args)
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != tc.ok || err != nil && !strings.Contains(string(out), "-teetls requires") {

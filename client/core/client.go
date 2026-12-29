@@ -336,6 +336,11 @@ type Provider struct {
 	// where the binding is not a choice: async-image always binds, through its
 	// own submit and poll path.
 	BindResponse bool
+	// ContentProof: this provider signs the content of a request that asks for it
+	// (SPEC §8.3, WithContentProof). Set only for a provider known to: one that
+	// does not would hand `_proof` to the model as an ordinary parameter. The route
+	// resolver sets it as it sets BindResponse, in Preview too.
+	ContentProof bool
 }
 
 // Client is the shared client core: it seals a request's sensitive fields to
@@ -399,7 +404,8 @@ type MetricsHook interface {
 	// signature could not be retrieved (missing handle / fetch error, an
 	// operational fault) and "signature" when it was retrieved but did not verify
 	// against the grounded signer (an integrity/authenticity failure of the
-	// provider — the alarming case).
+	// provider — the alarming case), and "content_proof" when it verified but came
+	// without the content proof the request asked for (WithContentProof).
 	ResponseVerificationFailure(reason string)
 	// UpstreamAttempt is called once per completed data-plane attempt against one
 	// provider, with how long the upstream call took. kind is UpstreamBuffered or
@@ -825,6 +831,9 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 	if err != nil {
 		return nil, err
 	}
+	if err := c.checkContentProof(ctx); err != nil {
+		return nil, err
+	}
 	// Pick the candidates to seal to, best first. A static resolver returns one
 	// fixed provider; the route resolver consults the router and returns the
 	// fallback chain — a control-plane call bounded by the resolver's own HTTP
@@ -857,7 +866,7 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 	attempted := false // a sealed request was sent (or a seal tried); see downgradeUnsent
 	otherTools := 0    // tool row: candidates skipped as another tool's
 	unwanted := 0      // candidates WithCandidateFilter's filter refused
-	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
+	keep := candidateFilter(ctx)
 	for i := 0; i < cands.Len(); i++ {
 		// On a tool row, one the preview names under another tool is skipped
 		// before it is prepared (see otherToolUnprepared, and the same skip
@@ -953,7 +962,7 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 	if otherTools > 0 && otherTools == cands.Len() {
 		return nil, &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoToolProvider}
 	}
-	return nil, filteredEnd(unwanted, otherTools, attempted, cands.Len(), walkEnd(ctx, cands, &walk, attempted, fail))
+	return nil, filteredEnd(ctx, unwanted, otherTools, attempted, cands.Len(), walkEnd(ctx, cands, &walk, attempted, fail))
 }
 
 // filteredEnd is how a walk that ended without a success ends once
@@ -967,9 +976,18 @@ func (c *Client) complete(ctx context.Context, req wire.Request) (wire.Response,
 // rest could not be prepared, so a caller that asks errors.Is(err,
 // ErrCandidatesFiltered) learns that the filter took some whatever else went
 // wrong.
-func filteredEnd(unwanted, otherTools int, attempted bool, n int, err error) error {
+//
+// A call that asks for a content proof (WithContentProof) fails with
+// ErrNoContentProofProvider when no candidate offers one, and otherwise with the
+// failure of those that do.
+func filteredEnd(ctx context.Context, unwanted, otherTools int, attempted bool, n int, err error) error {
 	switch {
 	case unwanted == 0 || attempted:
+		return err
+	case contentSalt(ctx) != "":
+		if unwanted == n {
+			return &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoContentProofProvider}
+		}
 		return err
 	case unwanted+otherTools == n:
 		return &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrCandidatesFiltered}
@@ -1067,7 +1085,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	ctx, cancel := context.WithTimeout(parent, bufferedTimeout)
 	defer cancel()
 
-	sealed, err := c.seal(provider, req, ephPriv, ephPub)
+	sealed, err := c.seal(provider, req, ephPriv, ephPub, contentSalt(ctx))
 	if err != nil {
 		// A seal failure depends on the request, not the provider (e.g. no messages
 		// to seal), so it would fail identically for every candidate — terminal.
@@ -1209,12 +1227,17 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 			return nil, false, unfinishedIf(outcome == UpstreamCanceled, c.unusableErr(resp.Header, err))
 		}
 	}
+	proofID, err := contentProofID(ctx, provider, resp.Header)
+	if err != nil {
+		outcome = UpstreamUnverifiable
+		return nil, false, c.unusableErr(resp.Header, err)
+	}
 	// Surface this response's ZG-Res-Key handle (and header block) to a caller that
 	// asked for it (WithResponseMeta), so a front end can re-expose the handle for
 	// independent §8 audit and a curated header subset to its own user. Recorded
 	// only here, on the success path, so a discarded fallback attempt never leaves
 	// stale metadata behind.
-	recordMeta(ctx, provider, resp.Header)
+	recordMeta(ctx, provider, resp.Header, proofID)
 	recordTrace(ctx, out)
 	return out, false, nil
 }
@@ -1386,7 +1409,16 @@ func (c *Client) doRequest(ctx context.Context, provider Provider, env wire.Requ
 // toolRequest), and carries no `model` (contract v2 §3.1). Complete and
 // Sealable have already skipped a candidate whose Model is not the row's tool,
 // an empty one included, on the preview or once prepared.
-func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.PrivateKey, ephPub []byte) (wire.Request, error) {
+//
+// A non-empty salt asks the enclave for a content proof (WithContentProof): it is
+// attached as the sealed `_proof`. Only here, after the route preview: the preview
+// sends the router every field it does not know to withhold.
+//
+// What this function changes in req is what the content signature leaves out
+// (SPEC §8.3): model, stream_options, verify_tee and the sealed protocol fields. A
+// change to any other field would make every content proof fail to verify;
+// TestContentProof_GatewayChangesNothingElse guards it.
+func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.PrivateKey, ephPub []byte, salt string) (wire.Request, error) {
 	if c.ep.Tool == "" {
 		req = withModel(req, provider.Model)
 	}
@@ -1421,6 +1453,13 @@ func (c *Client) seal(provider Provider, req wire.Request, ephPriv crypto.Privat
 		if !slices.Contains(fields, "_bind") {
 			fields = append(fields, "_bind")
 		}
+	}
+	if salt != "" {
+		var err error
+		if req, err = wire.AttachContentProof(c.ep.Profile, req, salt); err != nil {
+			return nil, err
+		}
+		fields = append(fields, "_proof")
 	}
 	return wire.SealRequestFor(c.ep.Profile, provider.EncPubKey, req, fields, provider.SignerAddr, ephPub, c.unboundFields...)
 }
