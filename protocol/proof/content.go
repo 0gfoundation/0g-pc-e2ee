@@ -180,7 +180,7 @@ func isPing(frame map[string]json.RawMessage) bool {
 // ParseContentRequest reads the request body a person sent.
 func ParseContentRequest(body []byte) (map[string]json.RawMessage, error) {
 	var req map[string]json.RawMessage
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(withoutBOM(body), &req); err != nil {
 		return nil, fmt.Errorf("proof: content request: %w", err)
 	}
 	if req == nil {
@@ -196,6 +196,7 @@ func ParseContentRequest(body []byte) (map[string]json.RawMessage, error) {
 // From an event stream only the `data:` lines are read, as an SSE client does,
 // and the closing `[DONE]` is dropped.
 func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
+	body = withoutBOM(body)
 	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
 		body = eventStreamData(body)
 	}
@@ -216,6 +217,12 @@ func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
 		return nil, errors.New("proof: content response: no JSON found; for a stream, keep the raw event stream")
 	}
 	return frames, nil
+}
+
+// withoutBOM drops the byte order mark an editor may have saved a file with. It is
+// not content, and in an event stream it would hide the first data line.
+func withoutBOM(body []byte) []byte {
+	return bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 }
 
 // eventStreamData returns the contents of an event stream's data lines, without

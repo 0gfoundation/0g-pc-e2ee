@@ -478,3 +478,21 @@ func TestContentProofJSON(t *testing.T) {
 		t.Errorf("without a proof: %s, %v", out, err)
 	}
 }
+
+// An editor on Windows may save either file with a byte order mark. An SSE client
+// ignores one, and here it must not cost the stream its first frame.
+func TestParseContent_ByteOrderMark(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	if _, err := ParseContentRequest([]byte(bom + `{"a":1}`)); err != nil {
+		t.Errorf("request: %v", err)
+	}
+	for body, want := range map[string]int{
+		`{"a":1}`: 1,
+		"data: {\"a\":1}\n\ndata: {\"a\":2}\n\ndata: [DONE]\n\n": 2,
+	} {
+		frames, err := ParseContentResponse([]byte(bom + body))
+		if err != nil || len(frames) != want {
+			t.Errorf("%q: %d frames, %v, want %d", body, len(frames), err, want)
+		}
+	}
+}
