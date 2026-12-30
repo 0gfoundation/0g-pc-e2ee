@@ -41,7 +41,7 @@ func TestSyncTeeRouteSealed(t *testing.T) {
 				if line {
 					p.TeeRoute = &TeeRoutePolicy{Vendor: "alpha"}
 				}
-				sealed, err := c.seal(p, req, eph, epub)
+				sealed, err := c.seal(p, req, eph, epub, "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -60,7 +60,7 @@ func TestSyncTeeRouteSealed(t *testing.T) {
 				}
 			}
 			req["_teetls_route"] = json.RawMessage(`{"vendor":"beta"}`)
-			if _, err := c.seal(p, req, eph, epub); err == nil {
+			if _, err := c.seal(p, req, eph, epub, ""); err == nil {
 				t.Fatal("accepted caller-supplied route")
 			}
 		})

@@ -130,6 +130,21 @@ const (
 	VerifiabilityStandard = "standard"
 )
 
+// The values of ServiceInfo.ProviderType that say the provider passes requests to
+// somebody else's API. A centralized one attests its connection to the vendor (TeeTLS),
+// and its verifiability says TeeML like that of a provider with the model in its TEE.
+const (
+	ProviderTypeCentralized = "centralized"
+	ProviderTypeStandard    = "standard"
+)
+
+// ForwardsToVendor reports whether a ServiceInfo.ProviderType says that the provider
+// passes requests to an outside vendor.
+func ForwardsToVendor(providerType string) bool {
+	v := strings.TrimSpace(providerType)
+	return strings.EqualFold(v, ProviderTypeCentralized) || strings.EqualFold(v, ProviderTypeStandard)
+}
+
 // GPUOutsideTEE reports whether a Service.verifiability says the model runs outside a TEE,
 // so that sealing a prompt to the provider would not keep it from the machine that
 // computes on it. Nothing in the quote says this — it covers the broker alone — so the
@@ -265,13 +280,22 @@ type ServiceInfo struct {
 	Signer        string
 	Acknowledged  bool
 	Verifiability string
+	// Model is the model the provider registered. Informational, as URL is: nothing
+	// says that an answer came from it.
+	Model string
+	// ProviderType is what the provider's additionalInfo calls it. Its broker writes one
+	// only when it passes requests to somebody else's API (0g-serving-broker,
+	// buildAdditionalInfo): ProviderTypeCentralized or ProviderTypeStandard. "" is a
+	// provider that runs the model itself, or one whose additionalInfo cannot be read.
+	ProviderType string
 }
 
 // ServiceInfo reads getService(providerAddr) and returns the provider's serving
 // URL alongside its teeSignerAddress, teeSignerAcknowledged and verifiability, from one
 // call. The signer fields and verifiability are fail-closed; the signer fields decode from fixed static offsets (same as AcknowledgedSigner,
-// fail-closed); the URL is a best-effort read of a dynamic string and is left
-// empty rather than erroring, since it is informational, not security-critical.
+// fail-closed); the URL, the model and the provider type are best-effort reads of a
+// dynamic string and are left empty rather than erroring: the first two are informational,
+// and the third is the provider's own word, which it could as well have left out.
 func (r *OnChainRegistry) ServiceInfo(ctx context.Context, providerAddr string) (ServiceInfo, error) {
 	raw, err := r.getServiceRaw(ctx, providerAddr)
 	if err != nil {
@@ -295,7 +319,12 @@ func decodeServiceInfoAt(raw []byte, base uint64) (ServiceInfo, error) {
 		return ServiceInfo{}, fmt.Errorf("read verifiability: %w", err)
 	}
 	url, _ := decodeStringAt(raw, base, slotURL) // best-effort: where to fetch a quote, "" for none
-	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged, Verifiability: verifiability}, nil
+	model, _ := decodeStringAt(raw, base, slotModel)
+	additional, _ := decodeStringAt(raw, base, slotAdditional)
+	var stated struct{ ProviderType string }
+	_ = json.Unmarshal([]byte(additional), &stated)
+	return ServiceInfo{URL: url, Signer: signer, Acknowledged: acknowledged, Verifiability: verifiability, Model: model,
+		ProviderType: stated.ProviderType}, nil
 }
 
 // getServiceRaw builds and sends the getService(provider) eth_call, returning the
@@ -496,7 +525,9 @@ func decodeServiceAt(raw []byte, base uint64) (string, bool, error) {
 // decodeService for the whole layout).
 const (
 	slotURL           = 2
+	slotModel         = 6
 	slotVerifiability = 7
+	slotAdditional    = 8
 )
 
 // decodeServiceString extracts one of Service's dynamic string fields, by its head slot,

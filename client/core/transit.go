@@ -163,10 +163,11 @@ type TransitCandidates interface {
 // walk was not cut short by its budget, no candidate was refused by
 // verification (ErrProviderRefused), the walk is not sealed-only (a tool row's,
 // or one WithCandidateFilter's filter narrowed), the caller is still there, the caller
-// permitted plaintext (WithPlaintextPermitted), and the router does not veto it
-// by saying required. The router's value can only veto; it never grants.
+// permitted plaintext (WithPlaintextPermitted) and asked for no content proof
+// (WithContentProof), and the router does not veto it by saying required. The
+// router's value can only veto; it never grants.
 func downgradeUnsent(ctx context.Context, cands Candidates, walk *candidateWalk, attempted bool) bool {
-	if attempted || walk.exhausted() || walk.refused || walk.sealedOnly || canceledBy(ctx) || !PlaintextPermittedFrom(ctx) {
+	if attempted || walk.exhausted() || walk.refused || walk.sealedOnly || canceledBy(ctx) || !PlaintextPermittedFrom(ctx) || contentSalt(ctx) != "" {
 		return false
 	}
 	if t, ok := cands.(TransitCandidates); ok && t.EncryptedTransit() == TransitRequired {
@@ -225,7 +226,7 @@ func (c *Client) Sealable(ctx context.Context, req wire.Request) error {
 	walk := candidateWalk{budget: c.resolveBudgetTO, sealedOnly: c.ep.Tool != ""}
 	otherTools := 0
 	unwanted := 0 // candidates WithCandidateFilter's filter refused
-	keep, _ := ctx.Value(candidateFilterKey{}).(func(Provider) bool)
+	keep := candidateFilter(ctx)
 	for i := 0; i < cands.Len(); i++ {
 		if c.otherToolUnprepared(cands, i) {
 			otherTools++
@@ -263,5 +264,5 @@ func (c *Client) Sealable(ctx context.Context, req wire.Request) error {
 	if otherTools > 0 && otherTools == cands.Len() {
 		return &Error{Stage: StageRequest, Status: http.StatusServiceUnavailable, Err: ErrNoToolProvider}
 	}
-	return filteredEnd(unwanted, otherTools, false, cands.Len(), walkEnd(ctx, cands, &walk, false, fail))
+	return filteredEnd(ctx, unwanted, otherTools, false, cands.Len(), walkEnd(ctx, cands, &walk, false, fail))
 }

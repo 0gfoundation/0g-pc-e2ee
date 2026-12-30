@@ -10,7 +10,8 @@ package main
 //
 // That file was written by this same test run at the commit before the
 // retry's, which is why the test uses nothing the retry added. To write it
-// again (only ever from a checkout of the commit to compare against):
+// again (only ever from a checkout of the commit to compare against; X-0G-Proof-Id
+// was added to its exposed response headers by hand):
 //
 //	ZG_UPDATE_OFF_GOLDEN=1 go test ./cmd/gateway/ -run TestAutoRetryOffMatchesBefore
 

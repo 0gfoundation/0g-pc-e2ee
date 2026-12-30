@@ -729,6 +729,10 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 			if r.respBind != nil {
 				r.respBind.observe(addr, verified.facts.respBind)
 			}
+			// And content proofs, for the same reason (contentproof.go).
+			if r.contentProof != nil {
+				r.contentProof.observe(addr, verified.facts.contentProof && !chain.ForwardsToVendor(info.ProviderType))
+			}
 			r.recordWarmedProviderIdentity(providerIdentityOf(addr, info.URL, verified, onchain))
 			r.observeRecord(addr, verified.facts.record)
 			r.cleartext.warmed(addr)

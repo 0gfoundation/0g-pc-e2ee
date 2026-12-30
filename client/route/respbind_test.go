@@ -13,7 +13,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
-func TestQuoteAdvertisesRespBind(t *testing.T) {
+func TestQuoteAdvertises(t *testing.T) {
 	for _, tc := range []struct {
 		reply string
 		want  bool
@@ -25,14 +25,14 @@ func TestQuoteAdvertisesRespBind(t *testing.T) {
 		{`{"quote":"00","e2ee_features":"resp-bind"}`, false},
 		{`not json`, false},
 	} {
-		if got := quoteAdvertisesRespBind([]byte(tc.reply)); got != tc.want {
+		if got := quoteAdvertises([]byte(tc.reply), wire.FeatureResponseBind); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.reply, got, tc.want)
 		}
 	}
 }
 
-func TestRespBindStore(t *testing.T) {
-	s := newRespBindStore(2)
+func TestFeatureStore(t *testing.T) {
+	s := newFeatureStore(2)
 	s.observe("0xAbC", true)
 	if !s.supports("0xabc") {
 		t.Fatal("addresses must compare case-insensitively")

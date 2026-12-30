@@ -5,7 +5,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -50,7 +50,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "102",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -95,7 +95,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "165",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -140,7 +140,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "108",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -185,7 +185,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -229,7 +229,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -273,7 +273,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -317,7 +317,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -361,7 +361,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "317",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -410,7 +410,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "153",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -459,7 +459,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "216",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -508,7 +508,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "121",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -555,7 +555,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "glm-5",
@@ -603,7 +603,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "glm-5",
@@ -651,7 +651,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "glm-5",
@@ -699,7 +699,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Cache-Control": "no-cache",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
@@ -747,7 +747,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -787,7 +787,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "102",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -827,7 +827,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "165",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -867,7 +867,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "108",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -907,7 +907,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -946,7 +946,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -985,7 +985,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -1024,7 +1024,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -1063,7 +1063,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "317",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1107,7 +1107,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "153",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1151,7 +1151,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "216",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1195,7 +1195,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "121",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1237,7 +1237,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "sealed",
@@ -1280,7 +1280,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "sealed",
@@ -1323,7 +1323,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "sealed",
@@ -1366,7 +1366,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Cache-Control": "no-cache",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
@@ -1409,7 +1409,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1454,7 +1454,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "102",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1499,7 +1499,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "165",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1544,7 +1544,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "108",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1589,7 +1589,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -1633,7 +1633,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -1677,7 +1677,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -1721,7 +1721,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
       "X-0g-Auto-Model": "deepseek-v4-pro",
@@ -1765,7 +1765,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "317",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1814,7 +1814,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "153",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1863,7 +1863,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "216",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1912,7 +1912,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "133",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -1959,7 +1959,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "glm-5",
@@ -2007,7 +2007,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "glm-5",
@@ -2055,7 +2055,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-Auto-Model": "glm-5",
@@ -2103,7 +2103,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Cache-Control": "no-cache",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
@@ -2151,7 +2151,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2191,7 +2191,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "102",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2231,7 +2231,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "165",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2271,7 +2271,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "108",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2311,7 +2311,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -2350,7 +2350,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -2389,7 +2389,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -2428,7 +2428,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
       "X-0g-E2ee": "none",
@@ -2467,7 +2467,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "317",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2511,7 +2511,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "153",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2555,7 +2555,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "216",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2599,7 +2599,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "133",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2641,7 +2641,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "sealed",
@@ -2684,7 +2684,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "sealed",
@@ -2727,7 +2727,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Type": "application/json",
       "Vary": "Origin",
       "X-0g-E2ee": "sealed",
@@ -2770,7 +2770,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Cache-Control": "no-cache",
       "Content-Type": "text/event-stream",
       "Vary": "Origin",
@@ -2813,7 +2813,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2858,7 +2858,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2903,7 +2903,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "165",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -2948,7 +2948,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -3005,7 +3005,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "266",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -3050,7 +3050,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "216",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -3110,7 +3110,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "178",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -3157,7 +3157,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "317",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -3207,7 +3207,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "438",
       "Content-Type": "application/json",
       "Vary": "Origin",
@@ -3252,7 +3252,7 @@
     "header": {
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Origin": "https://0g.ai",
-      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
+      "Access-Control-Expose-Headers": "ZG-Res-Key, X-Provider, X-0G-Proof-Id, X-Should-Retry, X-0G-Gateway-Instance, X-0G-E2EE, X-0G-Encrypted-Transit-Status, X-0G-Encrypted-Transit-Reason, X-0G-Auto-Task, X-0G-Auto-Tier, X-0G-Auto-Model, X-0G-Auto-Classifier-E2EE, ZG-Failure-Source, X-ZG-Failure-Source, Retry-After, X-0G-Params-Ignored, X-0G-Params-Dropped, X-0G-Params-Unrecognized, X-0G-Noncanonical-Keys-Dropped, X-Request-ID, X-RateLimit-Limit-Requests, X-RateLimit-Remaining-Requests, X-RateLimit-Reset-Requests, X-RateLimit-Limit-Day, X-RateLimit-Remaining-Day, X-RateLimit-Reset-Day",
       "Content-Length": "461",
       "Content-Type": "application/json",
       "Vary": "Origin",

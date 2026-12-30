@@ -17,8 +17,9 @@
 // check run by the caller: its own sealer, wire.OpenRequestFor, the response
 // opener, wire.CheckToolRequest or wire.MatchToolResponse (SPEC §7.8).
 //
-// Scope: E2EE (ciphertext-bound) only. The plaintext scheme tag is defined for
-// contract completeness but its verifier lives with the out-of-band auditor, not
-// here (the plaintext-direct flow never traverses the E2EE client) — see
-// 0g-pc-e2ee#48.
+// Those bind ciphertext, so only the party that sealed the request can check
+// them. The content signature (SPEC §8.3) binds the plaintext instead, for an
+// outside party: ContentRequestHash and ContentResponseHasher build it at the
+// broker, ContentProof.Verify checks it, and ContentProofID is what a person
+// keeps.
 package proof

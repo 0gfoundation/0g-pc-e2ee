@@ -116,7 +116,7 @@ func TestOnChainRegistry_ServiceInfo(t *testing.T) {
 		url      = "https://prov.example/v1"
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := encodeService(provider, "chatbot", url, "m", "TEE", "", 1, 2, 3, signer, true)
+		raw := encodeService(provider, "chatbot", url, "vendor/model-1", "TEE", "", 1, 2, 3, signer, true)
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x` + hex.EncodeToString(raw) + `"}`))
 	}))
 	defer srv.Close()
@@ -132,7 +132,35 @@ func TestOnChainRegistry_ServiceInfo(t *testing.T) {
 	if info.URL != url {
 		t.Errorf("URL = %q, want %q", info.URL, url)
 	}
+	if info.Model != "vendor/model-1" {
+		t.Errorf("Model = %q, want %q", info.Model, "vendor/model-1")
+	}
 	if !strings.EqualFold(info.Signer, signer) || !info.Acknowledged {
 		t.Errorf("got (%s, %v), want (%s, true)", info.Signer, info.Acknowledged, signer)
+	}
+}
+
+// additionalInfo is written by the provider: what it does not say, or says in another
+// form, leaves the type empty and the rest of the lookup whole.
+func TestServiceInfo_ProviderType(t *testing.T) {
+	const signer = "0x99887766554433221100ffeeddccbbaa99887766"
+	for additional, want := range map[string]string{
+		`{"ImageName":"broker","ProviderType":"centralized","TargetSeparated":true}`: "centralized",
+		`{"ProviderType":"standard"}`: "standard",
+		`{"ImageName":"broker"}`:      "",
+		`{"ProviderType":7}`:          "",
+		`{"x":`:                       "",
+		"":                            "",
+	} {
+		raw := encodeService("0xaabbccddeeff00112233445566778899aabbccdd", "chatbot", "https://p.example", "m", "TeeML", additional, 1, 2, 3, signer, true)
+		info, err := decodeServiceInfoAt(raw, 32)
+		if err != nil || info.ProviderType != want || info.Verifiability != "TeeML" || !info.Acknowledged {
+			t.Errorf("%q: %+v, %v, want the type %q", additional, info, err, want)
+		}
+	}
+	for v, want := range map[string]bool{"centralized": true, " Standard ": true, "decentralized": false, "spml": false, "": false} {
+		if ForwardsToVendor(v) != want {
+			t.Errorf("ForwardsToVendor(%q) = %v", v, !want)
+		}
 	}
 }

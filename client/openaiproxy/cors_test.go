@@ -307,11 +307,10 @@ func TestCORSActualRequestAllowed(t *testing.T) {
 // TestCORSExposeHeadersTracksPassthrough is the anti-drift check: Expose-Headers
 // must be DERIVED from the passthrough set, so adding a header the proxy re-emits
 // automatically makes it readable by browser JS instead of silently invisible.
-// The four proxy-originated headers (ZG-Res-Key, X-Provider, X-0G-Gateway-Instance,
-// X-0G-E2EE) lead the list; everything after them is the passthrough set, in order.
+// The proxy-originated headers lead the list; everything after them is the passthrough set, in order.
 func TestCORSExposeHeadersTracksPassthrough(t *testing.T) {
 	got := strings.Split(corsExposeHeaders, ", ")
-	want := append([]string{headerResKey, headerProvider, HeaderGatewayInstance, HeaderE2EE,
+	want := append([]string{headerResKey, headerProvider, HeaderProofID, headerShouldRetry, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
 		HeaderAutoTask, HeaderAutoTier, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...)
 	if len(got) != len(want) {

@@ -548,6 +548,11 @@ services:
       # Kill switch:
       # - "ZG_GATEWAY_RESP_BIND=false"
       #
+      # Content proofs (SPEC §8.3, the request header X-0G-Proof) are OFF by default:
+      # the header is refused with 501. On, such a request goes only to a provider whose
+      # quote, read by the same warmer, advertises "content-proof". To serve them:
+      # - "ZG_GATEWAY_CONTENT_PROOF=true"
+      #
       # Soft limit for the Go runtime, and the input the in-flight cap is derived
       # from when ZG_GATEWAY_MAX_INFLIGHT is not set:
       #

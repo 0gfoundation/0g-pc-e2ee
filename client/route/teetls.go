@@ -26,6 +26,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 	"golang.org/x/crypto/sha3"
 	"golang.org/x/sync/singleflight"
 )
@@ -578,7 +579,7 @@ func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.Co
 	if !signedBy(string(h.Sum(nil)), q.signature, signer) {
 		return fmt.Errorf("%s quote response signature does not match attested signer", l.kindName())
 	}
-	if !quoteAdvertisesRespBind(q.body) {
+	if !quoteAdvertises(q.body, wire.FeatureResponseBind) {
 		return fmt.Errorf("missing %s response binding", l.kindName())
 	}
 	return nil

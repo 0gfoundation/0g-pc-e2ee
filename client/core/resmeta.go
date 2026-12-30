@@ -66,6 +66,16 @@ type ResponseMeta struct {
 	// route.ProviderIdentity, what this gateway verified about an enclave.
 	RouterProviderIdentity *string
 
+	// ContentProofID is the ID of the content proof this call asked for
+	// (WithContentProof), "" when it asked for none. For Complete the enclave has
+	// signed by the time it is set. For CompleteStream it is set at commit, before
+	// the first frame, and the enclave signs only after the last: a stream that then
+	// ends in an error has no proof under it.
+	//
+	// It holds the salt, so it is as private as the content. Give it to the caller
+	// only; never log it.
+	ContentProofID string
+
 	// Header is a clone of the upstream response's header block — the router's
 	// response, since the sealed request goes through the router for auth/billing.
 	// The core captures it verbatim and takes no view on which entries are safe to
@@ -132,13 +142,15 @@ func WithResponseMeta(ctx context.Context, m *ResponseMeta) context.Context {
 //
 // provider is the resolved provider this attempt was sealed and pinned to, so the
 // recorded address is the client's own, never the upstream's claim about itself.
-func recordMeta(ctx context.Context, provider Provider, header http.Header) {
+// proofID is contentProofID's.
+func recordMeta(ctx context.Context, provider Provider, header http.Header, proofID string) {
 	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
 		m.ResKey = header.Get(headerResKey)
 		m.Provider = provider.Address
 		m.RouterProviderIdentity = provider.RouterProviderIdentity
 		m.Header = header.Clone()
 		m.AnswerHeader = header.Clone()
+		m.ContentProofID = proofID
 	}
 }
 
@@ -158,7 +170,7 @@ func recordProvider(ctx context.Context, provider Provider) {
 // Complete, CompleteStream or SubmitAsync call starts, so one reused across
 // calls (a tool loop's, one per round) shows only the latest call's: its
 // Attempts and LastProvider count from zero, and its Provider,
-// RouterProviderIdentity, Header, ResKey, AnswerHeader and Trace are unset
+// RouterProviderIdentity, Header, ResKey, ContentProofID, AnswerHeader and Trace are unset
 // until it records its own. A ResponseMeta used for one call, as every front
 // end's is, reads as it did without the reset.
 func resetAnswer(ctx context.Context) {

@@ -311,6 +311,9 @@ func (a *autoRouter) resolve(w *autoOutcome, r *http.Request, requested string, 
 		openaiproxy.WriteError(w, http.StatusBadRequest, "gateway", "request body is not a JSON object")
 		return nil, false
 	}
+	if openaiproxy.RefuseProofBody(w, r, req, body) {
+		return nil, false
+	}
 	requested = autoModelName(requested)
 	opening := parseOpening(req)
 	cred := openaiproxy.Credential(r)
