@@ -1838,7 +1838,8 @@ covered, whatever it is, so the rule is the same for every format.
   top-level, and the router cannot change it.
 - **In a stream,** an object that is `{"type":"ping"}` once those two members are out
   is skipped, since SDKs drop it. One that says anything more is hashed like any
-  other. OpenAI's closing `[DONE]` is not JSON and is not included.
+  other. OpenAI's closing `[DONE]` is not JSON and is not included. Clients stop
+  reading there, so nothing may follow it (below).
 - **Numbers:** JCS writes every number as a double, which holds about 16 digits. The
   digits after that are not covered: 9007199254740993 and 9007199254740992 (2^53) hash
   alike. Text is covered exactly, so an identifier that long is safe as a string.
@@ -1900,21 +1901,24 @@ A verifier MUST also refuse:
 - a provider registered on chain as one whose model runs outside a TEE
   (`verifiability` `standard` or `SPML`), or as one that passes requests to a vendor
   (`ProviderType` `centralized` or `standard` in its `additionalInfo`);
-- an event stream with a line that is not a field of one, a comment or empty.
+- an event stream with a line that is not a field of one, a comment or empty, or with
+  a `data:` line after `[DONE]`. With a `[DONE]` put in the middle, a file would show a
+  cut-off answer.
 
 When the content has a number of 2^53 or more, or one with more digits than its double,
 the verifier MUST say that its last digits are not covered.
 
 The hashes need no tool of ours. `canonicalize` is a public JCS command-line tool
 from npm. For the request, and then for a response in either format, where
-`response.txt` is a JSON body or the raw event stream:
+`response.txt` is a JSON body or the raw event stream. `jq` reports an error, and the hash
+is another one, when data follows `[DONE]`:
 
 ```sh
 { printf %s "$SALT"; jq 'del(.model, .stream_options, .verify_tee)' request.json | npx canonicalize; } | sha256sum
 ```
 
 ```sh
-{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -s 'map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))' | npx canonicalize; } | sha256sum
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; s/^\[DONE\]/"&"/' response.txt | jq -s 'if .[-1] == "[DONE]" then .[:-1] else . end | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))' | npx canonicalize; } | sha256sum
 ```
 
 Without Node, `jq` alone comes close:
@@ -1924,7 +1928,7 @@ Without Node, `jq` alone comes close:
 ```
 
 ```sh
-{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -cjsS '(..|numbers) |= .+0 | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))'; } | sha256sum
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; s/^\[DONE\]/"&"/' response.txt | jq -cjsS '(..|numbers) |= .+0 | if .[-1] == "[DONE]" then .[:-1] else . end | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))'; } | sha256sum
 ```
 
 It writes a few values differently from JCS, so these two give another hash when the

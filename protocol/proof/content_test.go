@@ -166,7 +166,7 @@ func TestContentShellCommands(t *testing.T) {
 	v := loadContentVectors(t)
 	for _, tc := range v.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			run := func(command, file, body, want string) {
+			hash := func(command, file, body string) (string, error) {
 				t.Helper()
 				dir := t.TempDir()
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
@@ -176,7 +176,11 @@ func TestContentShellCommands(t *testing.T) {
 				cmd.Dir = dir
 				cmd.Env = append(os.Environ(), "SALT="+v.Salt, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 				out, err := cmd.CombinedOutput()
-				if got := strings.TrimSuffix(string(out), "  -\n"); err != nil || got != want {
+				return strings.TrimSuffix(string(out), "  -\n"), err
+			}
+			run := func(command, file, body, want string) {
+				t.Helper()
+				if got, err := hash(command, file, body); err != nil || got != want {
 					t.Errorf("%s\n got %s (%v)\nwant %s", command, got, err, want)
 				}
 			}
@@ -189,6 +193,20 @@ func TestContentShellCommands(t *testing.T) {
 				}
 				for _, body := range append([]string{tc.Response}, tc.SameResponse...) {
 					run(commands[i+1], "response.txt", body, tc.ResponseHash)
+				}
+				// Data after a [DONE], which clients do not read, does not hash alike.
+				const done = "data: [DONE]\n\n"
+				if !strings.HasSuffix(tc.Response, done) {
+					continue
+				}
+				for name, body := range map[string]string{
+					"[DONE] before the end": strings.Replace(tc.Response, "\n\n", "\n\n"+done, 1),
+					"data after [DONE]":     tc.Response + "data: {\"forged\":1}\n\n",
+					"two of them":           tc.Response + "data: {\"forged\":1}\n\n" + done,
+				} {
+					if got, _ := hash(commands[i+1], "response.txt", body); strings.Contains(got, tc.ResponseHash) {
+						t.Errorf("%s: %s\nstill gives the signed hash", name, commands[i+1])
+					}
 				}
 			}
 		})
@@ -645,5 +663,26 @@ func TestParseContentResponse_LinesOfNoStream(t *testing.T) {
 				t.Errorf("%q was ignored: %d frames", line, len(frames))
 			}
 		}
+	}
+}
+
+// Clients stop reading a stream at [DONE], so data after it is refused: with a [DONE]
+// moved forward, a file would show a cut-off answer and still verify.
+func TestParseContentResponse_DataAfterDone(t *testing.T) {
+	for _, body := range []string{
+		"data: {\"a\":1}\n\ndata: [DONE]\n\ndata: {\"a\":2}\n\n",
+		"data: {\"a\":1}\n\ndata: [DONE]\n\ndata: {\"a\":2}\n\ndata: [DONE]\n\n",
+		"data: [DONE]\n\ndata: {\"a\":1}\n\n",
+		"data: {\"a\":1}\r\rdata:[DONE]\r\rdata: {\"a\":2}\r\r",
+		"data: {\"a\":\ndata: [DONE]\ndata: 1}\n\n",
+	} {
+		if frames, err := ParseContentResponse([]byte(body)); err == nil {
+			t.Errorf("%q: read as %d frames, want it refused", body, len(frames))
+		}
+	}
+	// What says nothing may follow it.
+	const after = "data: {\"a\":1}\n\ndata: [DONE]\n\n: bye\nevent: x\n\n"
+	if frames, err := ParseContentResponse([]byte(after)); err != nil || len(frames) != 1 {
+		t.Errorf("a comment after [DONE]: %d frames, %v", len(frames), err)
 	}
 }

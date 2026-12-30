@@ -349,6 +349,7 @@ func TestContent_AddedTextFails(t *testing.T) {
 		"content before the real one":  {request: strings.Replace(contentRequest, `"content"`, `"content":"forged","content"`, 1), code: 1, says: "✗"},
 		"a ping with content":          {response: `data: {"type":"ping","choices":[{"index":0,"delta":{"content":"forged"}}]}` + "\n\n" + contentResponse, code: 1, says: "✗ response"},
 		"a line of no stream":          {response: "forged\n" + contentResponse, code: 2, says: "line 1"},
+		"[DONE] before the end":        {response: strings.Replace(contentResponse, "\n\n", "\n\ndata: [DONE]\n\n", 1), code: 2, says: "after the [DONE]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newContentTest(t)

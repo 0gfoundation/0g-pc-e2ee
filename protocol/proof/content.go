@@ -275,8 +275,9 @@ func decodeObject(raw []byte) (map[string]json.RawMessage, error) {
 // or a stream's objects saved one after another without the event lines.
 //
 // From an event stream only the `data:` lines are read, as an SSE client does,
-// and the closing `[DONE]` is dropped. The other fields and the comments of a stream
-// are not signed; a line that is none of these is refused.
+// and the closing `[DONE]` is dropped. A data line after it is refused, since clients
+// stop reading there. The other fields and the comments of a stream are not signed; a
+// line that is none of these is refused.
 func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
 	body = withoutBOM(body)
 	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
@@ -320,13 +321,18 @@ func eventStreamData(body []byte) ([]byte, error) {
 	// CRLF, LF and a lone CR each end a line.
 	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
 	body = bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
-	n := 0
+	n, done := 0, 0 // done is the line of [DONE], once read
 	for line := range bytes.SplitSeq(body, []byte("\n")) {
 		n++
 		field, value, _ := bytes.Cut(line, []byte(":"))
 		switch string(field) {
 		case "data":
-			if string(bytes.TrimSpace(value)) != "[DONE]" {
+			switch {
+			case done > 0:
+				return nil, fmt.Errorf("line %d is data after the [DONE] of line %d, where clients stop reading", n, done)
+			case string(bytes.TrimSpace(value)) == "[DONE]":
+				done = n
+			default:
 				data = append(append(data, value...), '\n')
 			}
 		case "event", "id", "retry":
