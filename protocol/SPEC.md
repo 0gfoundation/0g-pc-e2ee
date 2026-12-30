@@ -1923,17 +1923,22 @@ When the content has a number of 2^53 or more, or one with more digits than its 
 the verifier MUST say that its last digits are not covered.
 
 The hashes need no tool of ours. `canonicalize` is a public JCS command-line tool
-from npm. For the request, and then for a response in either format, where
-`response.txt` is a JSON body or the raw event stream. `jq` reports an error, and the hash
-is another one, when data follows `[DONE]`. The commands check nothing else about the
-form of a stream, so read the answer from its `data:` lines:
+from npm. The first command is for the request, and the second for a response in either
+format, where `response.txt` is a JSON body or the raw event stream. `-a` has `jq` write
+only ASCII, since `canonicalize` can break other characters in a long input.
+
+The commands compute the hashes and check nothing else, except that data after `[DONE]`
+gives an error and another hash. In particular, they do not notice a repeated member, of
+which `jq` keeps only the last, or an event stream in another form. Forged text can be
+in such a file although its hash is right. So they are for a person's own copy, and a file
+from somebody else needs a verifier that refuses these, such as `pcverify content`.
 
 ```sh
-{ printf %s "$SALT"; jq 'del(.model, .stream_options, .verify_tee)' request.json | npx canonicalize; } | sha256sum
+{ printf %s "$SALT"; jq -a 'del(.model, .stream_options, .verify_tee)' request.json | npx canonicalize; } | sha256sum
 ```
 
 ```sh
-{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; s/^\[DONE\]/"&"/' response.txt | jq -s 'if .[-1] == "[DONE]" then .[:-1] else . end | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))' | npx canonicalize; } | sha256sum
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; s/^\[DONE\]/"&"/' response.txt | jq -as 'if .[-1] == "[DONE]" then .[:-1] else . end | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))' | npx canonicalize; } | sha256sum
 ```
 
 Without Node, `jq` alone comes close:
@@ -1946,9 +1951,9 @@ Without Node, `jq` alone comes close:
 { printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; s/^\[DONE\]/"&"/' response.txt | jq -cjsS '(..|numbers) |= .+0 | if .[-1] == "[DONE]" then .[:-1] else . end | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))'; } | sha256sum
 ```
 
-It writes a few values differently from JCS, so these two give another hash when the
-content has a number closer to zero than 0.0001, common in `logprobs`, or one of 17
-digits or more.
+It writes a few values differently from JCS, so these two give another hash for some
+content, for example with a number closer to zero than 0.0001, common in `logprobs`, or
+one of 17 digits or more.
 
 **What it proves.** The holder of the enclave's signing key received this request
 and returned this response. It does **not** prove:
