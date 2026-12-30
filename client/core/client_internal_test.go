@@ -205,6 +205,19 @@ func TestLogOpenFailureDiagnosticAndRedacted(t *testing.T) {
 	}
 }
 
+// On a tool row the line has nothing the provider wrote, member names, the
+// version and the error's text included.
+func TestLogOpenFailureOfAToolNamesNothing(t *testing.T) {
+	var buf bytes.Buffer
+	c := New(Provider{}, WithEndpoint(endpoint.WebSearch), WithDebugLogger(slog.New(slog.NewTextHandler(&buf, nil))))
+	c.logOpenFailure(0, wire.Response{"okapi-key": json.RawMessage(`"okapi-value"`),
+		"_e2ee": json.RawMessage(`{"v":7310868735427,"sealed_fields":["okapi-sealed"],"unbound_fields":["okapi-unbound"]}`)}, errors.New(`bad "okapi-error"`))
+	out := buf.String()
+	if strings.Contains(out, "okapi") || strings.Contains(out, "7310868735427") || !strings.Contains(out, "v_ok=false") || !strings.Contains(out, "tool=web-search") || !strings.Contains(out, "cleartext_keys_n=1") {
+		t.Errorf("log %s", out)
+	}
+}
+
 func TestLogOpenFailureNilLoggerIsNoop(t *testing.T) {
 	// No debug logger configured: must not panic, even on a malformed frame.
 	New(Provider{}).logOpenFailure(0, wire.Response{}, errors.New("boom"))
@@ -289,6 +302,9 @@ func TestVerifyNonStreamMetersFetchFailure(t *testing.T) {
 	_, err := c.verifyNonStream(context.Background(), Provider{}, http.Header{}, wire.Request{}, wire.Response{})
 	if err == nil {
 		t.Fatal("verifyNonStream with no ZG-Res-Key header should fail closed")
+	}
+	if !errors.Is(err, ErrSignatureUnavailable) || errors.Is(err, ErrResponseNotAuthentic) {
+		t.Errorf("no ZG-Res-Key: %v, want ErrSignatureUnavailable alone", err)
 	}
 	if h.verify["fetch"] != 1 || h.verify["signature"] != 0 {
 		t.Fatalf("verify metrics = %v, want fetch=1 signature=0", h.verify)

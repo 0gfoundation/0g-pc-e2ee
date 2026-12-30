@@ -67,6 +67,8 @@ func waitLines(t *testing.T, lines func() []map[string]any, n int) []map[string]
 // is told it did not answer in time; the request goes on.
 func TestToolLoopToolSignatureFetchPastItsTime(t *testing.T) {
 	defer openaiproxy.SetToolCallLimitForTest(time.Second)()
+	const noSignature = `tool_response_refusals_total{reason="no_signature",tool="web-search"}`
+	before := scrape(t, noSignature)
 	gw, tp := loopGateway(t, loopOpts{})
 	var toolDone atomic.Bool
 	tp.rewrite = func(path string, status int, body []byte) (int, []byte) {
@@ -87,6 +89,9 @@ func TestToolLoopToolSignatureFetchPastItsTime(t *testing.T) {
 	}
 	if !strings.Contains(chatText(body), "did not answer in time") {
 		t.Errorf("text %q", chatText(body))
+	}
+	if got := scrape(t, noSignature) - before; got != 1 {
+		t.Errorf("no_signature +%v, want +1", got)
 	}
 }
 
@@ -144,6 +149,14 @@ func TestToolLoopToolBodyCutByADeadline(t *testing.T) {
 		}
 		return 0
 	}
+	// A body cut off says nothing of a signature.
+	const noSignature = `tool_response_refusals_total{reason="no_signature",tool="web-search"}`
+	before := scrape(t, noSignature)
+	defer func() {
+		if got := scrape(t, noSignature) - before; got != 0 {
+			t.Errorf("no_signature +%v, want none", got)
+		}
+	}()
 	restore := openaiproxy.SetToolCallLimitForTest(2 * time.Second)
 	gw, tp := loopGateway(t, loopOpts{})
 	tp.stall = stallTool
@@ -267,9 +280,10 @@ func TestToolLoopAccessLogOfFramesAndShed(t *testing.T) {
 			resp.Body.Close()
 		}
 	}
-	do(context.Background(), chatBody(searchIn(1, "mock-wrong-tool"), searchTool+`,"stream":true`))
+	failRound(tp, 2)
+	do(context.Background(), chatBody(searchIn(1, "q"), searchTool+`,"stream":true`))
 	ls := waitLines(t, lines, 1)
-	if len(ls) != 1 || ls[0]["status"] != 200.0 || ls[0]["code"] != "invalid_sealed_response" || ls[0]["tool_loop_failure"] != "E14" {
+	if len(ls) != 1 || ls[0]["status"] != 200.0 || ls[0]["code"] != "invalid_sealed_response" || ls[0]["tool_loop_failure"] != "E11" {
 		t.Fatalf("committed failure: %v", ls)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

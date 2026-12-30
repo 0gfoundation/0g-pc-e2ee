@@ -70,12 +70,10 @@ const (
 	OutcomeFailed    = "failed"
 )
 
-// Reasons a tool's 2xx was refused (design v3 L2).
-const (
-	RefusalWrongTool     = "wrong_tool"
-	RefusalInvalidOutput = "invalid_output"
-	RefusalUnusable      = "unusable"
-)
+// RefusalInvalidOutput is the reason this package refuses a tool's 2xx for
+// (Loop.Refused, design v3 L2), as the metrics package has it; the others are
+// the Tool's to count.
+const RefusalInvalidOutput = "invalid_output"
 
 // Result is a loop run's record: what it answered, and every call it made.
 type Result struct {
@@ -105,8 +103,7 @@ func (e *RoundFailure) Error() string {
 }
 func (e *RoundFailure) Unwrap() error { return e.Err }
 
-// ToolFailure is a tool call that ended the request (design v3 ST6, ST7,
-// ST9): its 2xx could not be used or was not shaped as the tool's, or the
+// ToolFailure is a tool call that ended the request (design v3 ST9): the
 // request's time ran out, or the caller left, while it was in flight.
 type ToolFailure struct {
 	Round int
@@ -327,6 +324,7 @@ const (
 	resultBusy         = "Error: the search tool is busy right now; answer with what you have."
 	resultToolError    = "Error: the search could not be run right now."
 	resultNotInTime    = "Error: the tool did not answer in time."
+	resultUnusable     = "Error: the search gave no usable result; answer with what you have."
 	resultNoResults    = "No results."
 )
 
@@ -334,7 +332,7 @@ const (
 // check are settled first, in order, so which calls go out does not depend on
 // timing (design v3 S7); those that do go out together, at most
 // maxConcurrentCalls at once. A call's failure is that call's result for the
-// model, except one that ends the request (ST6, ST7, ST9): then the round's
+// model, except one that ends the request (ST9, a panic): then the round's
 // other calls still running are cancelled (S14), and the request ends with the
 // first such failure (E20).
 func (st *state) runCalls(ctx context.Context, round int, calls []call) ([]result, error) {
@@ -445,12 +443,11 @@ func (st *state) search(ctx context.Context, round, seq int, q string) (result, 
 	c.Kind, c.Round = ToolWebSearch, round
 	var parsed *searchOutput
 	if c.State == ST5 {
-		if p, state, why := parseSearchOutput(out); state != ST5 {
+		if p, state, _ := parseSearchOutput(out); state != ST5 {
 			// Verified, charged, and not shaped as web-search's (design v3
-			// ST7, D4, E15) or past its bounds (F13: ST6, E14): the request
-			// ends. The charge is the state's (S2).
+			// ST7) or past its bounds (F13: ST6). The charge is the state's
+			// (S2).
 			c.State = state
-			err = fmt.Errorf("web-search output: %s", why)
 			st.refused(RefusalInvalidOutput)
 		} else {
 			parsed = p
@@ -470,9 +467,14 @@ func (st *state) search(ctx context.Context, round, seq int, q string) (result, 
 		return result{text: resultToolError, isErr: true}, nil
 	case ST4:
 		return result{text: resultToolError, isErr: true}, nil
+	case ST6, ST7:
+		// A 200 that cannot be used, verified or not: charged all the same, and
+		// neither tried again nor on another provider. Nothing of it, nor why it
+		// was refused, goes to the model.
+		return result{text: resultUnusable, isErr: true}, nil
 	case ST8, ST8a:
 		return result{text: resultNotInTime, isErr: true}, nil
-	default: // ST6, ST7, ST9, S14
+	default: // ST9, S14
 		if err == nil {
 			err = fmt.Errorf("web-search call ended in %s", c.State)
 		}

@@ -539,11 +539,11 @@ func TestRunToolStatesGoToTheModel(t *testing.T) {
 	}
 }
 
-// ST6 and ST9 end the request (ST7 too: TestRunST7); the round's other calls
-// still in flight are cancelled as siblings (S14), and the first failure is
-// the request's (E20).
+// ST9 ends the request; the round's other calls still in flight are cancelled
+// as siblings (S14), not counted as failed calls of their own, and the first
+// failure is the request's (E20).
 func TestRunToolFailureEndsTheRequest(t *testing.T) {
-	for _, st := range []State{ST6, ST9} {
+	for _, st := range []State{ST9} { // the one state that does
 		hold := make(chan struct{})
 		// "bad" ends only once "slow" has been launched: were it to end
 		// first, "slow" would never go out (S14) and have no context to
@@ -556,7 +556,8 @@ func TestRunToolFailureEndsTheRequest(t *testing.T) {
 		var progress atomic.Int32
 		m := &fakeModel{answers: []string{chatCalls(search("bad"), search("slow")), chatAnswer}}
 		tools := &fakeTools{state: map[string]State{"bad": st}, hold: map[string]chan struct{}{"slow": hold, "bad": launched}}
-		l := &Loop{Format: FormatChat, Model: m.round, Tool: tools.call, Progress: func(string) {
+		var observed atomic.Int32
+		l := &Loop{Format: FormatChat, Model: m.round, Tool: tools.call, Observe: func(string, string, int) { observed.Add(1) }, Progress: func(string) {
 			if progress.Add(1) == 2 {
 				release()
 			}
@@ -577,11 +578,89 @@ func TestRunToolFailureEndsTheRequest(t *testing.T) {
 		if len(m.reqs) != 1 || res.Response != nil {
 			t.Errorf("%s: went on", st)
 		}
+		if n := observed.Load(); n != 1 {
+			t.Errorf("%s: %d calls counted, want the one that failed", st, n)
+		}
 	}
 }
 
-// ST7: a verified output not shaped as web-search's ends the request, and is
-// counted as invalid_output.
+// ST6, ST7: a 200 that cannot be used is told to the model in a fixed sentence,
+// marked an error, in both formats, with nothing of why; the request goes on,
+// the round's other call is not cancelled, and the call is kept as charged.
+func TestRunUnusableToolAnswerGoesToTheModel(t *testing.T) {
+	for _, st := range []State{ST6, ST7} {
+		for _, f := range []Format{FormatChat, FormatAnthropic} {
+			first, last := chatCalls(search("bad"), search("good")), chatAnswer
+			if f == FormatAnthropic {
+				first = `{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"c0","name":"web_search","input":{"query":"bad"}},` +
+					`{"type":"tool_use","id":"c1","name":"web_search","input":{"query":"good"}}]}`
+				last = `{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}`
+			}
+			m := &fakeModel{answers: []string{first, last}}
+			// "good" is answered only once "bad" has been counted.
+			hold := make(chan struct{})
+			l := &Loop{Format: f, Model: m.round, Tool: (&fakeTools{state: map[string]State{"bad": st}, hold: map[string]chan struct{}{"good": hold}}).call,
+				Observe: func(_, outcome string, _ int) {
+					if outcome == OutcomeFailed {
+						close(hold)
+					}
+				}}
+			res, err := l.Run(context.Background(), request(t, searchReq))
+			if err != nil || res.Response == nil {
+				t.Fatalf("%s %s: %v", st, f, err)
+			}
+			if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/"+string(st)+" web-search/1/ST5 model/2/SM4" {
+				t.Errorf("%s %s: calls %s", st, f, got)
+			}
+			if c := res.Calls[1]; c.Charge() != ChargeCharged || !c.Listed() {
+				t.Errorf("%s %s: call %+v", st, f, c)
+			}
+			b, _ := json.Marshal(m.reqs[1])
+			told := strings.Count(string(b), "Error: the search gave no usable result; answer with what you have.")
+			if told != 1 || strings.Contains(string(b), "tool failed") || !strings.Contains(string(b), "https://found.example/good") {
+				t.Errorf("%s %s: the model was given %s", st, f, b)
+			}
+			if f == FormatAnthropic && strings.Count(string(b), `"is_error":true`) != 1 {
+				t.Errorf("%s: not marked an error: %s", st, b)
+			}
+		}
+	}
+}
+
+// Every search failing, the loop stops at max_uses calls, and still answers.
+func TestRunUnusableToolAnswersCountTowardsMaxUses(t *testing.T) {
+	for _, perRound := range []int{1, 2} {
+		calls := slices.Repeat([]string{search("bad")}, perRound)
+		m := &fakeModel{answers: []string{chatCalls(calls...), chatCalls(calls...), chatCalls(calls...), chatCalls(calls...), chatCalls(calls...), chatAnswer}}
+		tools := &fakeTools{state: map[string]State{"bad": ST6}}
+		res, err := runLoop(t, FormatChat, m, tools, searchReq)
+		if err != nil || res.Response == nil {
+			t.Fatalf("%d a round: %v", perRound, err)
+		}
+		if len(tools.queries) != 5 {
+			t.Errorf("%d a round: %d searches, want max_uses (5)", perRound, len(tools.queries))
+		}
+	}
+}
+
+// ST9: the caller gone, or the request's time out, as an unusable 200 came: the
+// request ends, no model round is sent after it.
+func TestRunUnusableToolAnswerWithTheRequestOver(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &fakeModel{answers: []string{chatCalls(search("q")), chatAnswer}}
+	l := &Loop{Format: FormatChat, Model: m.round, Tool: func(context.Context, int, string, map[string]any) (json.RawMessage, Call, error) {
+		cancel()
+		return nil, Call{State: ST6, Sent: true, Answered: true}, errors.New("bad")
+	}}
+	res, err := l.Run(ctx, request(t, searchReq))
+	var sp *Stopped
+	if !errors.As(err, &sp) || len(m.reqs) != 1 || res.Response != nil {
+		t.Errorf("%v after %d rounds", err, len(m.reqs))
+	}
+}
+
+// ST7: a verified output not shaped as web-search's is refused, told to the
+// model in the fixed sentence, and counted as invalid_output.
 func TestRunST7(t *testing.T) {
 	for name, out := range map[string]string{
 		"results not a list":     `{"results":{}}`,
@@ -599,13 +678,15 @@ func TestRunST7(t *testing.T) {
 		var refused []string
 		l := &Loop{Format: FormatChat, Model: m.round, Tool: tools.call, Refused: func(tool, reason string) { refused = append(refused, tool+":"+reason) }}
 		res, err := l.Run(context.Background(), request(t, searchReq))
-		var tf *ToolFailure
-		if !errors.As(err, &tf) || tf.State != ST7 {
+		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/ST7" {
+		if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/ST7 model/2/SM4" {
 			t.Errorf("%s: calls %s", name, got)
+		}
+		if got := toolMessages(m); len(got) != 1 || got[0] != resultUnusable {
+			t.Errorf("%s: the model was told %q", name, got)
 		}
 		if len(refused) != 1 || refused[0] != "web-search:invalid_output" {
 			t.Errorf("%s: refused %v", name, refused)
@@ -622,7 +703,7 @@ func TestRunST7(t *testing.T) {
 
 // F13: a web-search output past its bounds (5 results; a title of 1000, a
 // content of 800, a url of 2048 Unicode code points) is a 2xx that cannot be
-// used (ST6): the request ends, the call listed and charged, nothing cut. Each
+// used (ST6): the model is told so, the call listed and charged, nothing cut or cited. Each
 // bound is counted in code points, so one at its bound in a three-byte script
 // passes.
 func TestRunSearchOutputBounds(t *testing.T) {
@@ -687,15 +768,17 @@ func TestRunSearchOutputBounds(t *testing.T) {
 			}
 			continue
 		}
-		var tf *ToolFailure
-		if !errors.As(err, &tf) || tf.State != ST6 {
-			t.Errorf("%s: %v, want ST6", tc.name, err)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/ST6" || res.Calls[1].Charge() != ChargeCharged || !res.Calls[1].Listed() {
+		if got := toolMessages(m); len(got) != 1 || got[0] != resultUnusable {
+			t.Errorf("%s: the model was told %q", tc.name, got)
+		}
+		if got := kinds(res.Calls); got != "model/1/SM4 web-search/1/ST6 model/2/SM4" || res.Calls[1].Charge() != ChargeCharged || !res.Calls[1].Listed() {
 			t.Errorf("%s: calls %s", tc.name, got)
 		}
-		if len(refused) != 1 || refused[0] != "web-search:invalid_output" || res.Annotations != nil || len(m.reqs) != 1 {
+		if len(refused) != 1 || refused[0] != "web-search:invalid_output" || res.Annotations != nil || len(m.reqs) != 2 {
 			t.Errorf("%s: refused %v, cited %v, %d rounds", tc.name, refused, res.Annotations, len(m.reqs))
 		}
 	}
@@ -1199,7 +1282,7 @@ func TestRunQueuedCallsAfterAFailure(t *testing.T) {
 	release := func() { once.Do(func() { close(allOut) }) }
 	defer time.AfterFunc(10*time.Second, release).Stop()
 	m := &fakeModel{answers: []string{chatCalls(search("bad"), search("b"), search("c"), search("d"), search("e"), search("f")), chatAnswer}}
-	tools := &fakeTools{state: map[string]State{"bad": ST6},
+	tools := &fakeTools{state: map[string]State{"bad": ST9},
 		hold: map[string]chan struct{}{"bad": allOut, "b": never, "c": never, "d": never, "e": never, "f": never}}
 	var progress atomic.Int32
 	l := &Loop{Format: FormatChat, Model: m.round, Tool: tools.call, Progress: func(string) {

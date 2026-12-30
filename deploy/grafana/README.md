@@ -328,7 +328,8 @@ count its requests and calls.
   `zg_gateway_tool_loop_failed_calls_total{kind,charge}`,
   `zg_gateway_tool_loop_failed_cost_total{kind,currency}`,
   `zg_gateway_tool_loop_failed_cost_unknown_calls_total{kind}` and
-  `zg_gateway_tool_response_refusals_total{tool,reason}`. Every label takes its value
+  `zg_gateway_tool_response_refusals_total{tool,reason}` (`reason`: `no_signature`,
+  `unverified`, `invalid_output`, `wrong_tool`, `unusable`). Every label takes its value
   from a fixed set (anything else is `other`), and none carries request content.
 - `tool_loop_results_total` takes the place of `tool_loop_requests_total{tool_rounds}`,
   which an earlier, unmerged version of the loop had and no release of the gateway
@@ -357,6 +358,21 @@ highest-signal ones:
   integrity/authenticity failure of a provider (the `reason="fetch"` bucket is
   the softer, operational proof-retrieval failure; `reason="content_proof"` is a
   provider that offered content proofs and returned none).
+- `sum by (tool, reason) (increase(zg_gateway_tool_response_refusals_total[10m])) > 0`
+  — a tool ran, was as a rule charged for, and its answer was thrown away. The request goes on
+  without it and succeeds, so no error rate shows it. By `reason`: `unverified` (the
+  answer did not open, or its signature came and is wrong; an answer with no envelope at
+  all is here too, since a stripped one looks the same) and `wrong_tool` are
+  integrity failures of the provider: page. `no_signature` (the signature could not be
+  fetched), `invalid_output` (too large, or not shaped as the tool's answer) and
+  `unusable` (cut off while it was read) are operational: notify, and stop the tool if
+  it goes on, since the calls are paid for nothing. A new series starts at 1, which
+  `increase` does not see, so pair it with
+  `sum by (tool, reason) (zg_gateway_tool_response_refusals_total unless zg_gateway_tool_response_refusals_total offset 10m) > 0`
+  (after a gap in scraping, that one can fire once for an old count).
+- `sum by (tool) (increase(zg_gateway_tool_loop_calls_total{outcome="failed"}[10m])) > 0`
+  — wider than the one above: also calls that had no answer in time, and calls cut
+  short by the caller leaving. Notify on a sustained rate.
 - `time() - max(zg_gateway_warmer_last_success_timestamp_seconds) > 900` — the
   warmer has stalled (only meaningful when `-warm` is enabled).
 - `sum(rate(zg_gateway_candidate_fallbacks_total[5m])) > 0.1` — the client keeps

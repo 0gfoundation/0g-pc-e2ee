@@ -22,10 +22,29 @@ const headerResKey = "ZG-Res-Key"
 // checks. Network failures and missing proofs remain unverifiable.
 var ErrInvalidRoutingProof = errors.New("invalid routing proof")
 
+// ErrSignatureUnavailable marks a 200 whose §8 signature could not be had: it
+// carried no ZG-Res-Key, or the fetch failed. Nothing is proven either way. A
+// signature that came and is wrong is ErrResponseNotAuthentic, an
+// ErrInvalidRoutingProof from the fetch included.
+var ErrSignatureUnavailable = errors.New("the response's signature could not be fetched")
+
+// ErrResponseNotAuthentic marks a 200 that did not open, or whose §8 signature
+// came and did not verify. A stream's frame that did not open is not marked.
+var ErrResponseNotAuthentic = errors.New("the response did not open or did not verify")
+
+// marked is err, which errors.Is also finds mark in. Its text is err's alone: a
+// front end may pass that on, so a mark must not change it.
+type marked struct{ err, mark error }
+
+func (m *marked) Error() string   { return m.err.Error() }
+func (m *marked) Unwrap() []error { return []error{m.err, m.mark} }
+
+func markErr(err, mark error) error { return &marked{err: err, mark: mark} }
+
 func (c *Client) verificationFailure(err error) (string, error) {
 	if errors.Is(err, ErrInvalidRoutingProof) {
 		c.metricVerifyFail("signature")
-		return UpstreamUnverified, err
+		return UpstreamUnverified, markErr(err, ErrResponseNotAuthentic)
 	}
 	c.metricVerifyFail("fetch")
 	return UpstreamUnverifiable, err
@@ -100,7 +119,7 @@ func (c *Client) verifyNonStream(ctx context.Context, provider Provider, header 
 	}
 	if err := sig.VerifyE2EE(reqEnv, respFrame, provider.SignerAddr, c.recover); err != nil {
 		c.metricVerifyFail("signature")
-		return UpstreamUnverified, fmt.Errorf("response signature: %w", err)
+		return UpstreamUnverified, markErr(fmt.Errorf("response signature: %w", err), ErrResponseNotAuthentic)
 	}
 	return c.requireContentProof(ctx, sig)
 }
@@ -118,7 +137,7 @@ func (c *Client) verifyStream(ctx context.Context, provider Provider, header htt
 	}
 	if err := sig.VerifyBoundText(want, proof.SchemeE2EECiphertextStream, provider.SignerAddr, c.recover); err != nil {
 		c.metricVerifyFail("signature")
-		return UpstreamUnverified, fmt.Errorf("response signature: %w", err)
+		return UpstreamUnverified, markErr(fmt.Errorf("response signature: %w", err), ErrResponseNotAuthentic)
 	}
 	return c.requireContentProof(ctx, sig)
 }
@@ -139,14 +158,14 @@ func (c *Client) metricVerifyFail(reason string) {
 func (c *Client) fetchSig(ctx context.Context, provider Provider, header http.Header) (proof.ChatSignature, error) {
 	chatKey := header.Get(headerResKey)
 	if chatKey == "" {
-		return proof.ChatSignature{}, fmt.Errorf("response verification enabled but no %s header", headerResKey)
+		return proof.ChatSignature{}, markErr(fmt.Errorf("response verification enabled but no %s header", headerResKey), ErrSignatureUnavailable)
 	}
 	sig, err := c.sigFetcher.FetchSignature(ctx, provider, chatKey)
 	if errors.Is(err, ErrInvalidRoutingProof) {
 		return proof.ChatSignature{}, err
 	}
 	if err != nil {
-		return proof.ChatSignature{}, fmt.Errorf("fetch signature: %w", err)
+		return proof.ChatSignature{}, markErr(fmt.Errorf("fetch signature: %w", err), ErrSignatureUnavailable)
 	}
 	return sig, nil
 }

@@ -608,8 +608,10 @@ const (
 
 	// Reasons for ToolResponseRefusal.
 	ToolRefusalWrongTool     = "wrong_tool"     // the response's tool is another tool
-	ToolRefusalInvalidOutput = "invalid_output" // the output cannot be returned as it is
-	ToolRefusalUnusable      = "unusable"       // cut off, does not open, or does not verify
+	ToolRefusalInvalidOutput = "invalid_output" // too large, or not shaped as the tool's answer
+	ToolRefusalNoSignature   = "no_signature"   // its signature could not be fetched
+	ToolRefusalUnverified    = "unverified"     // does not open, or its signature is wrong
+	ToolRefusalUnusable      = "unusable"       // anything else: cut off while it was read
 
 	// toolLabelOther stands for a value outside a label's set.
 	toolLabelOther = "other"
@@ -626,9 +628,9 @@ var (
 	toolCharges     = labelSet(ToolChargeCharged, ToolChargeMaybe)
 	toolFormats     = labelSet(ToolFormatChat, ToolFormatMessages)
 	toolCurrencies  = labelSet("0g", "usd")
-	toolRefusalSet  = labelSet(ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable)
+	toolRefusalSet  = labelSet(ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalNoSignature, ToolRefusalUnverified, ToolRefusalUnusable)
 	toolFailureCode = labelSet("", "E3a", "E3b", "E8", "E8a", "E8c", "E8d", "E8e", "E8f", "E8g", "E8h", "E8i", "E8j",
-		"E9", "E9a", "E9b", "E10", "E11", "E12", "E13", "E14", "E15", "E17", "E18", "E19")
+		"E9", "E9a", "E9b", "E10", "E11", "E12", "E13", "E14", "E17", "E18", "E19")
 )
 
 func labelSet(vs ...string) map[string]bool {
@@ -650,13 +652,15 @@ func inSet(set map[string]bool, v string) string {
 func roundLabel(round int) string { return strconv.Itoa(min(max(round, 0), toolLoopMaxRound)) }
 
 // toolRefusals: one per tool response in the tool loop the gateway refused
-// after the router answered 200, which the router may have charged for.
-// wrong_tool is the one to alert on: the request's `tool` is bound (contract
-// v2 §3.1), so a verified answer naming another tool means an enclave answered
-// for a tool it was not asked to run.
+// after the router answered 200, which the router may have charged for. The
+// model is told and the request goes on, so the caller sees no error and this is
+// where it shows: every reason is one to alert on (deploy/grafana/README.md).
+// wrong_tool and unverified are about the provider: the request's `tool` is bound
+// (contract v2 §3.1), so a verified answer naming another tool means an enclave
+// answered for a tool it was not asked to run.
 var toolRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: namespace, Subsystem: subsystem, Name: "tool_response_refusals_total",
-	Help: "Tool responses the tool loop refused after a 200, by tool (web-search|web-fetch|file-parse) and reason (wrong_tool|invalid_output|unusable).",
+	Help: "Tool responses the tool loop refused after a 200, by tool (web-search|web-fetch|file-parse) and reason (wrong_tool|invalid_output|no_signature|unverified|unusable).",
 }, []string{"tool", "reason"})
 
 // ToolResponseRefusal counts one response of tool refused after a 200; a tool

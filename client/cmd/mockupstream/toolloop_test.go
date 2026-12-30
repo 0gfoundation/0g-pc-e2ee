@@ -609,6 +609,17 @@ func TestToolLoopStreamsMessages(t *testing.T) {
 	}
 }
 
+// failRound makes the n-th model round's answer a 200 that does not open (E11).
+func failRound(tp *tap, n int32) {
+	var rounds atomic.Int32
+	tp.rewrite = func(path string, status int, body []byte) (int, []byte) {
+		if (path == endpoint.Chat.Path || path == endpoint.Anthropic.Path) && rounds.Add(1) == n {
+			return 200, []byte(`{"object":"chat.completion"}`)
+		}
+		return status, body
+	}
+}
+
 func containsStr(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {
@@ -706,80 +717,6 @@ func TestToolLoopAccessLogOfAFailedToolCall(t *testing.T) {
 	}
 	if line["tool_loop_failure"] != nil {
 		t.Errorf("a completed request with tool_loop_failure %v", line["tool_loop_failure"])
-	}
-}
-
-// E14, E15, L5a: a tool's 2xx that is another tool's, out of range, not
-// shaped as web-search's, or too wide ends the request: 502
-// invalid_sealed_response with the tool answer's X-Request-ID, listed, and
-// X-Should-Retry: false.
-func TestToolLoopUnusableToolAnswer(t *testing.T) {
-	const repeatedMember = "repeated _e2ee member"
-	for _, tc := range []struct{ query, code, refusal, charges string }{
-		{"mock-wrong-tool", "E14", "wrong_tool", ""},
-		{"mock-units-2", "E14", "invalid_output", "model*1 web-search*2"},
-		{"mock-bad-output", "E15", "invalid_output", ""},
-		// Refused before its trace is read: charged, how much is not known.
-		{"mock-wide", "E15", "invalid_output", "no billing"},
-		// F13: past a bound of a web-search output, by one.
-		{"mock-results-6", "E14", "invalid_output", ""},
-		{"mock-title-1001", "E14", "invalid_output", ""},
-		{"mock-content-801", "E14", "invalid_output", ""},
-		{"mock-url-2049", "E14", "invalid_output", ""},
-		// An _e2ee that repeats a member: the protocol refuses it, before its
-		// trace is read too.
-		{repeatedMember, "E14", "unusable", "no billing"},
-	} {
-		before := scrape(t, `tool_response_refusals_total{reason="`+tc.refusal+`",tool="web-search"}`)
-		failed := scrape(t, `tool_loop_results_total{failure="`+tc.code+`",format="chat",result="failed",round="1",stream="false"}`)
-		charged := scrape(t, `tool_loop_failed_charged_total{charge="charged",failure="`+tc.code+`",format="chat",stream="false"}`)
-		// Two providers of the tool: a 2xx it could not use is not tried on
-		// the other (C3, C6; L5a's refusal too).
-		cfg := testConfig()
-		cfg.Providers = 2
-		gw, tp := loopGateway(t, loopOpts{cfg: cfg})
-		if tc.query == repeatedMember {
-			tp.rewrite = func(path string, status int, b []byte) (int, []byte) {
-				if path != "/v1/tools/run" {
-					return status, b
-				}
-				out := bytes.Replace(b, []byte(`"_e2ee":{`), []byte(`"_e2ee":{"unbound_fields":[null],`), 1)
-				if bytes.Equal(out, b) || bytes.Count(out, []byte(`"unbound_fields"`)) != 2 {
-					t.Errorf("no member repeated in %s", b)
-				}
-				return status, out
-			}
-		}
-		resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, tc.query), searchTool))
-		if n := len(tp.to("/v1/tools/run")); n != 1 {
-			t.Errorf("%s: %d tool runs, want 1", tc.query, n)
-		}
-		body := decode(t, raw)
-		e, _ := body["error"].(map[string]any)
-		if resp.StatusCode != http.StatusBadGateway || e["code"] != "invalid_sealed_response" || e["type"] != "api_error" {
-			t.Errorf("%s: %d %s", tc.query, resp.StatusCode, raw)
-		}
-		// The tool answer's own X-Request-ID, and no other header of it.
-		if resp.Header.Get("X-Should-Retry") != "false" || resp.Header.Get("X-Request-ID") != "router-tool-request" ||
-			resp.Header.Get("Retry-After") != "" {
-			t.Errorf("%s: headers %v", tc.query, resp.Header)
-		}
-		if _, ok := body["_0g"]; ok {
-			t.Errorf("%s: a gateway error carries _0g", tc.query)
-		}
-		if tc.charges == "" {
-			tc.charges = "model*1 web-search*1"
-		}
-		if got := chargesOf(body); got != tc.charges {
-			t.Errorf("%s: x_0g_trace %q, want %q", tc.query, got, tc.charges)
-		}
-		if got := scrape(t, `tool_response_refusals_total{reason="`+tc.refusal+`",tool="web-search"}`) - before; got != 1 {
-			t.Errorf("%s: refusal counted %v", tc.query, got)
-		}
-		if scrape(t, `tool_loop_results_total{failure="`+tc.code+`",format="chat",result="failed",round="1",stream="false"}`)-failed != 1 ||
-			scrape(t, `tool_loop_failed_charged_total{charge="charged",failure="`+tc.code+`",format="chat",stream="false"}`)-charged != 1 {
-			t.Errorf("%s: L7 not counted", tc.query)
-		}
 	}
 }
 
@@ -1059,19 +996,10 @@ func TestToolLoopModelRoundFailures(t *testing.T) {
 func TestToolLoopStreamErrorAfterCommit(t *testing.T) {
 	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
 		gw, tp := loopGateway(t, loopOpts{})
-		var mu sync.Mutex
-		n := 0
-		tp.rewrite = func(p string, status int, body []byte) (int, []byte) {
-			if p == "/v1/tools/run" {
-				mu.Lock()
-				defer mu.Unlock()
-				n++
-			}
-			return status, body
-		}
-		body := chatBody(searchIn(1, "mock-wrong-tool"), searchTool+`,"stream":true`)
+		failRound(tp, 2)
+		body := chatBody(searchIn(1, "q"), searchTool+`,"stream":true`)
 		if path == endpoint.Anthropic.Path {
-			body = anthropicBody(searchIn(1, "mock-wrong-tool"), searchTool+`,"stream":true`)
+			body = anthropicBody(searchIn(1, "q"), searchTool+`,"stream":true`)
 		}
 		resp, raw := post(t, gw, path, body)
 		if resp.StatusCode != 200 {
@@ -1427,8 +1355,9 @@ func TestToolLoopAccessLog(t *testing.T) {
 	var buf bytes.Buffer
 	var mu sync.Mutex
 	logger := slog.New(slog.NewJSONHandler(&lockedWriter{w: &buf, mu: &mu}, nil))
-	gw, _ := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler { return openaiproxy.LogRequests(logger, h) }})
-	post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, queryMarker+" mock-wrong-tool"), searchTool))
+	gw, tp := loopGateway(t, loopOpts{wrap: func(h http.Handler) http.Handler { return openaiproxy.LogRequests(logger, h) }})
+	failRound(tp, 2)
+	post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, queryMarker), searchTool))
 	post(t, gw, endpoint.Chat.Path, chatBody(searchIn(1, queryMarker), searchTool))
 	mu.Lock()
 	out := buf.String()
@@ -1442,7 +1371,7 @@ func TestToolLoopAccessLog(t *testing.T) {
 	}
 	first := decode(t, []byte(lines[0]))
 	ids, _ := first["tool_request_ids"].([]any)
-	if len(ids) != 2 || first["upstream_status"] != 200.0 || first["router_request_id"] == "" {
+	if len(ids) != 3 || first["upstream_status"] != 200.0 || first["router_request_id"] == "" {
 		t.Errorf("failed request's line: %s", lines[0])
 	}
 	if ids, _ := decode(t, []byte(lines[1]))["tool_request_ids"].([]any); len(ids) != 3 {
@@ -1608,8 +1537,9 @@ func TestToolLoopIsNotAutoRetried(t *testing.T) {
 // pinged and announced while the tools run, and a later failure is an error
 // frame, not a status.
 func TestToolLoopCommitsChatAtTheFirstFrame(t *testing.T) {
-	gw, _ := loopGateway(t, loopOpts{})
-	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(noRoleMarker+"\n"+searchIn(1, "mock-wrong-tool"), searchTool+`,"stream":true`))
+	gw, tp := loopGateway(t, loopOpts{})
+	failRound(tp, 2)
+	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(noRoleMarker+"\n"+searchIn(1, "q"), searchTool+`,"stream":true`))
 	if resp.StatusCode != 200 || resp.Header.Get("X-Should-Retry") != "false" {
 		t.Fatalf("%d %s", resp.StatusCode, raw)
 	}
@@ -1624,35 +1554,6 @@ func TestToolLoopCommitsChatAtTheFirstFrame(t *testing.T) {
 	resp, raw = post(t, gw, endpoint.Chat.Path, chatBody(noRoleMarker+"\n"+searchIn(1, "q"), searchTool+`,"stream":true`))
 	if resp.StatusCode != 200 || !strings.Contains(string(raw), "mock answer") || !strings.HasSuffix(strings.TrimSpace(string(raw)), "[DONE]") {
 		t.Errorf("%d %s", resp.StatusCode, raw)
-	}
-}
-
-// S14: when one call ends the request, the round's others are cut short as
-// siblings: not counted as failed calls of their own, not listed.
-func TestToolLoopSiblingsOfAFailure(t *testing.T) {
-	failed := scrape(t, `tool_loop_calls_total{outcome="failed",round="1",tool="web-search"}`)
-	gw, tp := loopGateway(t, loopOpts{})
-	// The failing call's answer is held until the slow one has reached the
-	// router: were it to fail first, the slow one would never go out.
-	tp.rewrite = func(path string, status int, body []byte) (int, []byte) {
-		for deadline := time.Now().Add(10 * time.Second); path == "/v1/tools/run" && len(tp.to(path)) < 2 && time.Now().Before(deadline); {
-			time.Sleep(5 * time.Millisecond)
-		}
-		return status, body
-	}
-	script := `MOCKTOOL 1 web_search {"query":"mock-slow"}` + "\n" + `MOCKTOOL 1 web_search {"query":"mock-wrong-tool"}`
-	resp, raw := post(t, gw, endpoint.Chat.Path, chatBody(script, searchTool))
-	if e, _ := decode(t, raw)["error"].(map[string]any); resp.StatusCode != 502 || e["code"] != "invalid_sealed_response" {
-		t.Fatalf("%d %s", resp.StatusCode, raw)
-	}
-	if got := chargesOf(decode(t, raw)); got != "no billing" {
-		t.Errorf("x_0g_trace %q", got)
-	}
-	if len(tp.to("/v1/tools/run")) != 2 {
-		t.Errorf("%d tool runs", len(tp.to("/v1/tools/run")))
-	}
-	if got := scrape(t, `tool_loop_calls_total{outcome="failed",round="1",tool="web-search"}`) - failed; got != 1 {
-		t.Errorf("%v failed calls counted, want the one that failed", got)
 	}
 }
 
@@ -2221,7 +2122,7 @@ func TestToolLoopStreamWithoutUsageChunk(t *testing.T) {
 	}
 }
 
-// E6, E11, E14 through LogRequests (H2): an error naming the failing
+// E6, E11 through LogRequests (H2): an error naming the failing
 // answer's X-Request-ID keeps the gateway's own beside it.
 func TestToolLoopErrorKeepsTheGatewaysRequestID(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -2230,7 +2131,6 @@ func TestToolLoopErrorKeepsTheGatewaysRequestID(t *testing.T) {
 		rewrite    func(path string, status int, body []byte) (int, []byte)
 		router     string
 	}{
-		{"E14", chatBody(searchIn(1, "mock-wrong-tool"), searchTool), nil, "router-tool-request"},
 		{"E11", chatBody(searchIn(9, "q"), searchTool), func(path string, status int, body []byte) (int, []byte) {
 			if path == endpoint.Chat.Path {
 				return 200, []byte(`{"object":"chat.completion"}`)

@@ -171,6 +171,13 @@ var ErrNoToolProvider = errors.New("the route preview offered no provider of thi
 // Unusable set: the router answered, and charges a tool row before its 200.
 var ErrToolResponseMembers = errors.New("the tool response has too many top-level members")
 
+// ErrResponseMalformed marks a Complete's 200 refused for its form before it was
+// opened: larger than may be read of it, or not decoded as a JSON object. One
+// with too many members is ErrToolResponseMembers; one with no envelope (null
+// too) did not open, and is ErrResponseNotAuthentic: a stripped envelope looks
+// the same.
+var ErrResponseMalformed = errors.New("the response is too large or is not a JSON object")
+
 func stageErr(stage string, err error) error { return &Error{Stage: stage, Err: err} }
 
 // unusableErr is a StageUpstream failure of a 200, with Error.Unusable set. On
@@ -735,6 +742,23 @@ func (c *Client) logOpenFailure(frameIdx int, frame wire.Response, err error) {
 		return
 	}
 	d := frame.Debug()
+	if c.ep.Tool != "" {
+		// A tool's answer that did not open is refused and the request goes on
+		// (the tool loop): nothing the provider wrote may be in the log. The names
+		// of its members, which the error may quote too, and the version it gives
+		// are its own, so the line has what is counted or checked here alone.
+		c.debug.LogAttrs(context.Background(), slog.LevelWarn, "e2ee open failed",
+			slog.String("tool", c.ep.Tool),
+			slog.Bool("has_enc", d.HasEnc),
+			slog.Bool("v_ok", d.Version == wire.Version),
+			slog.Int("sealed_fields_n", len(d.SealedFields)),
+			slog.Int("unbound_fields_n", len(d.UnboundFields)),
+			slog.Int("cleartext_keys_n", len(d.CleartextKeys)),
+			slog.Bool("e2ee_readable", d.E2EEErr == ""),
+			slog.Int("ct_bytes", d.CiphertextLen),
+		)
+		return
+	}
 	c.debug.LogAttrs(context.Background(), slog.LevelWarn, "e2ee open failed",
 		slog.Int("frame", frameIdx),
 		slog.Bool("final", d.Final),
@@ -1157,7 +1181,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		respBody, err = io.ReadAll(io.LimitReader(resp.Body, c.ep.MaxResponseBytes+1))
 		if err == nil && int64(len(respBody)) > c.ep.MaxResponseBytes {
 			outcome = UpstreamBody
-			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("tool response is larger than %d bytes", c.ep.MaxResponseBytes))
+			return nil, false, c.unusableErr(resp.Header, markErr(fmt.Errorf("tool response is larger than %d bytes", c.ep.MaxResponseBytes), ErrResponseMalformed))
 		}
 	} else if limit := responseLimit(parent); limit > 0 {
 		// The caller bounds what it holds (WithResponseLimit): a 200 past it
@@ -1168,7 +1192,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 			// Not tried again, with or without WithoutRetryAfterAnswer: the
 			// router may have charged for this 200, and another provider's
 			// would be charged too.
-			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("provider response is larger than %d bytes", limit))
+			return nil, false, c.unusableErr(resp.Header, markErr(fmt.Errorf("provider response is larger than %d bytes", limit), ErrResponseMalformed))
 		}
 	} else {
 		respBody, err = io.ReadAll(resp.Body)
@@ -1204,7 +1228,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		// yet returned to the caller — fall back (as the streaming path does before
 		// its first frame; not on a tool row: retry).
 		outcome = UpstreamUndecodable
-		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("decode sealed response: %w", err))
+		return nil, retry, c.unusableErr(resp.Header, markErr(fmt.Errorf("decode sealed response: %w", err), ErrResponseMalformed))
 	}
 	var out wire.Response
 	if c.bindsResponse(provider) {
@@ -1215,7 +1239,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	if err != nil {
 		c.logOpenFailure(0, sealedResp, err)
 		outcome = UpstreamUndecodable
-		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
+		return nil, retry, c.unusableErr(resp.Header, markErr(fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)), ErrResponseNotAuthentic))
 	}
 	proofID, err := contentProofID(ctx, provider, resp.Header)
 	if err != nil {

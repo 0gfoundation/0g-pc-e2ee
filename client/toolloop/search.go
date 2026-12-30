@@ -58,8 +58,8 @@ const (
 // content or url longer than its bound, a published_date not YYYY-MM-DD, a
 // sent_query past maxSentQuery, more than maxRedactions redactions or a type
 // past maxRedactionType. Either way the 2xx was charged
-// and verified, and still cannot be given to the model or cited: the request
-// ends (E15, E14).
+// and verified, and still cannot be given to the model or cited: the model is
+// told so in a fixed sentence (resultUnusable).
 func parseSearchOutput(raw json.RawMessage) (*searchOutput, State, string) {
 	var o struct {
 		Results    json.RawMessage `json:"results"`

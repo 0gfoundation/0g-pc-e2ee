@@ -215,8 +215,29 @@ write; then it is taken as gone, the loop ends, and its slot is free. A web-sear
 answer past the bounds a tool-server answer keeps to (5 results; a title of
 1000, a content of 800, a url of 2048 characters; a `published_date` other than
 YYYY-MM-DD; a `sent_query` of more than 2000 characters; more than 100 `redactions`,
-or a type of more than 64 characters) is refused as one that cannot be used
-(`502 invalid_sealed_response`), never cut. A provider's own `x_0g_tools` and
+or a type of more than 64 characters) is refused as one that cannot be used,
+never cut.
+
+A search answered `200` with something that cannot be used does not end the
+request: its signature cannot be fetched, it does not open or verify, it is another
+tool's, too large, or not shaped as a search's answer. The answer is dropped, the
+model is told in one fixed sentence that the search gave no usable result and to
+answer with what it has, and the loop goes on. Nothing of the answer goes to
+the model, the caller, the log or the metrics, and neither the model nor the caller is
+told why it was refused. The search is not run
+again, there or at another provider; it counts towards `max_uses`, and is listed in
+`request_ids`, since the router charges for a tool call before its `200`. If the answer was
+verified its cost is in `billing` as any search's; if not, no amount is read from it and
+the trace says `billing_unknown`. The caller sees no error, so
+`tool_response_refusals_total` is where it shows, by `reason`: `no_signature`
+(one still being fetched when the call's 60 seconds ran out too, though the model is
+then told that the tool did not answer in time), `unverified` (it did not open, or its signature is wrong), `invalid_output` (its form or
+size), `wrong_tool`, and `unusable` (anything else: cut off while it was read); the
+access log has the call in `tool_call_failures`. The request's own time running out, or
+its caller leaving, still ends it, and so does a model round that cannot be used
+(`502 invalid_sealed_response`).
+
+A provider's own `x_0g_tools` and
 `annotations` are dropped from a loop's answer: only the gateway writes them there. The answer's `usage` is the last
 round's tokens; what all of them cost is in `x_0g_trace`, which adds up
 the router's own report of each call (its `x_0g_trace`), which the gateway cannot
@@ -271,7 +292,7 @@ its result and without counting them: `/readyz`, the warm state and the warmer's
 counters are what they are without tools (the quote, provider-record and on-chain
 metrics count those providers, as any provider's). A tool client reads at most
 1 MiB (web-search), 2 MiB (web-fetch) or 8 MiB (file-parse) of a 200, and refuses a
-larger answer as unusable.
+larger answer as one that cannot be used (`invalid_output`).
 
 **Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
 show at 0 with no tool on; the limit shows `-tool-loop-max-inflight` once one is and

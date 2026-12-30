@@ -221,6 +221,49 @@ func TestClassifyTool(t *testing.T) {
 	}
 }
 
+// A tool's 200 core could not use is counted by why: the signature could not be
+// had, it is wrong or the body did not open, the form is wrong, anything else.
+func TestClassifyToolCountsWhyRefused(t *testing.T) {
+	bg := context.Background()
+	refused := func(reason string) float64 {
+		rec := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		for _, line := range strings.Split(rec.Body.String(), "\n") {
+			if name, value, ok := strings.Cut(line, " "); ok && strings.HasSuffix(name, `tool_response_refusals_total{reason="`+reason+`",tool="web-search"}`) {
+				v, _ := strconv.ParseFloat(value, 64)
+				return v
+			}
+		}
+		return 0
+	}
+	reasons := []string{"no_signature", "unverified", "invalid_output", "unusable", "wrong_tool", "other"}
+	for _, tc := range []struct {
+		err    error
+		reason string
+	}{
+		{core.ErrSignatureUnavailable, "no_signature"},
+		{core.ErrResponseNotAuthentic, "unverified"},
+		{core.ErrResponseMalformed, "invalid_output"},
+		{core.ErrToolResponseMembers, "invalid_output"},
+		{errors.New("unexpected EOF"), "unusable"},
+	} {
+		before := map[string]float64{}
+		for _, r := range reasons {
+			before[r] = refused(r)
+		}
+		classifyTool(bg, bg, bg, toolloop.ToolWebSearch, nil, nil, &core.Error{Unusable: true, Err: tc.err}, true, &core.ResponseMeta{})
+		for _, r := range reasons {
+			want := 0.0
+			if r == tc.reason {
+				want = 1
+			}
+			if got := refused(r) - before[r]; got != want {
+				t.Errorf("%v: %s +%v, want +%v", tc.err, r, got, want)
+			}
+		}
+	}
+}
+
 // loopResults is the sum of every tool_loop_results_total series, and the
 // value of the one whose labels end in series ("" for none).
 func loopResults(t *testing.T, series string) (all, one float64) {
@@ -406,7 +449,7 @@ func TestFailedCostPastFloatRangeIsUnknown(t *testing.T) {
 	}
 	unknown := `tool_loop_failed_cost_unknown_calls_total{kind="web-search"}`
 	before := metric(unknown)
-	lr := &loopRun{format: metrics.ToolFormatChat, result: metrics.ToolLoopFailedResult, failure: "E14", round: 1,
+	lr := &loopRun{format: metrics.ToolFormatChat, result: metrics.ToolLoopFailedResult, failure: "E11", round: 1,
 		calls: []toolloop.Call{{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST6, Sent: true, Answered: true,
 			Billed: true, Currency: "0g", TotalCost: "1" + strings.Repeat("0", 400)}}}
 	lr.count()
@@ -427,15 +470,15 @@ func TestFailedCostPastFloatRangeIsUnknown(t *testing.T) {
 	}
 }
 
-// E20, L4: of two calls of one round that could not be used, the request
+// E20, L4: of two calls of one round the request's time cut, the request
 // ends with, and names, the one that ended it, not the first of its state.
 func TestClassifyLoopFailureNamesTheDecisiveCall(t *testing.T) {
-	first := toolloop.Call{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST6, Sent: true, Answered: true, Status: 200, RequestID: "r-first", AnswerID: "h-first"}
+	first := toolloop.Call{Kind: toolloop.ToolWebSearch, Round: 1, State: toolloop.ST9, Sent: true, Answered: true, Status: 200, RequestID: "r-first", AnswerID: "h-first"}
 	second := first
 	second.RequestID, second.AnswerID = "r-second", "h-second"
 	calls := []toolloop.Call{{Kind: toolloop.KindModel, Round: 1, State: toolloop.SM4}, first, second}
-	lf := classifyLoopFailure(context.Background(), &toolloop.ToolFailure{Round: 1, Tool: toolloop.ToolWebSearch, State: toolloop.ST6, Call: second}, nil, calls)
-	if lf.code != "E14" || lf.requestID != "h-second" || lf.call == nil || lf.call.RequestID != "r-second" {
+	lf := classifyLoopFailure(context.Background(), &toolloop.ToolFailure{Round: 1, Tool: toolloop.ToolWebSearch, State: toolloop.ST9, Call: second}, nil, calls)
+	if lf.code != "E13" || lf.status != http.StatusGatewayTimeout || lf.call == nil || lf.call.RequestID != "r-second" {
 		t.Errorf("%+v", lf)
 	}
 }
@@ -445,9 +488,9 @@ func TestClassifyLoopFailureNamesTheDecisiveCall(t *testing.T) {
 func TestClassifyLoopFailureCallerGone(t *testing.T) {
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
-	bad := toolloop.Call{Kind: toolloop.ToolWebSearch, Round: 2, State: toolloop.ST6, Sent: true, Answered: true, RequestID: "r"}
+	bad := toolloop.Call{Kind: toolloop.ToolWebSearch, Round: 2, State: toolloop.ST9, Sent: true, Answered: true, RequestID: "r"}
 	for _, err := range []error{
-		&toolloop.ToolFailure{Round: 2, Tool: toolloop.ToolWebSearch, State: toolloop.ST6, Call: bad},
+		&toolloop.ToolFailure{Round: 2, Tool: toolloop.ToolWebSearch, State: toolloop.ST9, Call: bad},
 		&toolloop.RoundFailure{Round: 2, State: toolloop.SM3},
 		&toolloop.RoundFailure{Round: 2, State: toolloop.SM7},
 	} {
@@ -456,7 +499,7 @@ func TestClassifyLoopFailureCallerGone(t *testing.T) {
 			t.Errorf("%v: %+v", err, lf)
 		}
 	}
-	if lf := classifyLoopFailure(gone, &toolloop.ToolFailure{Round: 2, Tool: toolloop.ToolWebSearch, State: toolloop.ST6, Call: bad}, nil, nil); lf.call == nil || lf.call.RequestID != "r" {
+	if lf := classifyLoopFailure(gone, &toolloop.ToolFailure{Round: 2, Tool: toolloop.ToolWebSearch, State: toolloop.ST9, Call: bad}, nil, nil); lf.call == nil || lf.call.RequestID != "r" {
 		t.Errorf("the call is not kept: %+v", lf)
 	}
 }
