@@ -355,8 +355,9 @@ highest-signal ones:
 - `rate(zg_gateway_response_verification_failures_total{reason="signature"}[5m]) > 0`
   — a response failed §8 signature verification against the grounded signer: an
   integrity/authenticity failure of a provider (the `reason="fetch"` bucket is
-  the softer, operational proof-retrieval failure; `reason="content_proof"` is a
-  provider that offered content proofs and returned none).
+  the softer, operational proof-retrieval failure; `reason="content_proof"` is an
+  answer without the content proof asked for, which was delivered all the same: the access
+  log's `content_proof_error` says why).
 - `time() - max(zg_gateway_warmer_last_success_timestamp_seconds) > 900` — the
   warmer has stalled (only meaningful when `-warm` is enabled).
 - `sum(rate(zg_gateway_candidate_fallbacks_total[5m])) > 0.1` — the client keeps

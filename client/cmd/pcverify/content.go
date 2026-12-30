@@ -150,8 +150,8 @@ func runContent(ctx context.Context, out io.Writer, args []string) int {
 	if err := json.Unmarshal(raw, &signature); err != nil {
 		return incomplete(out, "read the signature: %v", err)
 	}
-	if signature.ContentProof == nil {
-		fmt.Fprintln(out, "\n  ✗ the provider signed this response but made no content proof for it. The request did not ask for one, or the response was cut short.")
+	if signature.NoContentProofReason() != "" {
+		fmt.Fprintf(out, "\n  ✗ the provider signed this response but made no content proof for it. %s\n", noContentProof(signature))
 		return fail(out)
 	}
 	if *savePath != "" {
@@ -162,6 +162,20 @@ func runContent(ctx context.Context, out io.Writer, args []string) int {
 		fmt.Fprintf(out, "  saved to:         %s\n", *savePath)
 	}
 	return reportContent(out, id, req, resp, *signature.ContentProof, want, *signer != "")
+}
+
+// noContentProof explains why s has no content proof, as the provider says; it does not
+// sign its reason.
+func noContentProof(s proof.ChatSignature) string {
+	switch reason := s.NoContentProofReason(); reason {
+	case proof.ContentProofNotCanonical:
+		return "Its reason: " + reason + ", the response cannot be hashed, for example because of a number out of range or a name given twice."
+	case proof.ContentProofIncomplete:
+		return "Its reason: " + reason + ", the response was cut short."
+	case proof.ContentProofSignFailed:
+		return "Its reason: " + reason + ", the provider could not make the signature."
+	}
+	return "It gives no reason. The request may not have asked for one."
 }
 
 // reportContent prints each check and what a pass does not cover.

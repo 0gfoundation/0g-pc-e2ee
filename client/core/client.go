@@ -405,7 +405,8 @@ type MetricsHook interface {
 	// operational fault) and "signature" when it was retrieved but did not verify
 	// against the grounded signer (an integrity/authenticity failure of the
 	// provider — the alarming case), and "content_proof" when it verified but came
-	// without the content proof the request asked for (WithContentProof).
+	// without the content proof the request asked for (WithContentProof). The last
+	// does not fail the answer; ResponseMeta.ContentProofError has the reason.
 	ResponseVerificationFailure(reason string)
 	// UpstreamAttempt is called once per completed data-plane attempt against one
 	// provider, with how long the upstream call took. kind is UpstreamBuffered or
@@ -1217,11 +1218,6 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		outcome = UpstreamUndecodable
 		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
 	}
-	proofID, err := contentProofID(ctx, provider, resp.Header)
-	if err != nil {
-		outcome = UpstreamUnverifiable
-		return nil, false, c.unusableErr(resp.Header, err)
-	}
 	// Response-signature verification (hop 11), fail-closed. A response that
 	// opened but fails the §8 signature is an integrity/authenticity failure of
 	// this provider — terminal, not a fall-back to another candidate (which would
@@ -1237,7 +1233,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 	// independent §8 audit and a curated header subset to its own user. Recorded
 	// only here, on the success path, so a discarded fallback attempt never leaves
 	// stale metadata behind.
-	recordMeta(ctx, provider, resp.Header, proofID)
+	recordMeta(ctx, provider, resp.Header, contentProofID(ctx, provider, resp.Header))
 	recordTrace(ctx, out)
 	return out, false, nil
 }

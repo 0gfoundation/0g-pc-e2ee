@@ -223,7 +223,19 @@ func TestContent_NothingToCompare(t *testing.T) {
 		set  func(*contentTest)
 		says string
 	}{
-		{"no content proof", func(c *contentTest) { c.signature.ContentProof = nil }, "made no content proof"},
+		{"no content proof", func(c *contentTest) { c.signature.ContentProof = nil }, "gives no reason"},
+		{"cannot be hashed", func(c *contentTest) {
+			c.signature.ContentProof, c.signature.ContentProofError = nil, "not_canonical"
+		}, "cannot be hashed"},
+		{"cut short", func(c *contentTest) {
+			c.signature.ContentProof, c.signature.ContentProofError = nil, "incomplete"
+		}, "cut short"},
+		{"not signed", func(c *contentTest) {
+			c.signature.ContentProof, c.signature.ContentProofError = nil, "sign_failed"
+		}, "could not make the signature"},
+		{"a reason of its own", func(c *contentTest) {
+			c.signature.ContentProof, c.signature.ContentProofError = nil, "PASS"
+		}, "gives no reason"},
 		{"another scheme", func(c *contentTest) { c.signature.ContentProof.Text = "zg-sig-v1/e2ee-ct:a:b" }, "✗"},
 		{"a signature that is none", func(c *contentTest) { c.signature.ContentProof.Signature = "0xzz" }, "✗"},
 	} {

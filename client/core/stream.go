@@ -256,15 +256,6 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			Unusable: true, answerHeader: resp.Header.Clone()}
 	}
 
-	// Known from the header, so an answer that cannot lead to the proof asked for
-	// is refused before any of it reaches the caller. No other candidate is tried, as
-	// in completeOnce: this one ran the request and may have charged for it.
-	proofID, err := contentProofID(ctx, provider, resp.Header)
-	if err != nil {
-		outcome = UpstreamUnverifiable
-		return false, unusable(err)
-	}
-
 	// Abort if the provider stalls between frames.
 	idle := time.AfterFunc(streamIdleTimeout, cancel)
 	defer idle.Stop()
@@ -401,7 +392,12 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 			// is the metadata for the response the caller receives; surface it for a
 			// caller that asked (WithResponseMeta). Recorded before the first onFrame
 			// so a front end can set the headers before it writes response headers.
+			proofID := contentProofID(ctx, provider, resp.Header)
 			recordMeta(ctx, provider, resp.Header, proofID)
+			if proofID == "" && contentSalt(ctx) != "" {
+				// Known already, so a front end can still say so in a header.
+				recordContentProofError(ctx, proof.ContentProofMissing)
+			}
 		}
 		recordTrace(ctx, out)
 		if err := onFrame(out); err != nil {

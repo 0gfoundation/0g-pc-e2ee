@@ -16,16 +16,17 @@ import (
 // caller gets an ID that lets anyone holding the request and the response check
 // that signature later.
 //
-// The rule here is that a call asking for a proof never succeeds without one. It
-// goes only to a provider that offers proofs, never out in the clear, and fails
-// when the enclave returned no content signature. On a stream the last of these is
-// known only after the frames were delivered, so it ends the stream with an error.
+// A call asking for a proof goes only to a provider that offers proofs, and never out
+// in the clear. Once a provider has answered, the answer is delivered with or without
+// the proof: the §8.1 signature has vouched for it, and it may have been charged. The
+// caller finds out from ResponseMeta.ContentProofError.
 
 type contentSaltKey struct{}
 
 // WithContentProof returns ctx carrying salt (wire.NewContentSalt), which makes a
 // Complete or CompleteStream under it ask for a content proof and record its ID in
-// ResponseMeta.ContentProofID. Use a fresh salt, and so a fresh ctx, for each call.
+// ResponseMeta.ContentProofID, or why there is none in ContentProofError. Use a fresh
+// salt, and so a fresh ctx, for each call.
 //
 // The salt is as private as the content: with it, a short text can be guessed from
 // the signed hashes. It must not be logged or sent to the router.
@@ -45,10 +46,6 @@ func contentSalt(ctx context.Context) string {
 // Nothing was sent. It is returned as an *Error with Status 503, as
 // ErrNoSealableProvider is.
 var ErrNoContentProofProvider = errors.New("no provider of this model can sign the content of a request right now, and nothing was sent")
-
-// ErrContentProofMissing is the failure of an answer that came without the content
-// proof the request asked for. The provider ran the request.
-var ErrContentProofMissing = errors.New("the provider returned no content proof for this answer")
 
 // checkContentProof refuses, before anything is resolved, a call that asks for a
 // content proof this client cannot deliver.
@@ -78,32 +75,35 @@ func candidateFilter(ctx context.Context) func(Provider) bool {
 }
 
 // contentProofID is the ID of the proof the enclave makes for the answer with this
-// header, or "" when the call asked for none. An error, which matches
-// ErrContentProofMissing, means the answer cannot lead to a proof, whatever the
-// enclave signed: it carries no usable chat key, or the provider has no on-chain
-// address to look its signer up by.
-func contentProofID(ctx context.Context, provider Provider, header http.Header) (string, error) {
+// header, or "" when the call asked for none. It is "" as well for an answer that no
+// proof can be looked up for: it carries no usable chat key, or the provider has no
+// on-chain address to find its signer by.
+func contentProofID(ctx context.Context, provider Provider, header http.Header) string {
 	salt := contentSalt(ctx)
 	if salt == "" {
-		return "", nil
+		return ""
 	}
 	id, err := proof.ContentProofID{ChatKey: header.Get(headerResKey), Provider: provider.Address, Salt: salt}.Encode()
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrContentProofMissing, err)
+		return ""
 	}
-	return id, nil
+	return id
 }
 
-// requireContentProof fails when the call asked for a content proof and sig has
-// none. It checks presence only: whether the proof matches the request and the
-// response is what the caller's own verification says.
-func (c *Client) requireContentProof(ctx context.Context, sig proof.ChatSignature) (string, error) {
+// noteContentProof records why the answer that sig is for has no content proof, when
+// the call asked for one. It looks at presence only: whether the proof matches the
+// request and the response is what the caller's own verification says.
+func (c *Client) noteContentProof(ctx context.Context, provider Provider, header http.Header, sig proof.ChatSignature) {
 	if contentSalt(ctx) == "" {
-		return "", nil
+		return
 	}
-	if p := sig.ContentProof; p == nil || p.Text == "" || p.Signature == "" {
-		c.metricVerifyFail("content_proof")
-		return UpstreamUnverifiable, ErrContentProofMissing
+	reason := sig.NoContentProofReason()
+	if reason == "" && contentProofID(ctx, provider, header) == "" {
+		reason = proof.ContentProofMissing // made, and nobody can look it up
 	}
-	return "", nil
+	if reason == "" {
+		return
+	}
+	c.metricVerifyFail("content_proof")
+	recordContentProofError(ctx, reason)
 }

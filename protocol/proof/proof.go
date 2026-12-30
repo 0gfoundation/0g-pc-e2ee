@@ -43,6 +43,10 @@ type ChatSignature struct {
 	// ContentProof is the second signature, over the plaintext (SPEC §8.3). It is
 	// there only when the request asked for one, and does not replace the first.
 	ContentProof *ContentProof `json:"content_proof,omitempty"`
+	// ContentProofError is, for a request that asked for a content proof and got
+	// none, one of the ContentProof… reasons. It is not signed. Read it with
+	// NoContentProofReason.
+	ContentProofError string `json:"content_proof_error,omitempty"`
 }
 
 // BindingHash is the per-artifact §8 binding: sha256( sha256(aad) ‖ sha256(ct) ).

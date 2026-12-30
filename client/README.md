@@ -185,7 +185,7 @@ which needs `-warm` and `-verify-responses`.
 
 The ID contains the salt of the hashes, so it is as private as the conversation.
 
-A request with the header gets a proof or an error, never an answer without one. It works on
+A request with the header goes only to a provider that makes proofs. It works on
 `POST /v1/chat/completions` and `POST /v1/messages` with an encrypted model, and is refused
 where there can be none: another endpoint, a model sent unencrypted, 0G server tools
 (`0g:web_search`), Anthropic's `tool_addition`, JSON that names a field twice.
@@ -195,7 +195,19 @@ where there can be none: another endpoint, a model sent unencrypted, 0G server t
 | `unsupported_proof` | 400 | the header has a value other than `content` |
 | `proof_unavailable` | 400, 503 | this request cannot have a proof (400), or no provider of the model makes them right now (503); nothing was sent |
 | `proof_not_enabled` | 501 | this gateway does not run with `-content-proof` |
-| `proof_missing` | 502 | the provider answered without a proof; the request may have been charged, so the answer also has `X-Should-Retry: false`. A stream reports it as its last event, and its `X-0G-Proof-Id` is then of no use |
+
+Once the provider has answered, you get the answer, with or without a proof, and it is
+charged as usual. When there is none, which is rare, the header `X-0G-Proof-Error` says why, in
+place of `X-0G-Proof-Id`. A stream has sent its headers by the time this is known, so its ID
+leads to no proof, and `pcverify content` gives the reason. Check a stream's ID soon: the
+provider keeps the reason for 24 hours, like a proof.
+
+| `X-0G-Proof-Error` | meaning |
+|---|---|
+| `not_canonical` | the response cannot be hashed, for example because the model wrote a number out of range into a tool call |
+| `incomplete` | the response was cut short |
+| `sign_failed` | the provider could not make the signature; send the request again for a proof |
+| `missing` | the provider gave no reason |
 
 A proof says that this provider received this request and returned this response. It does not
 say which model answered, who asked, or when. `pcverify content` lists what a pass leaves

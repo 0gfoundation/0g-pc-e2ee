@@ -936,7 +936,8 @@ provider sealed to and the number of `attempts`, the router's `upstream_status` 
 `router_request_id`, and the error `code` and `error_source` the client was
 answered with; that is what tells why a request failed, and `router_request_id`
 finds the same request in the router's logs. An "0g/auto" refusal that `-auto-retry`
-acted on adds `auto_retry` (`<reason>:<result>`). If it was sent again, `transit`
+acted on adds `auto_retry` (`<reason>:<result>`). An answer without the content proof its
+request asked for adds `content_proof_error` (SPEC §8.3). If it was sent again, `transit`
 covers both attempts and the other fields the one answered with; the "auto retry"
 line with the same `request_id` names both models and, if the second failed, its
 status and router request id. For counts, and the reasons the

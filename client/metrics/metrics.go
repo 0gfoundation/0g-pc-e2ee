@@ -865,7 +865,8 @@ func Completion(result, source, stage string) {
 func ResponseOpenFailure() { openFailures.Inc() }
 
 // ResponseVerificationFailure counts one §8 response-signature verification
-// failure, by reason ("fetch", "signature" or "content_proof").
+// failure, by reason ("fetch", "signature" or "content_proof"; the last does not fail
+// the answer).
 func ResponseVerificationFailure(reason string) {
 	verificationFailures.WithLabelValues(reason).Inc()
 }

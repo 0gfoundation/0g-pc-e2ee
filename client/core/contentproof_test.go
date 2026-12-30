@@ -32,9 +32,10 @@ type contentEnclave struct {
 	signer  e2eSigner
 
 	// Ways to misbehave.
-	noProof bool // answers and signs the ciphertext only, as a broker predating §8.3
-	noKey   bool // names no chat key
-	status  int  // refuses with this status
+	noProof       bool   // makes no content signature
+	noProofReason string // and what it says about that
+	noKey         bool   // names no chat key
+	status        int    // refuses with this status
 
 	mu     sync.Mutex
 	calls  int
@@ -166,6 +167,9 @@ func (e *contentEnclave) complete(w http.ResponseWriter, r *http.Request) {
 		}
 		c := e.signer.sign(proof.SignedTextContent(reqH, respH))
 		sig.ContentProof = &proof.ContentProof{Text: c.Text, Signature: c.Signature}
+	}
+	if salt != "" && e.noProof {
+		sig.ContentProofError = e.noProofReason
 	}
 	e.mu.Lock()
 	e.sigs[key] = sig
@@ -386,62 +390,98 @@ func (v *verifyFailures) ResponseVerificationFailure(reason string) {
 	v.reasons = append(v.reasons, reason)
 }
 
-// An answer without the proof is a failure. Buffered, nothing is returned; on a
-// stream the frames have been delivered, and the call ends in the error.
-func TestContentProof_MissingProofFails(t *testing.T) {
-	hook := new(verifyFailures)
-	for _, stream := range []bool{false, true} {
-		e := newContentEnclave(t)
-		e.noProof = true
-		c := core.NewWithResolver(listResolver{e.provider()},
-			core.WithResponseVerification(httpFetcher{hc: http.DefaultClient}, sig.Recover), core.WithMetrics(hook))
-		got, _, err := call(t, c, core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
-		if !errors.Is(err, core.ErrContentProofMissing) {
-			t.Fatalf("stream=%v: %v, want ErrContentProofMissing", stream, err)
-		}
-		if delivered := len(got) > 0; delivered != stream {
-			t.Fatalf("stream=%v: got %d frames", stream, len(got))
-		}
-	}
-	if want := []string{"content_proof", "content_proof"}; !slices.Equal(hook.reasons, want) {
-		t.Fatalf("metric reasons %v, want %v", hook.reasons, want)
-	}
-}
-
-// An answer whose header already rules out a proof is refused before the caller sees
-// any of it.
-func TestContentProof_NoIDNoAnswer(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		set  func(*contentEnclave, *core.Provider)
-	}{
-		{"no chat key", func(e *contentEnclave, _ *core.Provider) { e.noKey = true }},
-		{"no provider address", func(_ *contentEnclave, p *core.Provider) { p.Address = "" }},
+// An answer without the proof is delivered like any other, and the caller learns why.
+func TestContentProof_AnswerWithoutAProofIsDelivered(t *testing.T) {
+	for given, want := range map[string]string{
+		proof.ContentProofNotCanonical: proof.ContentProofNotCanonical,
+		proof.ContentProofIncomplete:   proof.ContentProofIncomplete,
+		proof.ContentProofSignFailed:   proof.ContentProofSignFailed,
+		"":                             proof.ContentProofMissing,
+		"the text \r\nX-Evil: 1":       proof.ContentProofMissing, // only known words are passed on
 	} {
 		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s stream=%v", tc.name, stream), func(t *testing.T) {
-				e := newContentEnclave(t)
-				p := e.provider()
-				tc.set(e, &p)
-				got, meta, err := call(t, proofClient(p), core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
-				if !errors.Is(err, core.ErrContentProofMissing) || len(got) != 0 || meta.ContentProofID != "" {
-					t.Fatalf("err %v, %d frames, ID %q", err, len(got), meta.ContentProofID)
-				}
-			})
+			hook := new(verifyFailures)
+			e := newContentEnclave(t)
+			e.noProof, e.noProofReason = true, given
+			c := core.NewWithResolver(listResolver{e.provider()},
+				core.WithResponseVerification(httpFetcher{hc: http.DefaultClient}, sig.Recover), core.WithMetrics(hook))
+			got, meta, err := call(t, c, core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
+			if err != nil || len(got) == 0 {
+				t.Fatalf("%q stream=%v: err %v, %d frames, want the answer", given, stream, err, len(got))
+			}
+			if meta.ContentProofError != want || meta.ContentProofID == "" {
+				t.Errorf("%q stream=%v: reason %q, ID %q, want reason %q and an ID", given, stream, meta.ContentProofError, meta.ContentProofID, want)
+			}
+			if want := []string{"content_proof"}; !slices.Equal(hook.reasons, want) {
+				t.Errorf("%q stream=%v: metric reasons %v, want %v", given, stream, hook.reasons, want)
+			}
 		}
 	}
 }
 
-// The provider that answered without a chat key has run the request, and may have
-// charged for it, so no other one is asked to run it again.
-func TestContentProof_NoIDNoSecondRun(t *testing.T) {
+// No reason is reported when there is a proof, or when none was asked for.
+func TestContentProof_NoErrorWithoutCause(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		e := newContentEnclave(t)
+		if _, meta, err := call(t, proofClient(e.provider()), core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream)); err != nil || meta.ContentProofError != "" {
+			t.Errorf("stream=%v, with a proof: err %v, reason %q", stream, err, meta.ContentProofError)
+		}
+		if _, meta, err := call(t, proofClient(e.provider()), context.Background(), chatReq(stream)); err != nil || meta.ContentProofError != "" {
+			t.Errorf("stream=%v, not asked for: err %v, reason %q", stream, err, meta.ContentProofError)
+		}
+	}
+}
+
+// A signature that does not verify still fails the answer, whatever is said about the
+// content proof.
+func TestContentProof_TheCiphertextSignatureStillDecides(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		e := newContentEnclave(t)
+		e.noProof, e.noProofReason = true, proof.ContentProofSignFailed
+		p := e.provider()
+		p.SignerAddr = contentProvider
+		got, _, err := call(t, proofClient(p), core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
+		if err == nil || (!stream && len(got) != 0) {
+			t.Errorf("stream=%v: err %v, %d frames, want a failure", stream, err, len(got))
+		}
+	}
+}
+
+// A proof nobody can look up is reported as none, on a stream before its first frame.
+func TestContentProof_NoIDToGive(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		e := newContentEnclave(t)
+		p := e.provider()
+		p.Address = ""
+		meta := new(core.ResponseMeta)
+		ctx := core.WithResponseMeta(core.WithContentProof(context.Background(), newSalt(t)), meta)
+		var err error
+		if stream {
+			err = proofClient(p).CompleteStream(ctx, chatReq(true), func(wire.Response) error {
+				if meta.ContentProofError != proof.ContentProofMissing {
+					t.Errorf("at a frame the reason is %q", meta.ContentProofError)
+				}
+				return nil
+			})
+		} else {
+			_, err = proofClient(p).Complete(ctx, chatReq(false))
+		}
+		if err != nil || meta.ContentProofID != "" || meta.ContentProofError != proof.ContentProofMissing {
+			t.Errorf("stream=%v: err %v, ID %q, reason %q", stream, err, meta.ContentProofID, meta.ContentProofError)
+		}
+	}
+}
+
+// Without a chat key the ciphertext signature cannot be fetched either, so the answer
+// fails as it does for any request. The provider has run it, and may have charged for
+// it, so no other one is asked to run it again.
+func TestContentProof_NoChatKeyNoSecondRun(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		first, second := newContentEnclave(t), newContentEnclave(t)
 		first.noKey = true
 		c := proofClient(first.provider(), second.provider())
-		got, _, err := call(t, c, core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
-		if !errors.Is(err, core.ErrContentProofMissing) || len(got) != 0 {
-			t.Errorf("stream=%v: err %v, %d frames, want ErrContentProofMissing and none", stream, err, len(got))
+		if _, _, err := call(t, c, core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream)); err == nil {
+			t.Errorf("stream=%v: an answer that cannot be verified succeeded", stream)
 		}
 		a, _, _, _ := first.received()
 		b, _, _, _ := second.received()

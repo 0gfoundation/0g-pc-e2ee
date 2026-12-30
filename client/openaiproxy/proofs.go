@@ -17,35 +17,41 @@ import (
 // X-0G-Proof: content gets back X-0G-Proof-Id, an ID with which anyone holding the
 // request and the response can later check that they passed through a TEE provider.
 //
-// The header is this proxy's own: it is never forwarded. Asking for a proof and not
-// getting one is always an error, so an answer without X-0G-Proof-Id means only that
-// no proof was asked for, or that the proxy predates the header.
+// The header is this proxy's own: it is never forwarded. A request that cannot have a
+// proof is refused before it is sent. One that a provider has answered is delivered,
+// with X-0G-Proof-Error in place of the ID when the provider made no proof. So an
+// answer with neither means only that no proof was asked for, or that the proxy
+// predates the header.
 
 const (
 	// HeaderProof is the caller's request for a proof: a comma-separated list of
-	// kinds, of which ProofContent is the only one there is. Every kind listed is
-	// provided, or the request fails.
+	// kinds, of which ProofContent is the only one there is.
 	HeaderProof = "X-0G-Proof"
 	// HeaderProofID is the ID of the content proof (proof.ContentProofID), on the
 	// answer to a request that asked for one. It holds the salt, so it is as private
 	// as the conversation, and is not logged. On a stream it comes before the enclave
-	// has signed: a stream that ends in an error has no proof.
+	// has signed: a stream that ends in an error has no proof, and one that ends well
+	// can still have none, which looking the ID up tells.
 	HeaderProofID = "X-0G-Proof-Id"
+	// HeaderProofError is why an answer has no proof although the request asked for
+	// one: a reason of SPEC §8.3, or "missing". It comes in place of HeaderProofID. On a
+	// stream the reason is known too late for a header, so there it is only logged,
+	// except when no proof could be looked up at all.
+	HeaderProofError = "X-0G-Proof-Error"
 	// ProofContent is the HeaderProof value for a content proof.
 	ProofContent = "content"
 )
 
-// The error codes of a request that asked for a proof and gets none.
+// The error codes of a request that asked for a proof and is refused. Nothing was sent
+// to a provider.
 const (
 	// ErrCodeUnsupportedProof: HeaderProof names a kind this proxy does not know.
 	ErrCodeUnsupportedProof = "unsupported_proof"
 	// ErrCodeProofNotEnabled: this proxy does not offer proofs.
 	ErrCodeProofNotEnabled = "proof_not_enabled"
 	// ErrCodeProofUnavailable: this request cannot have one, or no provider can make
-	// one right now. Nothing was sent to a provider.
+	// one right now.
 	ErrCodeProofUnavailable = "proof_unavailable"
-	// ErrCodeProofMissing: the provider answered and returned no proof.
-	ErrCodeProofMissing = "proof_missing"
 )
 
 // fieldProof is the sealed field that carries the salt to the enclave. It is this
@@ -198,23 +204,22 @@ func proofError(code, msg string) map[string]any {
 // proofEnvelope is the error body for a failure of the core that is about the proof
 // asked for, or nil.
 func proofEnvelope(err error) map[string]any {
-	switch {
-	case errors.Is(err, core.ErrNoContentProofProvider):
+	if errors.Is(err, core.ErrNoContentProofProvider) {
 		return proofError(ErrCodeProofUnavailable,
 			"No provider of this model can make a content proof right now, and nothing was sent. Retry later, or remove the header "+HeaderProof+".")
-	case errors.Is(err, core.ErrContentProofMissing):
-		body := proofError(ErrCodeProofMissing,
-			"The provider answered without the content proof this request asked for. The request ran and may have been charged.")
-		body["_0g"] = map[string]any{"source": "upstream"}
-		return body
 	}
 	return nil
 }
 
-// setProofID emits the ID of the content proof this answer has, if one was asked
-// for. Like setResKey it must run before WriteHeader or the first body byte.
+// setProofID emits the ID of the content proof this answer has, or why it has none, if
+// one was asked for. Like setResKey it must run before WriteHeader or the first body
+// byte.
 func setProofID(w http.ResponseWriter, meta *core.ResponseMeta) {
-	if meta != nil && meta.ContentProofID != "" {
+	switch {
+	case meta == nil:
+	case meta.ContentProofError != "":
+		w.Header().Set(HeaderProofError, meta.ContentProofError)
+	case meta.ContentProofID != "":
 		w.Header().Set(HeaderProofID, meta.ContentProofID)
 	}
 }

@@ -504,6 +504,31 @@ func TestContentProofJSON(t *testing.T) {
 	}
 }
 
+func TestNoContentProofReason(t *testing.T) {
+	made := &ContentProof{Text: "a", Signature: "b"}
+	for _, tc := range []struct {
+		sig  ChatSignature
+		want string
+	}{
+		{ChatSignature{ContentProof: made}, ""},
+		{ChatSignature{ContentProof: made, ContentProofError: "sign_failed"}, ""},
+		{ChatSignature{ContentProofError: "not_canonical"}, ContentProofNotCanonical},
+		{ChatSignature{ContentProofError: "incomplete"}, ContentProofIncomplete},
+		{ChatSignature{ContentProofError: "sign_failed"}, ContentProofSignFailed},
+		{ChatSignature{ContentProof: &ContentProof{Text: "a"}, ContentProofError: "sign_failed"}, ContentProofSignFailed},
+		{ChatSignature{}, ContentProofMissing},
+		{ChatSignature{ContentProofError: "anything else"}, ContentProofMissing},
+	} {
+		if got := tc.sig.NoContentProofReason(); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.sig, got, tc.want)
+		}
+	}
+	out, err := json.Marshal(ChatSignature{Text: "a", ContentProofError: ContentProofIncomplete})
+	if err != nil || !strings.Contains(string(out), `"content_proof_error":"incomplete"`) {
+		t.Errorf("encoded %s, %v", out, err)
+	}
+}
+
 // An editor on Windows may save a file with a byte order mark. In front of JSON it says
 // nothing. In front of a stream some SDKs take it for a part of the first line and drop
 // that without an error, so it is refused, and the error says what to do.

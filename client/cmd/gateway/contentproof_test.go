@@ -50,7 +50,8 @@ type proofBroker struct {
 	key  *secp256k1.PrivateKey
 	addr string
 
-	noProof bool // a broker that signs the ciphertext only
+	noProof       bool   // a broker that signs the ciphertext only
+	noProofReason string // and what it says about that
 
 	mu      sync.Mutex
 	sigs    map[string]proof.ChatSignature
@@ -220,6 +221,9 @@ func (b *proofBroker) serve(w http.ResponseWriter, r *http.Request, profile wire
 		}
 		text := proof.SignedTextContent(reqH, respH)
 		s.ContentProof = &proof.ContentProof{Text: text, Signature: b.sign(text)}
+	}
+	if salt != "" && b.noProof {
+		s.ContentProofError = b.noProofReason
 	}
 	b.mu.Lock()
 	b.sigs[key] = s
@@ -577,33 +581,41 @@ func TestContentProof_OtherSpellingsReachNothing(t *testing.T) {
 	}
 }
 
-// A broker that says it signs content and does not: the answer is an error, and a
-// stream, already under way, ends in one.
-func TestContentProof_TheProviderReturnsNone(t *testing.T) {
+// A broker that made no content signature: the caller gets the whole answer, and the
+// reason where it can still be said. The access log has it either way.
+func TestContentProof_TheProviderMadeNone(t *testing.T) {
+	const reason = proof.ContentProofNotCanonical
 	for _, path := range []string{endpoint.Chat.Path, endpoint.Anthropic.Path} {
-		t.Run(path, func(t *testing.T) {
-			rig := newProofRig(t, proofOptions{})
-			rig.broker.noProof = true
-			resp, body := rig.post(t, path, proofBody(sealedModel, false), nil)
-			if resp.StatusCode != http.StatusBadGateway || proofErrorCode(t, body) != openaiproxy.ErrCodeProofMissing || strings.Contains(body, "<1") {
-				t.Errorf("buffered: %d %s", resp.StatusCode, body)
-			}
-			if id := resp.Header.Get(openaiproxy.HeaderProofID); id != "" {
-				t.Errorf("buffered: an answer without a proof has the ID %q", id)
-			}
-			// It ran and may have been charged, so an SDK must not send it again.
-			if got := resp.Header.Get("X-Should-Retry"); got != "false" {
-				t.Errorf("buffered: X-Should-Retry = %q", got)
-			}
-
-			resp, body = rig.post(t, path, proofBody(sealedModel, true), nil)
-			if resp.StatusCode != http.StatusOK || !strings.Contains(body, openaiproxy.ErrCodeProofMissing) {
-				t.Errorf("stream: %d %s, want it to end in %s", resp.StatusCode, body, openaiproxy.ErrCodeProofMissing)
-			}
-			if strings.Contains(body, "[DONE]") {
-				t.Errorf("stream: ends as a complete one: %s", body)
-			}
-		})
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s stream=%v", path, stream), func(t *testing.T) {
+				rig := newProofRig(t, proofOptions{})
+				body := proofBody(sealedModel, stream)
+				_, whole := rig.post(t, path, body, nil)
+				rig.broker.noProof, rig.broker.noProofReason = true, reason
+				resp, got := rig.post(t, path, body, nil)
+				if resp.StatusCode != http.StatusOK || got != whole {
+					t.Fatalf("%d %s\nwant the answer a request with a proof gets: %s", resp.StatusCode, got, whole)
+				}
+				id, why := resp.Header.Get(openaiproxy.HeaderProofID), resp.Header.Get(openaiproxy.HeaderProofError)
+				if stream {
+					// Sent before the enclave could know: looking the ID up gives the reason.
+					parsed, err := proof.ParseContentProofID(id)
+					if err != nil || why != "" {
+						t.Fatalf("ID %q (%v), reason %q", id, err, why)
+					}
+					if s, _ := rig.broker.signature(parsed.ChatKey); s.NoContentProofReason() != reason {
+						t.Errorf("the ID leads to the reason %q", s.NoContentProofReason())
+					}
+				} else if id != "" || why != reason {
+					t.Errorf("ID %q, reason %q, want only the reason %q", id, why, reason)
+				}
+				rig.logMu.Lock()
+				defer rig.logMu.Unlock()
+				if logs := rig.logs.String(); strings.Count(logs, reason) != 1 {
+					t.Errorf("the log has the reason %d times, want once:\n%s", strings.Count(logs, reason), logs)
+				}
+			})
+		}
 	}
 }
 

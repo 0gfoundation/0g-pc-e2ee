@@ -72,9 +72,18 @@ type ResponseMeta struct {
 	// the first frame, and the enclave signs only after the last: a stream that then
 	// ends in an error has no proof under it.
 	//
+	// With ContentProofError set there is no proof under it either. The provider's
+	// signature under it then says why.
+	//
 	// It holds the salt, so it is as private as the content. Give it to the caller
 	// only; never log it.
 	ContentProofID string
+
+	// ContentProofError is why the answer has no content proof although this call asked
+	// for one, one of proof.ContentProof…'s reasons, else "". For CompleteStream it is
+	// known only once the call has returned, except that a stream no proof could be
+	// looked up for has it at commit.
+	ContentProofError string
 
 	// Header is a clone of the upstream response's header block — the router's
 	// response, since the sealed request goes through the router for auth/billing.
@@ -154,6 +163,13 @@ func recordMeta(ctx context.Context, provider Provider, header http.Header, proo
 	}
 }
 
+// recordContentProofError stores why the answer has no content proof.
+func recordContentProofError(ctx context.Context, reason string) {
+	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
+		m.ContentProofError = reason
+	}
+}
+
 // recordProvider stores only the provider this attempt was sealed and pinned
 // to, Provider and RouterProviderIdentity: under WithoutRetryAfterAnswer, as
 // a 200 arrives (Complete and CompleteStream alike). Such a call is not sent to
@@ -170,9 +186,9 @@ func recordProvider(ctx context.Context, provider Provider) {
 // Complete, CompleteStream or SubmitAsync call starts, so one reused across
 // calls (a tool loop's, one per round) shows only the latest call's: its
 // Attempts and LastProvider count from zero, and its Provider,
-// RouterProviderIdentity, Header, ResKey, ContentProofID, AnswerHeader and Trace are unset
-// until it records its own. A ResponseMeta used for one call, as every front
-// end's is, reads as it did without the reset.
+// RouterProviderIdentity, Header, ResKey, ContentProofID, ContentProofError,
+// AnswerHeader and Trace are unset until it records its own. A ResponseMeta used for
+// one call, as every front end's is, reads as it did without the reset.
 func resetAnswer(ctx context.Context) {
 	if m, ok := ctx.Value(responseMetaKey{}).(*ResponseMeta); ok {
 		*m = ResponseMeta{}

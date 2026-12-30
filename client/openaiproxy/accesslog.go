@@ -502,6 +502,8 @@ func printableASCII(v string) bool {
 //     many attempts it made, kept on failure too;
 //   - upstream_status, router_request_id: the router's status and X-Request-ID;
 //   - code, error_source: error.code and _0g.source of an error body;
+//   - content_proof_error: why an answer has no content proof although the request
+//     asked for one (core.ResponseMeta.ContentProofError);
 //   - auto_retry: what the gateway's "0g/auto" retry did, "<reason>:<result>".
 //
 // No field is the request's or the response's content: see requestLog.
@@ -525,6 +527,9 @@ func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Head
 	str("router_request_id", logSafe(l.routerRequestID, maxLoggedIDLen))
 	str("code", logSafe(l.code, maxLoggedCodeLen))
 	str("error_source", logSafe(l.source, maxLoggedCodeLen))
+	if l.meta != nil {
+		str("content_proof_error", logSafe(l.meta.ContentProofError, maxLoggedCodeLen))
+	}
 	str("auto_retry", logSafe(l.autoRetry, maxLoggedCodeLen))
 	str("tool_loop_failure", logSafe(l.loopFailure, maxLoggedCodeLen))
 	if len(l.toolRequestIDs) > 0 {

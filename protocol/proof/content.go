@@ -54,6 +54,35 @@ var (
 	ErrRepeatedMember = errors.New("a member is repeated")
 )
 
+// The reasons for which an answer has no content proof although the request asked for
+// one. The enclave reports the first three in ChatSignature.ContentProofError. They are
+// fixed words, so that none quotes the content.
+const (
+	// ContentProofNotCanonical: the response has no canonical form to hash, for
+	// example because of a number out of range or a name given twice.
+	ContentProofNotCanonical = "not_canonical"
+	// ContentProofIncomplete: the response was cut short.
+	ContentProofIncomplete = "incomplete"
+	// ContentProofSignFailed: the enclave could not make the signature.
+	ContentProofSignFailed = "sign_failed"
+	// ContentProofMissing: the enclave gave no reason, or one this library does not
+	// know.
+	ContentProofMissing = "missing"
+)
+
+// NoContentProofReason is why s has no content proof, one of the constants above, or ""
+// when it has one. It does not verify the proof.
+func (s ChatSignature) NoContentProofReason() string {
+	if p := s.ContentProof; p != nil && p.Text != "" && p.Signature != "" {
+		return ""
+	}
+	switch s.ContentProofError {
+	case ContentProofNotCanonical, ContentProofIncomplete, ContentProofSignFailed:
+		return s.ContentProofError
+	}
+	return ContentProofMissing
+}
+
 // ContentProof is the content signature the broker returns as `content_proof`
 // next to the ciphertext signature. It is signed the same way, with the same key.
 type ContentProof struct {

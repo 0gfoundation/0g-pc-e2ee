@@ -928,9 +928,5 @@ func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 func (o options) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	noteUpstreamError(r.Context(), err)
 	setPassthrough(w, upstreamHeader(err))
-	if errors.Is(err, core.ErrContentProofMissing) {
-		// The request ran, and running it again may be charged again.
-		w.Header().Set(headerShouldRetry, "false")
-	}
 	writeErrorObject(w, statusFor(err), o.errorEnvelope(r, err))
 }

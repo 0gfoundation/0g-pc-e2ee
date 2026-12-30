@@ -1748,7 +1748,8 @@ is verified as:
    signer, grounded on-chain (§4.4 / hop 5); **never** the self-reported
    `signing_address` (a hint only).
 
-A reply may also carry `content_proof`, a second signature over the plaintext (§8.3).
+A reply may also carry `content_proof`, a second signature over the plaintext, or
+`content_proof_error`, why there is none (§8.3).
 
 ### 8.1 Binding by transport mode
 
@@ -1865,14 +1866,32 @@ without the proof that was asked for.
 
 **Enclave.** After Open, if the request carries `_proof`, the enclave MUST:
 - take `_proof` and `_bind` out, then compute `reqH` before it changes anything
-  else, and forward the request without them;
+  else, and forward the request without them. A request it cannot hash, it refuses
+  before the model runs;
 - compute `respH` over each frame as it is before sealing, the frames it adds
   itself included;
 - sign once the response is complete, and return the result in the
   `ChatSignature` as `"content_proof": { "text", "signature" }`;
-- never report success without it. When the signature cannot be made, the request
-  fails, or for a stream already sent, `content_proof` is absent. A response cut
-  short is not content-signed.
+- once the model has run, not fail or withhold the response for want of a content
+  signature. It leaves `content_proof` out and says why in the `ChatSignature`, as
+  `"content_proof_error": <reason>`. A response cut short is not content-signed.
+
+| `content_proof_error` | why there is no content signature |
+|---|---|
+| `not_canonical` | the response has no canonical form (RFC 8785), for example because of a number out of range or a name given twice |
+| `incomplete` | the response was cut short, by the upstream or by the client leaving |
+| `sign_failed` | the enclave could not make the signature |
+
+The reason is one of these words and MUST NOT quote the content: the signature endpoint
+needs no login. It is not signed. The §8.1 signature is made and verified as on any other
+response, so what the person received is as trustworthy as without the request for a
+content signature. Only the means to show it to somebody else is lost.
+
+**Client.** It MUST NOT withhold a verified response because it has no content signature,
+and it MUST NOT present one as having it. It reports the reason, or `missing` when the
+reply gives none or one it does not know: to the person, where it still can, and to its
+operator. In a stream the reason is known only after the content went out, so there the
+person learns it on looking up the signature.
 
 An enclave implementing this lists `content-proof` in the `e2ee_features` of its
 `/v1/quote` reply. A sender MUST NOT attach `_proof` for one that does not list it:
@@ -2105,7 +2124,7 @@ other, that party's column is the load-bearing one.
 | synchronous profiles: a request carrying `_bind` seals it, and the response to it is sealed in mode_psk keyed by it (§7.6) | yes — sender seals it; enclave strips it before the upstream and keys the response context with it | **yes — enclave** refuses a cleartext `_bind`; **yes — sender** opens only in mode_psk with the value it derived, and refuses the response at the first frame otherwise. The sender's half is the one that stops a router-substituted stream, and the only one that stops it before delivery |
 | `_proof` is sealed, and is sent only on a profile with content signatures (§8.3) | yes | **yes — enclave**. A router that could read the salt could test guesses against the hashes; an enclave that ignored the field would answer without the proof asked for |
 | the content signature covers the request the person sent and every JSON they receive (§8.3) | yes — the sender changes nothing but the omitted members; the enclave hashes before it rewrites the request and before it seals each frame | **yes — verifier**, after the fact. The client checks only that `content_proof` is there: it verifies the §8.1 signature, not this one |
-| a request that asked for a content signature does not succeed without one (§8.3) | yes — sender picks only an enclave that lists `content-proof`; enclave fails the request | **yes — client**, from the fetched signature. For a stream this comes after the content was delivered, so it can only be reported at the end |
+| a request that asks for a content signature goes only to an enclave that makes them, and an answer without one says why (§8.3) | yes — sender picks only an enclave that lists `content-proof`; enclave reports `content_proof_error` | no — the content signature is an addition, and the response stays covered by the §8.1 signature |
 | async-image: result frame is `completed`, names the polled broker job id, and frees nothing beyond `model` / `x_0g_trace` (§7.5.2) | yes — enclave declares the unbound set at completion | **yes — sender**. `jobId` in the AAD is what refuses a replay's result on the original job; an unbound `jobId` would make that check sender-controlled |
 | async-image: no upstream error text in a sealed job's `failed` body (§7.5.2) | **yes — enclave**, the only side holding the text | sender replaces an unknown `errorMessage`, but cannot tell a code from text that happens to look like one |
 | async-image: the key segment of `user_job_id` never reaches the router or a log (§7.5.3) | **yes — sender** | n/a — no other party sees it |
