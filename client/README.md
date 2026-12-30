@@ -200,8 +200,8 @@ where there can be none: another endpoint, a model sent unencrypted, 0G server t
 A proof says that this provider received this request and returned this response. It does not
 say which model answered, who asked, or when. `pcverify content` lists what a pass leaves
 open. It fails for a provider registered as running its model outside a TEE or as passing
-requests to a vendor, and refuses a file with a field named twice or with text that is no
-part of the event stream.
+requests to a vendor. It refuses a file that could show something else than what was signed:
+JSON that names a field twice, or an event stream that is not exactly as the gateway wrote it.
 
 ## Checking the trust chain yourself
 

@@ -13,6 +13,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
@@ -274,13 +275,13 @@ func decodeObject(raw []byte) (map[string]json.RawMessage, error) {
 // JSON objects in order. It takes a JSON body, the raw text of an event stream,
 // or a stream's objects saved one after another without the event lines.
 //
-// From an event stream only the `data:` lines are read, as an SSE client does,
-// and the closing `[DONE]` is dropped. A data line after it is refused, since clients
-// stop reading there. The other fields and the comments of a stream are not signed; a
-// line that is none of these is refused.
+// Only the JSON is signed, so an event stream is taken in no other form than a gateway
+// writes it in (eventStreamData). An edit of the rest could otherwise hide a part of
+// the answer from somebody who replays the file with an SDK, and it would still verify.
 func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
-	body = withoutBOM(body)
-	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
+	if text := withoutBOM(body); bytes.HasPrefix(bytes.TrimLeft(text, " \t\r\n"), []byte("{")) {
+		body = text
+	} else {
 		var err error
 		if body, err = eventStreamData(body); err != nil {
 			return nil, fmt.Errorf("proof: content response: %w", err)
@@ -308,42 +309,64 @@ func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
 	return frames, nil
 }
 
-// withoutBOM drops the byte order mark an editor may have saved a file with. It is
-// not content, and in an event stream it would hide the first data line.
+// withoutBOM drops the byte order mark an editor may have saved a JSON file with.
 func withoutBOM(body []byte) []byte {
 	return bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 }
 
-// eventStreamData returns the contents of an event stream's data lines, without
+// eventStreamData returns the data of an event stream, one JSON object a line, without
 // the closing [DONE].
+//
+// The stream must be exactly what a gateway writes (SPEC §8.3): events of an optional
+// line `event: <type>`, a line `data: <JSON object>` and an empty line. Every event has
+// a name, which is its object's top-level `type`, or none has a name or a `type`. Two
+// things that happen to a saved file are allowed: CRLF line ends, and no empty lines at
+// its end. A client may then drop the last frame, which has no text.
 func eventStreamData(body []byte) ([]byte, error) {
-	var data []byte
-	// CRLF, LF and a lone CR each end a line.
-	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-	body = bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
-	n, done := 0, 0 // done is the line of [DONE], once read
-	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		n++
-		field, value, _ := bytes.Cut(line, []byte(":"))
-		switch string(field) {
-		case "data":
-			switch {
-			case done > 0:
-				return nil, fmt.Errorf("line %d is data after the [DONE] of line %d, where clients stop reading", n, done)
-			case string(bytes.TrimSpace(value)) == "[DONE]":
-				done = n
-			default:
-				data = append(append(data, value...), '\n')
-			}
-		case "event", "id", "retry":
-		default:
-			// An empty field name is a comment, or without the colon an empty line.
-			if len(field) > 0 {
-				return nil, fmt.Errorf("line %d is not a line of an event stream", n)
-			}
-		}
+	switch {
+	case bytes.HasPrefix(body, []byte("\xef\xbb\xbf")):
+		return nil, errors.New("the event stream starts with a byte order mark, which some clients take for a part of its first line: save it without one")
+	case !utf8.Valid(body):
+		return nil, errors.New("the event stream is not UTF-8")
 	}
-	return data, nil
+	body = bytes.TrimRight(bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")), "\n")
+
+	var all []byte
+	var allNamed, done bool
+	n := 0
+	for event := range bytes.SplitSeq(body, []byte("\n\n")) {
+		n++
+		name, named := "", false
+		if rest, ok := bytes.CutPrefix(event, []byte("event: ")); ok {
+			line, data, _ := bytes.Cut(rest, []byte("\n"))
+			name, named, event = string(line), true, data
+		}
+		data, ok := bytes.CutPrefix(event, []byte("data: "))
+		switch {
+		case !ok || bytes.ContainsAny(data, "\r\n"):
+			return nil, fmt.Errorf("event %d is not in the form a gateway writes: keep the stream exactly as received", n)
+		case done:
+			return nil, fmt.Errorf("event %d comes after the [DONE], where clients stop reading", n)
+		case string(data) == "[DONE]" && !named:
+			done = true
+			continue
+		}
+		var frame map[string]json.RawMessage
+		if err := json.Unmarshal(data, &frame); err != nil {
+			return nil, fmt.Errorf("the data of event %d is not a JSON object", n)
+		}
+		raw, typed := frame["type"]
+		var typ *string
+		if named != typed || named && (json.Unmarshal(raw, &typ) != nil || typ == nil || *typ != name) {
+			return nil, fmt.Errorf("the name of event %d, %.40q, is not the type in its JSON, and clients may drop it for that", n, name)
+		}
+		if n > 1 && named != allNamed {
+			return nil, fmt.Errorf("event %d: some events have an event: name and some have none, and clients may drop those", n)
+		}
+		allNamed = named
+		all = append(append(all, data...), '\n')
+	}
+	return all, nil
 }
 
 // Verify checks the content signature against the request and the response a
