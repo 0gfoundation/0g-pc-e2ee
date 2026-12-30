@@ -273,6 +273,14 @@ metrics count those providers, as any provider's). A tool client reads at most
 1 MiB (web-search), 2 MiB (web-fetch) or 8 MiB (file-parse) of a 200, and refuses a
 larger answer as unusable.
 
+**Tool lines** (`-teetool`, off by default). The tool clients then use the tool machines
+listed by `GET /v1/providers?service_type=tool` and no tool broker registered on chain,
+and the warmer prepares those machines instead. Each needs a `PROVIDER_OS_IMAGE` and a
+`PROVIDER_TOOL_COMPOSE` record in force, with or without `-provider-enforce`. When none
+is usable a tool call finds no provider; the rest of the gateway, `/readyz` included, is
+as before. `zg_gateway_warmer_ready_tool_lines` counts the usable ones. See
+[TEETOOL.md](../../client/route/TEETOOL.md).
+
 **Metrics.** `zg_gateway_tool_loop_inflight` and `zg_gateway_tool_loop_inflight_limit`
 show at 0 with no tool on; the limit shows `-tool-loop-max-inflight` once one is and
 the loop can run, and 0 when the loop cannot run (it refuses with 501 every request the

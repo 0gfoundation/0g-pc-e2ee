@@ -418,3 +418,4 @@ External:
 ### TeeTLS supply lines
 
 For the Gateway's opt-in encrypted inference paths, see [TeeTLS line policy](route/TEETLS.md).
+For server tools on machines off chain, see [tool lines](route/TEETOOL.md).

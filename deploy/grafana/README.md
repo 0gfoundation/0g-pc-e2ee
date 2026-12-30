@@ -426,6 +426,10 @@ highest-signal ones:
   deliberately: a replica whose every sweep fails outright never stamps a success, and
   that is the case most worth paging on, not one to suppress. Shipped compose sets
   `ZG_GATEWAY_WARM=true`, so the clause is a no-op there.
+- `zg_gateway_warmer_ready_tool_lines == 0` for 10m — `ZG_GATEWAY_TEETOOL` is on and no
+  tool machine passes its checks, so every tool call fails. `/readyz` does not show it.
+  It is 0 as well when the switch is on and what the lines need is missing (an error in the
+  log at start says what). The series is absent with the switch off, or without `-warm`.
 - `rate(zg_gateway_warmer_signer_refreshes_total{result="mismatch"}[5m]) > 0` — the
   warmer found a provider whose on-chain signer does not vouch for its quote-bound
   one. Under enforce that provider is unusable, and enough of them turn `/readyz`
