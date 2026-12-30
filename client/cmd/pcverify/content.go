@@ -22,7 +22,9 @@ import (
 // response? (SPEC §8.3)
 //
 //  1. Take the chat key, the provider's address and the salt out of the proof ID.
-//  2. Read the provider's URL, TEE signer and registered model from the chain.
+//  2. Read the provider's URL, TEE signer, registered model and verifiability from the
+//     chain. One registered as running its model outside a TEE, or as passing requests
+//     to a vendor, fails.
 //  3. Fetch the signature from the provider, and require a zg-sig-v1/content one.
 //  4. Hash the request and the response here, and compare each with the signed text.
 //  5. Recover the signature's address, and compare it with the signer on chain.
@@ -122,6 +124,11 @@ func runContent(ctx context.Context, out io.Writer, args []string) int {
 		}
 		// Written by whoever registered the provider, so quoted.
 		fmt.Fprintf(out, "  registered model: %q (what the provider has registered now, not the model that answered)\n", want.Model)
+		fmt.Fprintf(out, "  registered as:    %q", want.Verifiability)
+		if want.ProviderType != "" {
+			fmt.Fprintf(out, ", %q", want.ProviderType)
+		}
+		fmt.Fprintln(out)
 	}
 	if *endpoint == "" {
 		*endpoint = want.URL
@@ -196,18 +203,56 @@ func reportContent(out io.Writer, id proof.ContentProofID, req map[string]json.R
 	if !want.Acknowledged {
 		fmt.Fprintln(out, "  ✗ the provider's signer is not acknowledged on chain, so nobody has confirmed that its key is in a TEE")
 	}
-	if err != nil || !want.Acknowledged {
+	// Neither may sign content (SPEC §8.3), and nothing in the text it signed says
+	// that it did.
+	outside, forwards := chain.GPUOutsideTEE(want.Verifiability), chain.ForwardsToVendor(want.ProviderType)
+	if outside {
+		fmt.Fprintf(out, "  ✗ the provider is registered as %q: its model does not run in a TEE\n", want.Verifiability)
+	}
+	if forwards {
+		fmt.Fprintf(out, "  ✗ the provider is registered as %q: it passes requests to an outside vendor\n", want.ProviderType)
+	}
+	if err != nil || !want.Acknowledged || outside || forwards {
+		return fail(out)
+	}
+	inexact, err := proof.InexactNumbers(req, resp)
+	if err != nil {
+		fmt.Fprintf(out, "  ✗ %v\n", err)
 		return fail(out)
 	}
 	fmt.Fprintf(out, `
 This provider received this request and returned this response. It does not prove:
   - which model answered: "model" in the request and the response is not signed;
-  - "stream_options" and "verify_tee" in the request, or "x_0g_trace" in the response;
+  - "stream_options" and "verify_tee" in the request, "x_0g_trace" in the response, or
+    any line of a stream but its "data:" lines;
   - that the signing key is in a TEE running approved code: pcverify -provider %s;
   - who sent the request, when, or what it cost.
 `, id.Provider)
+	if pinned {
+		fmt.Fprintln(out, `  - that the model runs in a TEE: with -signer the chain was not read, which would say
+    when the provider is registered as one whose model does not.`)
+	}
+	if len(inexact) > 0 {
+		fmt.Fprintf(out, "  - the last digits of these numbers, which are signed only to about 16: %s.\n", listNumbers(inexact))
+	}
 	fmt.Fprintln(out, "\nPASS")
 	return 0
+}
+
+// listNumbers is the first few of numbers, which may be many and long.
+func listNumbers(numbers []string) string {
+	const most, digits = 5, 40
+	var shown []string
+	for _, n := range numbers {
+		if len(shown) == most {
+			return fmt.Sprintf("%s and %d more", strings.Join(shown, ", "), len(numbers)-most)
+		}
+		if len(n) > digits {
+			n = n[:digits] + "..."
+		}
+		shown = append(shown, n)
+	}
+	return strings.Join(shown, ", ")
 }
 
 func rotatedHint(pinned bool) string {
