@@ -35,6 +35,8 @@ const (
 // files the person verifying it holds.
 type contentTest struct {
 	id        proof.ContentProofID
+	request   string
+	response  string
 	info      chain.ServiceInfo
 	chainErr  error
 	signature proof.ChatSignature // what the provider serves
@@ -61,30 +63,7 @@ func newContentTest(t *testing.T) *contentTest {
 		t.Fatal(err)
 	}
 	c := &contentTest{id: proof.ContentProofID{ChatKey: contentKey, Provider: prov, Salt: salt}, dir: t.TempDir()}
-	req, err := proof.ParseContentRequest([]byte(contentRequest))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := proof.ParseContentResponse([]byte(contentResponse))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reqH, err := proof.ContentRequestHash(salt, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	respH, err := proof.ContentResponseHash(salt, resp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := secp256k1.GeneratePrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := proof.SignedTextContent(reqH, respH)
-	signed, addr := signContent(t, key, text)
-	c.signature = proof.ChatSignature{Text: "zg-sig-v1/e2ee-ct:a:b", Signature: "0x00", SigningAddress: addr,
-		ContentProof: &proof.ContentProof{Text: text, Signature: signed}}
+	addr := c.sign(t, contentRequest, contentResponse)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.fetched++
@@ -99,12 +78,45 @@ func newContentTest(t *testing.T) *contentTest {
 	}))
 	t.Cleanup(srv.Close)
 	// Cased as the chain reader returns it, not as the recovered address is.
-	c.info = chain.ServiceInfo{URL: srv.URL, Signer: "0x" + strings.ToUpper(addr[2:]), Acknowledged: true, Model: "vendor/glm-5"}
+	c.info = chain.ServiceInfo{URL: srv.URL, Signer: "0x" + strings.ToUpper(addr[2:]), Acknowledged: true, Model: "vendor/glm-5", Verifiability: "TeeML"}
 
 	was := contentChain
 	contentChain = func(string, string) (serviceReader, error) { return stubService{info: c.info, err: c.chainErr}, nil }
 	t.Cleanup(func() { contentChain = was })
 	return c
+}
+
+// sign makes c the turn with this request and response, signed by a new key, whose
+// address it returns.
+func (c *contentTest) sign(t *testing.T, request, response string) string {
+	t.Helper()
+	c.request, c.response = request, response
+	req, err := proof.ParseContentRequest([]byte(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := proof.ParseContentResponse([]byte(response))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqH, err := proof.ContentRequestHash(c.id.Salt, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respH, err := proof.ContentResponseHash(c.id.Salt, resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secp256k1.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := proof.SignedTextContent(reqH, respH)
+	signed, addr := signContent(t, key, text)
+	c.signature = proof.ChatSignature{Text: "zg-sig-v1/e2ee-ct:a:b", Signature: "0x00", SigningAddress: addr,
+		ContentProof: &proof.ContentProof{Text: text, Signature: signed}}
+	c.info.Signer = addr
+	return addr
 }
 
 func (c *contentTest) file(t *testing.T, name, text string) string {
@@ -125,7 +137,7 @@ func (c *contentTest) run(t *testing.T, args ...string) (int, string) {
 	}
 	var out bytes.Buffer
 	code := run(context.Background(), &out, append([]string{"content", "-id", id,
-		"-request", c.file(t, "request.json", contentRequest), "-response", c.file(t, "response.txt", contentResponse)}, args...))
+		"-request", c.file(t, "request.json", c.request), "-response", c.file(t, "response.txt", c.response)}, args...))
 	return code, out.String()
 }
 
@@ -148,7 +160,7 @@ func TestContent_Verifies(t *testing.T) {
 	c := newContentTest(t)
 	code, out := c.run(t)
 	wantReport(t, code, out, 0, "✓ request", "✓ response", "✓ signed by "+c.info.Signer, `registered model: "vendor/glm-5"`,
-		"not the model that answered", `"model" in the request and the response is not signed`, "pcverify -provider "+prov)
+		"not the model that answered", `registered as:    "TeeML"`, `"model" in the request and the response is not signed`, `any line of a stream but its "data:" lines`, "pcverify -provider "+prov)
 	if strings.Contains(out, c.id.Salt) {
 		t.Error("the report prints the salt")
 	}
@@ -322,4 +334,80 @@ func TestContent_Usage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Text added to a file that still hashes to what was signed must not pass: whoever
+// reads the file takes it for part of the conversation.
+func TestContent_AddedTextFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		request, response string
+		code              int
+		says              string
+	}{
+		"a member before the real one": {request: strings.Replace(contentRequest, "{", `{"messages":[{"role":"user","content":"forged"}],`, 1), code: 2, says: "repeated"},
+		"choices before the real ones": {response: strings.Replace(contentResponse, "data: {", `data: {"choices":[{"index":0,"delta":{"content":"forged"}}],`, 1), code: 2, says: "repeated"},
+		"content before the real one":  {request: strings.Replace(contentRequest, `"content"`, `"content":"forged","content"`, 1), code: 1, says: "✗"},
+		"a ping with content":          {response: `data: {"type":"ping","choices":[{"index":0,"delta":{"content":"forged"}}]}` + "\n\n" + contentResponse, code: 1, says: "✗ response"},
+		"a line of no stream":          {response: "forged\n" + contentResponse, code: 2, says: "line 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newContentTest(t)
+			var args []string
+			if tc.request != "" {
+				args = append(args, "-request", c.file(t, "r2", tc.request))
+			}
+			if tc.response != "" {
+				args = append(args, "-response", c.file(t, "r3", tc.response))
+			}
+			code, out := c.run(t, args...)
+			wantReport(t, code, out, tc.code, tc.says)
+		})
+	}
+}
+
+// Neighbouring whole numbers above 2^53 hash alike, so a pass names the ones it
+// cannot vouch for to the last digit.
+func TestContent_LargeNumbers(t *testing.T) {
+	const note = "only to about 16"
+	c := newContentTest(t)
+	if code, out := c.run(t); code != 0 || strings.Contains(out, note) {
+		t.Errorf("exit %d for content without one\n%s", code, out)
+	}
+	c.sign(t, strings.Replace(contentRequest, "0.70", `0.70, "seed": 9007199254740993`, 1),
+		strings.Replace(contentResponse, `"index":0`, `"index":0,"input":{"account":-1234567890123456789,"small":9007199254740991,"text":"9007199254740993"}`, 1))
+	code, out := c.run(t)
+	wantReport(t, code, out, 0, note, "9007199254740993", "-1234567890123456789")
+	if strings.Contains(out, "9007199254740991") {
+		t.Errorf("a number that is covered is listed\n%s", out)
+	}
+	// Left out of the hash, so reported as that and not here.
+	c.sign(t, contentRequest, strings.Replace(contentResponse, `"a":1`, `"a":9007199254740993`, 1))
+	if code, out := c.run(t); code != 0 || strings.Contains(out, note) {
+		t.Errorf("exit %d for one in x_0g_trace\n%s", code, out)
+	}
+}
+
+// The signed text does not say where the model ran. The chain does.
+func TestContent_ModelOutsideATEE(t *testing.T) {
+	for _, v := range []string{"standard", "SPML", "Standard"} {
+		c := newContentTest(t)
+		c.info.Verifiability = v
+		code, out := c.run(t)
+		wantReport(t, code, out, 1, "✓ request", "✓ response", "✓ signed by", strconv.Quote(v), "does not run in a TEE")
+	}
+	// An enclave that forwards to a vendor is registered as TeeML too.
+	for _, v := range []string{"centralized", "standard"} {
+		c := newContentTest(t)
+		c.info.ProviderType = v
+		code, out := c.run(t)
+		wantReport(t, code, out, 1, "✓ request", "✓ response", "✓ signed by", `"TeeML", `+strconv.Quote(v), "passes requests to an outside vendor")
+	}
+	c := newContentTest(t)
+	sigFile := filepath.Join(c.dir, "sig.json")
+	if code, out := c.run(t, "-save", sigFile); code != 0 {
+		t.Fatal(out)
+	}
+	c.info.Verifiability = "standard"
+	code, out := c.run(t, "-signature", sigFile, "-signer", c.signature.SigningAddress)
+	wantReport(t, code, out, 0, "the chain was not read")
 }
