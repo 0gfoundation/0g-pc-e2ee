@@ -257,11 +257,12 @@ func (c *Client) streamOnce(parent context.Context, provider Provider, sealed wi
 	}
 
 	// Known from the header, so an answer that cannot lead to the proof asked for
-	// is refused before any of it reaches the caller.
+	// is refused before any of it reaches the caller. No other candidate is tried, as
+	// in completeOnce: this one ran the request and may have charged for it.
 	proofID, err := contentProofID(ctx, provider, resp.Header)
 	if err != nil {
 		outcome = UpstreamUnverifiable
-		return !noRetry, unusable(err)
+		return false, unusable(err)
 	}
 
 	// Abort if the provider stalls between frames.
