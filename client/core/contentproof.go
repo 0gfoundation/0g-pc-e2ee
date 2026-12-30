@@ -78,15 +78,20 @@ func candidateFilter(ctx context.Context) func(Provider) bool {
 }
 
 // contentProofID is the ID of the proof the enclave makes for the answer with this
-// header, or "" when the call asked for none. An error means the answer cannot
-// lead to a proof, whatever the enclave signed: it carries no usable chat key, or
-// the provider has no on-chain address to look its signer up by.
+// header, or "" when the call asked for none. An error, which matches
+// ErrContentProofMissing, means the answer cannot lead to a proof, whatever the
+// enclave signed: it carries no usable chat key, or the provider has no on-chain
+// address to look its signer up by.
 func contentProofID(ctx context.Context, provider Provider, header http.Header) (string, error) {
 	salt := contentSalt(ctx)
 	if salt == "" {
 		return "", nil
 	}
-	return proof.ContentProofID{ChatKey: header.Get(headerResKey), Provider: provider.Address, Salt: salt}.Encode()
+	id, err := proof.ContentProofID{ChatKey: header.Get(headerResKey), Provider: provider.Address, Salt: salt}.Encode()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrContentProofMissing, err)
+	}
+	return id, nil
 }
 
 // requireContentProof fails when the call asked for a content proof and sig has

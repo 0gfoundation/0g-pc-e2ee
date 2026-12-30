@@ -368,6 +368,14 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			refuseProof(w, r, http.StatusBadRequest, ErrCodeUnsupportedProof, err.Error()+".")
 			return
 		}
+		if wantProof {
+			// ProofGuard says so first where it is mounted. Below, a request may go
+			// out in the clear, which one asking for a proof never does.
+			if msg := unprovable(r, wire.ContentProofApplies(ep.Profile)); msg != "" {
+				refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable, msg)
+				return
+			}
+		}
 		// The caller asked for plaintext in its own header: forward as sent.
 		if o.cleartext != nil && callerTransit(r) == core.TransitOff {
 			o.forwardOff(w, r, body)
@@ -397,11 +405,7 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 			return
 		}
 		noteModel(r.Context(), req["model"])
-		if _, ok := req[fieldProof]; ok {
-			// Protocol, not a parameter. Sent on as it is, a salt of the caller's own
-			// would be in the clear in the route preview.
-			writeGatewayError(w, http.StatusBadRequest, fmt.Sprintf(
-				"field %q is reserved; ask for a content proof with the header %s: %s", fieldProof, HeaderProof, ProofContent))
+		if RefuseProofBody(w, r, req, body) {
 			return
 		}
 		if wantProof && len(toolloop.ListedTools(req["tools"])) > 0 {
@@ -924,5 +928,9 @@ func writeGatewayError(w http.ResponseWriter, code int, msg string) {
 func (o options) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	noteUpstreamError(r.Context(), err)
 	setPassthrough(w, upstreamHeader(err))
+	if errors.Is(err, core.ErrContentProofMissing) {
+		// The request ran, and running it again may be charged again.
+		w.Header().Set(headerShouldRetry, "false")
+	}
 	writeErrorObject(w, statusFor(err), o.errorEnvelope(r, err))
 }
