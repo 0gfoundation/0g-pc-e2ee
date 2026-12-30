@@ -209,6 +209,7 @@ type Flags struct {
 	runtimeReleases *bool
 	providerEnforce *bool
 	teeDiscovery    *bool
+	toolLines       *bool
 	providerReg     *string
 	providerRegRPC  *string
 	respBind        *bool
@@ -236,7 +237,7 @@ const defaultCollateralTTL = time.Hour
 // default: <envPrefix>_LISTEN, _ROUTER_URL, _PROVIDER_URL,
 // _ATTEST, _ATTEST_ENFORCE, _ONCHAIN, _ONCHAIN_ENFORCE, _NETWORK,
 // _CHAIN_RPC_URL, _SERVING_CONTRACT, _WARM, _PCCS_URL, _RUNTIME_RELEASES,
-// _PROVIDER_ENFORCE, _RESP_BIND.
+// _PROVIDER_ENFORCE, _TEETLS, _TEETOOL, _RESP_BIND.
 // defaultListen is the built-in listen address used when neither the flag nor
 // <envPrefix>_LISTEN is set.
 //
@@ -278,6 +279,8 @@ func RegisterFlags(fs *flag.FlagSet, envPrefix, defaultListen, defaultRouterURL 
 		providerEnforce: fs.Bool("provider-enforce", envBool(env("PROVIDER_ENFORCE"), false),
 			fmt.Sprintf("seal only to a provider whose compose has a record in force in the -provider-registry registry and whose broker build running now is an accepted release; skip any other, including one with no record and one whose checks could not run. Requires -attest, -onchain-enforce (which binds the router-supplied address the record is keyed by), -runtime-releases and -provider-registry; not in direct-broker mode. In the gateway it covers requests that are not sealed too: the router is told not to send them to a TEE provider that does not pass, which also requires -warm. Turn it on only once every TEE provider has a record and is on a release, those of unsealed models included (env %s)", env("PROVIDER_ENFORCE"))),
 		teeDiscovery: fs.Bool("teetls", envBool(env("TEETLS"), false), "discover TeeTLS through the public provider catalog (requires provider enforcement and response verification)"),
+		toolLines: fs.Bool("teetool", envBool(env("TEETOOL"), false),
+			fmt.Sprintf("run server tools on the tool machines (TeeTool) listed by the public provider catalog, and on no tool broker registered on chain. Every machine needs a PROVIDER_OS_IMAGE and a PROVIDER_TOOL_COMPOSE record in force, whatever -provider-enforce says. Requires -attest, -verify-responses and -provider-registry naming an environment with a registry deployed: without them tool calls have no provider and the rest runs as before. It turns no tool on: -seal-models does (env %s)", env("TEETOOL"))),
 		providerReg: fs.String("provider-registry", envOr(env("PROVIDER_REGISTRY"), ""),
 			fmt.Sprintf("with -attest, judge each provider's compose against the PROVIDER_COMPOSE records of this environment's 0G Private Computer registry: an environment (%s), or a gateway domain pinned to one (%s), so the registry follows the domain the gateway's certificate is for. A domain pinned to none leaves the check off. Observed and logged, and a gate only under -provider-enforce. Empty: off (env %s)", strings.Join(registryEnvironments(), ", "), strings.Join(certcheck.PinnedDomains(), ", "), env("PROVIDER_REGISTRY"))),
 		providerRegRPC: fs.String("provider-registry-rpc-url", envOr(env("PROVIDER_REGISTRY_RPC_URL"), ""),
@@ -325,6 +328,11 @@ type Built struct {
 	// checksProviders records whether providers are judged against a registry, and
 	// providerEnforce whether that is a gate, for CleartextProviders.
 	checksProviders, providerEnforce bool
+	// toolLines records whether tool requests go to tool lines (-teetool), which
+	// CleartextProviders then keeps out of the other requests.
+	toolLines bool
+	// signatures is the fetcher every client verifies with; nil without -verify-responses.
+	signatures *route.SignatureFetcher
 	// chainRoot is the on-chain root the flags resolved to (see Flags.chainRoot).
 	chainRoot chain.Network
 }
@@ -371,6 +379,9 @@ func (b *Built) CleartextProviders(logger *slog.Logger) (route.CleartextProvider
 	if b.router == nil || !b.checksProviders || b.resolver == nil || b.warmInterval <= 0 {
 		if b.providerEnforce {
 			return nil, errors.New("-provider-enforce requires -warm here (requests that are not sealed are judged by what the warmer verified)")
+		}
+		if b.toolLines {
+			return b.router.CleartextProviders(logger), nil
 		}
 		return nil, nil
 	}
@@ -625,7 +636,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		lines = route.NewTeeLines(dcap.Config{PCCSBaseURL: *f.pccsURL, CollateralTTL: defaultCollateralTTL}, logger)
 		routeOpts = append(routeOpts, route.WithTeeLines(lines))
 	}
-	checksProviders := false
+	checksProviders, registryDeployed := false, false
 	if *f.attestOn {
 		// Hop 3 — which OS images a provider may boot — is decided by the registry where
 		// the environment has one deployed, and by the allowlist built into this binary
@@ -638,6 +649,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			records = providerRecords(label, regEnv, *f.providerRegRPC, *f.providerEnforce, logger)
 		}
 		osDecides := records != nil && records.Deployed()
+		registryDeployed = osDecides
 		if lines != nil && !osDecides {
 			logger.Error("TeeTLS enforcement requires a deployed provider registry")
 			os.Exit(1)
@@ -681,6 +693,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 			"enforce", *f.onchainEnforce, "network", networkLabel(root),
 			"rpc", root.RPCURL, "contract", root.ServingContract, "cache_ttl", onchainCacheTTL, "cache_grace", onchainCacheGrace)
 	}
+	toolLines, toolOpts := f.buildToolLines(label, directMode, registryDeployed, len(bc.tools) > 0, logger)
 	// Shared by every client. Nothing per-row goes here — the row itself travels
 	// via core.WithEndpoint, and each client derives its sealed set from that
 	// row's profile. No WithUnboundFields either: each row has its own default
@@ -695,13 +708,15 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		// metrics-library-free via this hook, mirroring WithDebugLogger.
 		core.WithMetrics(metrics.CoreMetrics{}),
 	}
+	var signatures *route.SignatureFetcher
 	if *f.verifyResponses {
 		// Fetch the signature straight from the provider's broker endpoint (the
 		// router does not proxy /v1/proxy/signature); verify fail-closed against the
 		// resolver-grounded signer via the shared proof contract. The same fetcher
 		// works in direct-broker mode — it already talks to Provider.Endpoint, which
 		// the direct resolver sets to the provider URL.
-		coreOpts = append(coreOpts, core.WithResponseVerification(lines.SignatureFetcher(), sig.Recover))
+		signatures = lines.SignatureFetcher().WithToolLines(toolLines)
+		coreOpts = append(coreOpts, core.WithResponseVerification(signatures, sig.Recover))
 		logger.Info("response signature verification enabled", "label", label, "direct", directMode, "onchain_grounded", *f.onchainOn)
 	}
 
@@ -742,7 +757,11 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	// The response binding is decided only from what the warmer reads at each
 	// provider's on-chain URL (route/respbind.go), so it is wired only with it.
 	routerOpts := append(append([]route.Option{}, routeOpts...), route.WithWarmServiceTypes(warmTypes...))
+	routerOpts = append(routerOpts, toolOpts...)
 	for _, ep := range bc.tools {
+		if len(toolOpts) > 0 {
+			break // the tool lines are warmed instead (route.WithToolLines)
+		}
 		// The enabled tools' providers, and no other tool's, are warmed for
 		// their quotes and response binding but not counted: readiness stays
 		// what it is without tools. A tool's providers are those of its service
@@ -757,7 +776,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	router := route.New(*f.RouterURL, routerOpts...)
 
 	b := &Built{Clients: sealingClients(router, served, coreOpts), router: router, verifiesQuotes: *f.attestOn,
-		checksProviders: checksProviders, providerEnforce: *f.providerEnforce, chainRoot: root}
+		checksProviders: checksProviders, providerEnforce: *f.providerEnforce, toolLines: toolLines != nil, signatures: signatures, chainRoot: root}
 	if len(bc.tools) > 0 {
 		b.ToolClients = make(map[string]*core.Client, len(bc.tools))
 		for _, ep := range bc.tools {
@@ -770,6 +789,38 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 		b.warmInterval = defaultWarmInterval
 	}
 	return b
+}
+
+// buildToolLines is -teetool: the tool lines, and the router option that sends tool requests
+// to them alone. What they need and this process lacks turns off the tool lines and nothing
+// else, with a warning. Tool requests are then left without a provider rather than sent to
+// a broker on chain, so the option is given either way.
+func (f *Flags) buildToolLines(label string, directMode, registryDeployed, toolsOn bool, logger *slog.Logger) (*route.TeeLines, []route.Option) {
+	if !*f.toolLines {
+		return nil, nil
+	}
+	var missing string
+	switch {
+	case directMode:
+		missing = "router mode (-provider-url is set)"
+	case !*f.attestOn:
+		missing = "-attest"
+	case !*f.verifyResponses:
+		missing = "-verify-responses"
+	case !registryDeployed:
+		missing = "-provider-registry naming an environment with a registry deployed"
+	case !toolsOn:
+		logger.Warn("-teetool is set but no tool is on (-seal-models has no tool: entry): tool lines are off", "label", label)
+		return nil, []route.Option{route.WithToolLines(nil)}
+	}
+	if missing != "" {
+		logger.Error("-teetool: tool lines are off and tool calls will find no provider", "label", label, "requires", missing)
+		metrics.WarmerReadyToolLines(0) // no warmer will, and it is what the alert watches
+		return nil, []route.Option{route.WithToolLines(nil)}
+	}
+	lines := route.NewToolLines(dcap.Config{PCCSBaseURL: *f.pccsURL, CollateralTTL: defaultCollateralTTL}, logger)
+	logger.Info("tool lines enabled: tool calls go only to machines whose OS image and compose have a registry record in force", "label", label)
+	return lines, []route.Option{route.WithToolLines(lines)}
 }
 
 // warmStateMaxAge bounds how long Readiness will trust the last sweep, counted

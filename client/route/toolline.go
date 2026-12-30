@@ -19,6 +19,7 @@ package route
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,6 +32,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 )
 
 const (
@@ -161,6 +163,20 @@ func (r *Router) approveToolCompose(ctx context.Context, l *teeLine, f recordFac
 	r.logger.Warn("tool line refused: the registry does not approve its compose",
 		"line", l.Address, "registry", v.verdict, "record", v.recordID, "why", why)
 	return upstream(0, refusal(fmt.Errorf("TeeTool compose not approved: %s (%s)", v.verdict, why)))
+}
+
+// decodeToolProof reads a tool line's signature. A reply that does not decode, or names a
+// signer other than the quote's, is refused here as invalid and not as missing. Whether the
+// signature is one, and is over this request and response, core checks.
+func decodeToolProof(body []byte, p core.Provider) (proof.ChatSignature, error) {
+	var s proof.ChatSignature
+	if json.Unmarshal(body, &s) != nil {
+		return proof.ChatSignature{}, errors.New("invalid TeeTool proof")
+	}
+	if !strings.EqualFold(s.SigningAddress, p.SignerAddr) {
+		return proof.ChatSignature{}, errors.New("TeeTool proof is by another signer")
+	}
+	return s, nil
 }
 
 // warmToolLines is a full sweep of the tool lines: the catalog, then every line's quote and

@@ -47,6 +47,7 @@ var validChatKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // fails verification fail-closed.
 type SignatureFetcher struct {
 	lines *TeeLines
+	tools *TeeLines
 	http  *http.Client
 }
 
@@ -68,6 +69,12 @@ func NewSignatureFetcher(hc *http.Client) *SignatureFetcher {
 func (lines *TeeLines) SignatureFetcher() *SignatureFetcher {
 	f := NewSignatureFetcher(nil)
 	f.lines = lines
+	return f
+}
+
+// WithToolLines makes f fetch the signatures of tool lines too, over their own client.
+func (f *SignatureFetcher) WithToolLines(tools *TeeLines) *SignatureFetcher {
+	f.tools = tools
 	return f
 }
 
@@ -106,11 +113,20 @@ func (f *SignatureFetcher) FetchSignature(ctx context.Context, provider core.Pro
 		return proof.ChatSignature{}, err
 	}
 
-	isLine := isTeeLineAddress(provider.Address)
-	if isLine {
+	from := f.lines
+	isLine := provider.ToolLine || isTeeLineAddress(provider.Address)
+	switch {
+	case provider.ToolLine:
+		from = f.tools
+		if from == nil || !teeOrigin.MatchString(provider.Endpoint) || !isAddress(provider.SignerAddr) {
+			return proof.ChatSignature{}, errors.New("TeeTool proof destination or signer mismatch")
+		}
+	case isLine:
 		if f.lines == nil || !teeOrigin.MatchString(provider.Endpoint) || !isAddress(strings.ToLower(provider.Address)) || provider.TeeRoute == nil || !isAddress(provider.SignerAddr) {
 			return proof.ChatSignature{}, errors.New("TeeTLS proof destination or signer mismatch")
 		}
+	}
+	if isLine {
 		// Use the request's verified origin even after the next preview cuts over.
 		u = provider.Endpoint + "/v1/signature/" + chatKey
 	}
@@ -124,7 +140,11 @@ func (f *SignatureFetcher) FetchSignature(ctx context.Context, provider core.Pro
 			case <-time.After(sigFetchBackoff << (attempt - 1)):
 			}
 		}
-		sig, retryable, err := f.fetchOnce(ctx, u, isLine, provider)
+		hc := f.http
+		if isLine {
+			hc = from.client
+		}
+		sig, retryable, err := f.fetchOnce(ctx, hc, u, isLine, provider)
 		// A TeeTLS routing mismatch is discovered after retrieval. Report
 		// transport success and let core count the verification failure.
 		if err == nil || errors.Is(err, core.ErrInvalidRoutingProof) {
@@ -167,16 +187,12 @@ var errRequestBuild = errors.New("build signature request")
 // worth another attempt — a transport error, a 404 (the broker caches the
 // signature at end-of-response, so a just-finished response can momentarily miss),
 // or a 5xx — and false for a definitive one (other 4xx, decode error).
-func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string, isLine bool, p core.Provider) (proof.ChatSignature, bool, error) {
+func (f *SignatureFetcher) fetchOnce(ctx context.Context, hc *http.Client, url string, isLine bool, p core.Provider) (proof.ChatSignature, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return proof.ChatSignature{}, false, fmt.Errorf("%w: %w", errRequestBuild, err)
 	}
 	clientip.Stamp(req) // router-bound: sign the client address; elsewhere: strip only
-	hc := f.http
-	if isLine {
-		hc = f.lines.client
-	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return proof.ChatSignature{}, true, fmt.Errorf("get signature: %w", err)
@@ -187,14 +203,18 @@ func (f *SignatureFetcher) fetchOnce(ctx context.Context, url string, isLine boo
 		return proof.ChatSignature{}, retryable, fmt.Errorf("signature endpoint %s returned %d", url, resp.StatusCode)
 	}
 	if isLine {
+		kind, decode := "TeeTLS", decodeTeeProof
+		if p.ToolLine {
+			kind, decode = "TeeTool", decodeToolProof
+		}
 		b, e := io.ReadAll(io.LimitReader(resp.Body, maxSignatureBytes+1))
 		if len(b) > maxSignatureBytes {
-			return proof.ChatSignature{}, false, errors.New("oversized TeeTLS proof")
+			return proof.ChatSignature{}, false, fmt.Errorf("oversized %s proof", kind)
 		}
 		if e != nil {
-			return proof.ChatSignature{}, true, fmt.Errorf("cannot read TeeTLS proof: %w", e)
+			return proof.ChatSignature{}, true, fmt.Errorf("cannot read %s proof: %w", kind, e)
 		}
-		main, e := decodeTeeProof(b, p)
+		main, e := decode(b, p)
 		if e != nil {
 			return proof.ChatSignature{}, false, fmt.Errorf("%w: %w", core.ErrInvalidRoutingProof, e)
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -18,12 +19,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
+	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/metrics"
 	"github.com/0gfoundation/0g-pc-e2ee/client/route"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
@@ -693,5 +697,112 @@ func TestBuildRouterModeAndQuotes(t *testing.T) {
 				t.Errorf("RouterMode %v VerifiesQuotes %v, want %v %v", built.RouterMode(), built.VerifiesQuotes(), tc.router, tc.quotes)
 			}
 		})
+	}
+}
+
+// -teetool sends tool requests to the tool lines, listed whole by service type. What it
+// needs and does not have turns off the lines only: the process starts, says why, and a
+// tool request finds no provider rather than one on chain.
+func TestToolLinesFlag(t *testing.T) {
+	const good = "-teetool -attest -verify-responses -provider-registry staging"
+	var mu sync.Mutex
+	var listings []string
+	var brokerAsked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/providers" {
+			mu.Lock()
+			listings = append(listings, r.URL.RawQuery)
+			mu.Unlock()
+			io.WriteString(w, `{"object":"list","data":[]}`)
+			return
+		}
+		if r.URL.Path == "/v1/quote" {
+			brokerAsked.Add(1) // the broker is this server too, so a request sent to it shows
+		}
+		fmt.Fprintf(w, `{"object":"routing.preview","service_type":"tool","providers":[{"address":"0x3000000000000000000000000000000000000003","canonical_id":"web-search","endpoint":%q}]}`, "http://"+r.Host)
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name, args string
+		noTools    bool
+		lines      bool
+		asked, log string
+	}{
+		{name: "on, without -teetls and -provider-enforce", args: good, lines: true, asked: "service_type=tool", log: "tool lines enabled"},
+		{name: "off", args: strings.TrimPrefix(good, "-teetool "), asked: "service_type=tool&canonical_id=web-search"},
+		{name: "no quotes", args: "-teetool -verify-responses=false", log: "requires=-attest"},
+		{name: "no signatures", args: "-teetool -attest -verify-responses=false -provider-registry staging", log: "requires=-verify-responses"},
+		{name: "no registry", args: "-teetool -attest -verify-responses", log: "-provider-registry naming"},
+		{name: "a registry not deployed", args: "-teetool -attest -verify-responses -provider-registry mainnet", log: "-provider-registry naming"},
+		{name: "direct-broker mode", args: "-teetool -provider-url https://broker.example/v1", log: "requires=\"router mode"},
+		{name: "no tool on", args: good, noTools: true, log: "no tool is on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			fs := flag.NewFlagSet("t", flag.ContinueOnError)
+			f := RegisterFlags(fs, "ZG_TEST", ":0", route.DefaultRouterURL)
+			if err := fs.Parse(append([]string{"-router-url", srv.URL}, strings.Fields(tc.args)...)); err != nil {
+				t.Fatal(err)
+			}
+			opts := []BuildOption{Serves(endpoint.All...)}
+			if !tc.noTools {
+				opts = append(opts, ServesTools("web-search"))
+			}
+			metrics.WarmerReadyToolLines(7)
+			built := f.Build("test", slog.New(slog.NewTextHandler(&logs, nil)), opts...)
+			if built.toolLines != tc.lines || !strings.Contains(logs.String(), tc.log) {
+				t.Fatalf("tool lines %v, log:\n%s", built.toolLines, logs.String())
+			}
+			if strings.Contains(tc.log, "requires") || strings.Contains(tc.log, "-provider-registry") {
+				w := httptest.NewRecorder()
+				metrics.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				if !strings.Contains(w.Body.String(), "zg_gateway_warmer_ready_tool_lines 0") {
+					t.Error("no gauge at 0 for the alert")
+				}
+			}
+			if c := built.ToolClients["web-search"]; c != nil && slices.Contains(strings.Fields(tc.args), "-attest") {
+				brokerAsked.Store(0)
+				_ = c.Sealable(t.Context(), wire.Request{"tool": json.RawMessage(`"web-search"`)})
+				if on := strings.Contains(tc.args, "-teetool"); (brokerAsked.Load() == 0) != on {
+					t.Errorf("a broker on chain was asked for its quote %d times", brokerAsked.Load())
+				}
+			}
+			if tc.lines {
+				// The clients' signature fetcher has the lines: it gets as far as the request.
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				_, err := built.signatures.FetchSignature(ctx, core.Provider{ToolLine: true, Address: "0x000000029ca703412a4823a3892cfaa63b20f9c9",
+					Endpoint:   "https://1111111111111111111111111111111111111111-3080.dstack-pha-usw8.phala.network",
+					SignerAddr: "0x3000000000000000000000000000000000000003"}, "abc")
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("signature of a tool line: %v", err)
+				}
+				if c, err := built.CleartextProviders(testLogger()); c == nil || err != nil {
+					t.Errorf("requests that are not sealed are not kept off the tool lines: %v", err)
+				}
+			}
+			if built.router == nil {
+				return
+			}
+			mu.Lock()
+			listings = nil
+			mu.Unlock()
+			built.router.WarmOnce(t.Context(), noEndpoints{})
+			mu.Lock()
+			defer mu.Unlock()
+			var asked string
+			for _, q := range listings {
+				if strings.Contains(q, "service_type=tool") {
+					asked += q
+				}
+			}
+			if v, _ := url.ParseQuery(asked); tc.asked != "" && v.Encode() != func() string { w, _ := url.ParseQuery(tc.asked); return w.Encode() }() || tc.asked == "" && asked != "" {
+				t.Errorf("warmer listed %q, want %q", asked, tc.asked)
+			}
+		})
+	}
+	t.Setenv("ZG_TEST_TEETOOL", "true")
+	if f := RegisterFlags(flag.NewFlagSet("t", flag.ContinueOnError), "ZG_TEST", ":0", route.DefaultRouterURL); !*f.toolLines {
+		t.Error("ZG_TEST_TEETOOL is not read")
 	}
 }
