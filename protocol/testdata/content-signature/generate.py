@@ -95,14 +95,14 @@ OPENAI_STREAM_FRAMES = [
 OPENAI_STREAM = case(
     "openai-stream",
     "A streamed chat completion, ending with the usage frame and [DONE]. The other spellings are CRLF "
-    "line ends with a comment and no space after `data:`, and the objects saved one per line.",
+    "line ends, and the objects saved one per line.",
     '{"model":"glm-5.3","stream":true,"messages":[{"role":"user","content":"打个招呼"}],"temperature":0.7}',
     "".join(f"data: {f}\n\n" for f in OPENAI_STREAM_FRAMES) + "data: [DONE]\n\n",
     same_request=[
         '{"temperature":0.70,"stream_options":{"include_usage":true},"stream":true,"model":"m","messages":[{"content":"打个招呼","role":"user"}]}',
     ],
     same_response=[
-        ": keep-alive\r\n\r\n" + "".join(f"data:{f}\r\n\r\n" for f in OPENAI_STREAM_FRAMES) + "data:[DONE]\r\n\r\n",
+        "".join(f"data: {f}\r\n\r\n" for f in OPENAI_STREAM_FRAMES) + "data: [DONE]\r\n\r\n",
         "\n".join(OPENAI_STREAM_FRAMES) + "\n",
     ],
 )
@@ -141,8 +141,8 @@ PING_WITH_MORE = case(
     "Two pings. The first says nothing once the router's trace is out, and is skipped. The second has "
     "content that an OpenAI client would show, and is hashed.",
     '{"model":"glm-5.3","stream":true,"messages":[{"role":"user","content":"1+1=?"}]}',
-    'data: {"type":"ping","x_0g_trace":{"request_id":"r3"}}\n\n'
-    'data: {"type":"ping","choices":[{"index":0,"delta":{"content":"2"}}]}\n\ndata: [DONE]\n\n',
+    'event: ping\ndata: {"type":"ping","x_0g_trace":{"request_id":"r3"}}\n\n'
+    'event: ping\ndata: {"type":"ping","choices":[{"index":0,"delta":{"content":"2"}}]}\n\n',
     same_response=[
         '{"choices":[{"delta":{"content":"2"},"index":0}],"type":"ping"}',
     ],

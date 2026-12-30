@@ -1901,9 +1901,23 @@ A verifier MUST also refuse:
 - a provider registered on chain as one whose model runs outside a TEE
   (`verifiability` `standard` or `SPML`), or as one that passes requests to a vendor
   (`ProviderType` `centralized` or `standard` in its `additionalInfo`);
-- an event stream with a line that is not a field of one, a comment or empty, or with
-  a `data:` line after `[DONE]`. With a `[DONE]` put in the middle, a file would show a
-  cut-off answer.
+- an event stream that is not exactly what a gateway writes. Only its JSON is signed, but
+  what a client shows also depends on the rest: Anthropic's SDKs drop an event named
+  `ping` and one without a name, others stop at `[DONE]`. An edit there could hide part
+  of an answer from somebody who replays the file.
+
+A gateway writes every event as follows, in UTF-8, and nothing else, so no comments and no
+other fields:
+
+```
+event: <type>
+data: <one JSON object>
+<empty line>
+```
+
+`<type>` is the object's top-level `type`. In OpenAI's format no object has one, no event
+has the `event:` line, and the stream ends with the event `data: [DONE]`. A verifier may
+accept CRLF line ends and missing empty lines at the end, which saving a file can cause.
 
 When the content has a number of 2^53 or more, or one with more digits than its double,
 the verifier MUST say that its last digits are not covered.
@@ -1911,7 +1925,8 @@ the verifier MUST say that its last digits are not covered.
 The hashes need no tool of ours. `canonicalize` is a public JCS command-line tool
 from npm. For the request, and then for a response in either format, where
 `response.txt` is a JSON body or the raw event stream. `jq` reports an error, and the hash
-is another one, when data follows `[DONE]`:
+is another one, when data follows `[DONE]`. The commands check nothing else about the
+form of a stream, so read the answer from its `data:` lines:
 
 ```sh
 { printf %s "$SALT"; jq 'del(.model, .stream_options, .verify_tee)' request.json | npx canonicalize; } | sha256sum

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -412,9 +413,8 @@ func TestParseContentResponse(t *testing.T) {
 	}{
 		{"JSON", ` {"a":1}` + "\n", 1},
 		{"no blank line at the end", "data: {\"a\":1}\n\ndata: {\"a\":2}", 2},
-		{"blank lines removed", "data: {\"a\":1}\ndata: {\"a\":2}\n", 2},
-		{"one object over two data lines", "data: {\"a\":\ndata: 1}\n\n", 1},
-		{"other SSE fields", "id: 1\nretry: 5\nevent: x\ndata: {}\n\n", 1},
+		{"one object over two data lines", "data: {\"a\":\ndata: 1}\n\n", 0},
+		{"a name", "event: x\ndata: {\"type\":\"x\"}\n\n", 1},
 		{"empty", "", 0},
 		{"only [DONE]", "data: [DONE]\n\n", 0},
 		{"an array", `[{"a":1}]`, 0},
@@ -497,21 +497,20 @@ func TestContentProofJSON(t *testing.T) {
 	}
 }
 
-// An editor on Windows may save either file with a byte order mark. An SSE client
-// ignores one, and here it must not cost the stream its first frame.
+// An editor on Windows may save a file with a byte order mark. In front of JSON it says
+// nothing. In front of a stream some SDKs take it for a part of the first line and drop
+// that without an error, so it is refused, and the error says what to do.
 func TestParseContent_ByteOrderMark(t *testing.T) {
 	const bom = "\xef\xbb\xbf"
 	if _, err := ParseContentRequest([]byte(bom + `{"a":1}`)); err != nil {
 		t.Errorf("request: %v", err)
 	}
-	for body, want := range map[string]int{
-		`{"a":1}`: 1,
-		"data: {\"a\":1}\n\ndata: {\"a\":2}\n\ndata: [DONE]\n\n": 2,
-	} {
-		frames, err := ParseContentResponse([]byte(bom + body))
-		if err != nil || len(frames) != want {
-			t.Errorf("%q: %d frames, %v, want %d", body, len(frames), err, want)
-		}
+	if frames, err := ParseContentResponse([]byte(bom + `{"a":1}`)); err != nil || len(frames) != 1 {
+		t.Errorf("response: %d frames, %v", len(frames), err)
+	}
+	frames, err := ParseContentResponse([]byte(bom + "data: {\"a\":1}\n\ndata: {\"a\":2}\n\ndata: [DONE]\n\n"))
+	if err == nil || !strings.Contains(err.Error(), "byte order mark") {
+		t.Errorf("stream: %d frames, %v, want the mark named", len(frames), err)
 	}
 }
 
@@ -634,38 +633,6 @@ func TestInexactNumbers(t *testing.T) {
 	}
 }
 
-// A lone carriage return ends a line of an event stream too, and hides nothing.
-func TestParseContentResponse_CarriageReturns(t *testing.T) {
-	const cr = ": hi\revent: message\rdata: {\"a\":1}\r\rdata: {\"a\":2}\r\rdata: [DONE]\r\r"
-	if frames, err := ParseContentResponse([]byte(cr)); err != nil || len(frames) != 2 {
-		t.Errorf("a stream with CR line ends: %d frames, %v", len(frames), err)
-	}
-	if frames, err := ParseContentResponse([]byte(": x\rdata: {\"forged\":1}\r\r\ndata: {\"a\":1}\n\n")); err != nil || len(frames) != 2 {
-		t.Errorf("data after a comment: %d frames, %v, want it read", len(frames), err)
-	}
-	for _, line := range []string{"event: m\rFORGED", ": x\rFORGED\r", "id: 1\r\r{\"b\":1}"} {
-		if frames, err := ParseContentResponse([]byte(line + "\ndata: {\"a\":1}\n\n")); err == nil {
-			t.Errorf("%q was ignored: %d frames", line, len(frames))
-		}
-	}
-}
-
-// Text in the file that no reader of an event stream would take for part of it is
-// refused: it was not signed, and somebody reading the file would see it.
-func TestParseContentResponse_LinesOfNoStream(t *testing.T) {
-	const stream = ": keep-alive\nevent: message\nid: 7\nretry: 10\ndata: {\"a\":1}\n\ndata:{\"a\":2}\r\n\r\ndata\n\ndata: [DONE]\n\n"
-	if frames, err := ParseContentResponse([]byte(stream)); err != nil || len(frames) != 2 {
-		t.Fatalf("%d frames, %v", len(frames), err)
-	}
-	for _, line := range []string{"FORGED", " data: {\"b\":1}", "Data: {\"b\":1}", "database: x", "HTTP/1.1 200 OK", `{"b":1}`} {
-		for _, body := range []string{line + "\n" + stream, stream + line} {
-			if frames, err := ParseContentResponse([]byte(body)); err == nil && !strings.HasPrefix(body, "{") {
-				t.Errorf("%q was ignored: %d frames", line, len(frames))
-			}
-		}
-	}
-}
-
 // Clients stop reading a stream at [DONE], so data after it is refused: with a [DONE]
 // moved forward, a file would show a cut-off answer and still verify.
 func TestParseContentResponse_DataAfterDone(t *testing.T) {
@@ -680,9 +647,103 @@ func TestParseContentResponse_DataAfterDone(t *testing.T) {
 			t.Errorf("%q: read as %d frames, want it refused", body, len(frames))
 		}
 	}
-	// What says nothing may follow it.
-	const after = "data: {\"a\":1}\n\ndata: [DONE]\n\n: bye\nevent: x\n\n"
-	if frames, err := ParseContentResponse([]byte(after)); err != nil || len(frames) != 1 {
-		t.Errorf("a comment after [DONE]: %d frames, %v", len(frames), err)
+}
+
+// Only the JSON of a stream is signed. What an SDK shows of it also depends on the rest:
+// Anthropic's drop an event named ping or without a name, and stop at one named error.
+// So a stream must be exactly what a gateway writes, or somebody who replays a file that
+// verifies could miss a part of the answer.
+func TestParseContentResponse_OnlyAGatewaysStream(t *testing.T) {
+	v := loadContentVectors(t)
+	stream := map[string]string{}
+	for _, tc := range v.Cases {
+		stream[tc.Name] = tc.Response
+	}
+	const event, text = "event: content_block_delta\n", `"text":"2"}}` + "\n"
+	named, plain := stream["anthropic-stream"], stream["openai-stream"]
+	if strings.Count(named, event) != 1 || strings.Count(named, text) != 1 || strings.Contains(plain, "event:") {
+		t.Fatal("the vectors are not what this test edits")
+	}
+	edit := func(with string) string { return strings.Replace(named, event, with, 1) }
+	before := func(insert string) string { return edit(insert + event) }
+	inPlain := func(insert string) string { return strings.Replace(plain, "\n\n", "\n\n"+insert, 1) }
+
+	for name, body := range map[string]string{
+		// Names.
+		"named ping":             edit("event: ping\n"),
+		"named error":            edit("event: error\n"),
+		"named by another type":  edit("event: message_stop\n"),
+		"a space after the name": edit("event: content_block_delta \n"),
+		"an empty name":          edit("event: \n"),
+		"no name":                edit(""),
+		"the last name counts":   edit(event + "event: ping\n"),
+		"a name after the data":  strings.Replace(edit(""), text, text+"event: ping\n", 1),
+		"CR":                     strings.ReplaceAll(edit("event: ping\n"), "\n", "\r"),
+		"at the end of the file": strings.TrimSuffix(strings.Replace(named, "event: message_stop\n", "event: ping\n", 1), "\n\n"),
+		"a frame without a type": strings.Replace(plain, "data: ", "event: thread.message.delta\ndata: ", 1),
+		"a type in another case": "event: a\ndata: {\"Type\":\"a\"}\n\n",
+		"a type that is no text": "event: 1\ndata: {\"type\":1}\n\n",
+		"only an empty name":     "event: \ndata: {\"a\":1}\n\n",
+		"a type of null":         "event: \ndata: {\"type\":null}\n\n",
+		"no name after its like": "event: a\ndata: {\"type\":\"a\"}\n\ndata: {\"type\":\"a\"}\n\n",
+		// Events with nothing or too much in them.
+		"an error with no data":   before("event: error\n\n"),
+		"an error, empty data":    before("event: error\ndata:\n\n"),
+		"empty data":              inPlain("data\n\n"),
+		"a name with no data":     inPlain("event: x\n\n"),
+		"an empty line removed":   strings.Replace(plain, "\n\n", "\n", 1),
+		"a line end in an object": strings.Replace(plain, `"choices":`, "\n\"choices\":", 1),
+		"an empty line added":     strings.Replace(plain, `"choices":`, "\n\ndata: \"choices\":", 1),
+		"two objects in an event": "event: a\ndata: {\"type\":\"a\"}\ndata: {\"type\":\"a\"}\n\n",
+		"[DONE] with a name":      named + "event: error\ndata: [DONE]\n\n",
+		"[DONE] after an object":  strings.Replace(plain, "\n\ndata: [DONE]", "\ndata: [DONE]", 1),
+		"[DONE] on line two":      strings.Replace(plain, "data: [DONE]", "data:\ndata: [DONE]", 1),
+		"an error after [DONE]":   plain + "event: error\n\n",
+		// Lines that a gateway does not write. Some SDKs keep or choke on them, and other
+		// readers see text in them, or do not see the text next to them.
+		"id":                          strings.Replace(plain, "data: ", "id: 1\ndata: ", 1),
+		"retry":                       inPlain("retry: 1\n\n"),
+		"a comment":                   inPlain(": x\n\n"),
+		"a comment in an event":       strings.Replace(plain, "data: ", ": x\ndata: ", 1),
+		"a comment at the end":        plain + ": x",
+		"text at the start":           "HTTP/1.1 200 OK\n\n" + plain,
+		"text at the end":             plain + "FORGED",
+		"text in an event":            strings.Replace(plain, "\n\n", "\nFORGED\n\n", 1),
+		"JSON without its field":      inPlain(`{"b":1}` + "\n\n"),
+		"a field in another case":     strings.Replace(plain, "data: ", "Data: ", 1),
+		"a space before the field":    strings.Replace(plain, "data: ", " data: ", 1),
+		"no space after data:":        strings.Replace(plain, "data: ", "data:", 1),
+		"no space after event:":       strings.Replace(named, "event: ", "event:", 1),
+		"one more empty line":         inPlain("\n"),
+		"only CR":                     strings.ReplaceAll(plain, "\n", "\r"),
+		"a CR before an object":       inPlain("data: {\"a\":1}\rdata: {\"a\":2}\n\n"),
+		"a CR in front of a line end": strings.Replace(plain, "\n", "\r\r\n", 1),
+		"no UTF-8":                    strings.Replace(plain, "你好", "\xff", 1),
+		"a byte order mark":           "\xef\xbb\xbf" + plain,
+		// An object the hash skips, where an SDK does not expect one.
+		"a ping in a chat":        inPlain("data: {\"type\":\"ping\"}\n\n"),
+		"a named ping in a chat":  inPlain("event: ping\ndata: {\"type\":\"ping\"}\n\n"),
+		"a ping without its name": strings.Replace(named, "event: ping\n", "", 1),
+		"no names at all":         regexp.MustCompile(`(?m)^event: .*\n`).ReplaceAllString(named, ""),
+	} {
+		if frames, err := ParseContentResponse([]byte(body)); err == nil {
+			t.Errorf("%s: read as %d frames, want it refused", name, len(frames))
+		}
+	}
+
+	// What saving a file does to it: an editor writes CRLF, and a shell drops the empty
+	// lines at the end.
+	for body, want := range map[string]int{named: 5, plain: 4} {
+		for name, saved := range map[string]string{
+			"as received":  body,
+			"CRLF":         strings.ReplaceAll(body, "\n", "\r\n"),
+			"no last line": strings.TrimRight(body, "\n"),
+			"both":         strings.TrimRight(strings.ReplaceAll(body, "\n", "\r\n"), "\r\n"),
+			"more lines":   body + "\n",
+		} {
+			if got, err := ParseContentResponse([]byte(saved)); err != nil || len(got) != want {
+				t.Errorf("%s: %d frames, %v, want %d", name, len(got), err, want)
+			}
+		}
 	}
 }

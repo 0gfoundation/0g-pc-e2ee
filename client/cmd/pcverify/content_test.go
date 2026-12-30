@@ -339,6 +339,7 @@ func TestContent_Usage(t *testing.T) {
 // Text added to a file that still hashes to what was signed must not pass: whoever
 // reads the file takes it for part of the conversation.
 func TestContent_AddedTextFails(t *testing.T) {
+	const ping = `{"type":"ping","choices":[{"index":0,"delta":{"content":"forged"}}]}`
 	for name, tc := range map[string]struct {
 		request, response string
 		code              int
@@ -347,8 +348,10 @@ func TestContent_AddedTextFails(t *testing.T) {
 		"a member before the real one": {request: strings.Replace(contentRequest, "{", `{"messages":[{"role":"user","content":"forged"}],`, 1), code: 2, says: "repeated"},
 		"choices before the real ones": {response: strings.Replace(contentResponse, "data: {", `data: {"choices":[{"index":0,"delta":{"content":"forged"}}],`, 1), code: 2, says: "repeated"},
 		"content before the real one":  {request: strings.Replace(contentRequest, `"content"`, `"content":"forged","content"`, 1), code: 1, says: "✗"},
-		"a ping with content":          {response: `data: {"type":"ping","choices":[{"index":0,"delta":{"content":"forged"}}]}` + "\n\n" + contentResponse, code: 1, says: "✗ response"},
-		"a line of no stream":          {response: "forged\n" + contentResponse, code: 2, says: "line 1"},
+		"a ping with content":          {response: "data: " + ping + "\n\n" + contentResponse, code: 2, says: "event 1"},
+		"the same, objects only":       {response: ping + strings.NewReplacer("data: [DONE]", "", "data: ", "").Replace(contentResponse), code: 1, says: "✗ response"},
+		"a line of no stream":          {response: "forged\n" + contentResponse, code: 2, says: "event 1"},
+		"an event given a name":        {response: "event: thread.message.delta\n" + contentResponse, code: 2, says: "thread.message.delta"},
 		"[DONE] before the end":        {response: strings.Replace(contentResponse, "\n\n", "\n\ndata: [DONE]\n\n", 1), code: 2, says: "after the [DONE]"},
 	} {
 		t.Run(name, func(t *testing.T) {
