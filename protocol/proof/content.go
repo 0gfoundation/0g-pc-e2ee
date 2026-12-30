@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
@@ -46,6 +49,8 @@ var (
 	// not match its signed hash. A wrong salt gives both.
 	ErrContentRequest  = errors.New("proof: the request does not match the signed hash")
 	ErrContentResponse = errors.New("proof: the response does not match the signed hash")
+	// ErrRepeatedMember refuses JSON in which an object names a member twice.
+	ErrRepeatedMember = errors.New("a member is repeated")
 )
 
 // ContentProof is the content signature the broker returns as `content_proof`
@@ -92,8 +97,9 @@ func NewContentResponseHasher(salt string) (*ContentResponseHasher, error) {
 }
 
 // Add adds the next response JSON: the whole body of a non-streaming response,
-// or one frame of a stream, in order. An Anthropic `ping` is skipped, because
-// SDKs drop it and the person never sees it.
+// or one frame of a stream, in order. Anthropic's {"type":"ping"} is skipped,
+// because SDKs drop it and the person never sees it. A ping that says anything else
+// is hashed like any other object: an OpenAI client would show its content.
 //
 // An error is kept: Sum returns it too, so a frame that could not be hashed
 // cannot be left out of a signature by mistake.
@@ -101,13 +107,13 @@ func (c *ContentResponseHasher) Add(frame map[string]json.RawMessage) error {
 	if c.err != nil {
 		return c.err
 	}
-	if isPing(frame) {
-		return nil
-	}
 	canonical, err := contentJSON(frame, contentResponseOmitted)
 	if err != nil {
 		c.err = fmt.Errorf("proof: content response: %w", err)
 		return c.err
+	}
+	if string(canonical) == `{"type":"ping"}` {
+		return nil
 	}
 	// The JCS form of an array is its elements' JCS forms, comma-separated, in
 	// brackets.
@@ -162,31 +168,106 @@ func contentJSON(obj map[string]json.RawMessage, omitted []string) ([]byte, erro
 			return nil, fmt.Errorf("carries the protocol field %q", f)
 		}
 	}
+	return wire.CanonicalJSON(hashedMembers(obj, omitted))
+}
+
+// hashedMembers is obj without its omitted members.
+func hashedMembers(obj map[string]json.RawMessage, omitted []string) map[string]json.RawMessage {
 	kept := make(map[string]json.RawMessage, len(obj))
-	for k, v := range obj {
-		kept[k] = v
-	}
+	maps.Copy(kept, obj)
 	for _, f := range omitted {
 		delete(kept, f)
 	}
-	return wire.CanonicalJSON(kept)
+	return kept
 }
 
-func isPing(frame map[string]json.RawMessage) bool {
-	var t string
-	return json.Unmarshal(frame["type"], &t) == nil && t == "ping"
+// InexactNumbers returns the numbers in the content that the hashes fix only to
+// about 16 digits, as the content writes them. JCS writes every number as a double,
+// so one with more digits hashes like its neighbours, and one of them can be put in
+// its place. A tool should name them beside a result that is good.
+func InexactNumbers(req map[string]json.RawMessage, resp []map[string]json.RawMessage) ([]string, error) {
+	objects := []map[string]json.RawMessage{hashedMembers(req, contentRequestOmitted)}
+	for _, frame := range resp {
+		objects = append(objects, hashedMembers(frame, contentResponseOmitted))
+	}
+	b, err := json.Marshal(objects) // keeps the digits
+	if err != nil {
+		return nil, fmt.Errorf("proof: content: %w", err)
+	}
+	var found []string
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	for {
+		token, err := dec.Token()
+		if err == io.EOF {
+			return found, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("proof: content: %w", err)
+		}
+		if n, ok := token.(json.Number); ok {
+			// From 2^53 up two whole numbers can be one double. Below it a number is
+			// at risk when it says more than its double does.
+			f, _ := n.Float64()
+			if math.Abs(f) >= 1<<53 || digits(n.String()) != digits(strconv.FormatFloat(f, 'e', -1, 64)) {
+				found = append(found, n.String())
+			}
+		}
+	}
+}
+
+// digits is the significant digits of number, a decimal one: 0.0120e5 gives 12.
+func digits(number string) string {
+	if i := strings.IndexAny(number, "eE"); i >= 0 {
+		number = number[:i]
+	}
+	number = strings.NewReplacer("-", "", ".", "").Replace(number)
+	return strings.Trim(number, "0")
 }
 
 // ParseContentRequest reads the request body a person sent.
+//
+// Like ParseContentResponse it refuses an object that names a member twice, with
+// ErrRepeatedMember. Readers disagree on which of the two counts, so such a file
+// could show one thing and verify as another.
 func ParseContentRequest(body []byte) (map[string]json.RawMessage, error) {
-	var req map[string]json.RawMessage
-	if err := json.Unmarshal(withoutBOM(body), &req); err != nil {
+	var raw json.RawMessage
+	if err := json.Unmarshal(withoutBOM(body), &raw); err != nil {
 		return nil, fmt.Errorf("proof: content request: %w", err)
 	}
-	if req == nil {
-		return nil, errors.New("proof: content request: not a JSON object")
+	req, err := decodeObject(raw)
+	if err != nil {
+		return nil, fmt.Errorf("proof: content request: %w", err)
 	}
 	return req, nil
+}
+
+// decodeObject decodes raw, one valid JSON value, as an object of members with
+// different names. Objects further in are checked when they are hashed: JCS refuses a
+// repeated name too, but a map has dropped the outermost ones by then.
+func decodeObject(raw []byte) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil {
+		return nil, err
+	} else if t != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	obj := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, _ := t.(string) // the decoder takes no other token here
+		if _, ok := obj[name]; ok {
+			return nil, fmt.Errorf("%w: %.40q", ErrRepeatedMember, name)
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		obj[name] = v
+	}
+	return obj, nil
 }
 
 // ParseContentResponse reads the response body a person received and returns its
@@ -194,22 +275,29 @@ func ParseContentRequest(body []byte) (map[string]json.RawMessage, error) {
 // or a stream's objects saved one after another without the event lines.
 //
 // From an event stream only the `data:` lines are read, as an SSE client does,
-// and the closing `[DONE]` is dropped.
+// and the closing `[DONE]` is dropped. The other fields and the comments of a stream
+// are not signed; a line that is none of these is refused.
 func ParseContentResponse(body []byte) ([]map[string]json.RawMessage, error) {
 	body = withoutBOM(body)
 	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
-		body = eventStreamData(body)
+		var err error
+		if body, err = eventStreamData(body); err != nil {
+			return nil, fmt.Errorf("proof: content response: %w", err)
+		}
 	}
 	var frames []map[string]json.RawMessage
 	for dec := json.NewDecoder(bytes.NewReader(body)); ; {
-		var frame map[string]json.RawMessage
-		if err := dec.Decode(&frame); err == io.EOF {
+		var raw json.RawMessage
+		err := dec.Decode(&raw)
+		if err == io.EOF {
 			break
-		} else if err != nil {
-			return nil, fmt.Errorf("proof: content response: JSON %d: %w", len(frames)+1, err)
 		}
-		if frame == nil {
-			return nil, fmt.Errorf("proof: content response: JSON %d is not an object", len(frames)+1)
+		var frame map[string]json.RawMessage
+		if err == nil {
+			frame, err = decodeObject(raw)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("proof: content response: JSON %d: %w", len(frames)+1, err)
 		}
 		frames = append(frames, frame)
 	}
@@ -227,16 +315,29 @@ func withoutBOM(body []byte) []byte {
 
 // eventStreamData returns the contents of an event stream's data lines, without
 // the closing [DONE].
-func eventStreamData(body []byte) []byte {
+func eventStreamData(body []byte) ([]byte, error) {
 	var data []byte
-	for line := range bytes.Lines(body) {
-		value, ok := bytes.CutPrefix(line, []byte("data:"))
-		if !ok || string(bytes.TrimSpace(value)) == "[DONE]" {
-			continue
+	// CRLF, LF and a lone CR each end a line.
+	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	body = bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
+	n := 0
+	for line := range bytes.SplitSeq(body, []byte("\n")) {
+		n++
+		field, value, _ := bytes.Cut(line, []byte(":"))
+		switch string(field) {
+		case "data":
+			if string(bytes.TrimSpace(value)) != "[DONE]" {
+				data = append(append(data, value...), '\n')
+			}
+		case "event", "id", "retry":
+		default:
+			// An empty field name is a comment, or without the colon an empty line.
+			if len(field) > 0 {
+				return nil, fmt.Errorf("line %d is not a line of an event stream", n)
+			}
 		}
-		data = append(append(data, value...), '\n')
 	}
-	return data
+	return data, nil
 }
 
 // Verify checks the content signature against the request and the response a
@@ -247,8 +348,9 @@ func eventStreamData(body []byte) []byte {
 // can say which part is wrong: ErrContentRequest, ErrContentResponse, ErrSigner.
 //
 // A nil error does not cover the members the scheme leaves out: `model` in either
-// half, `stream_options` and `verify_tee` in the request, `x_0g_trace` in the
-// response, and the whole of a `ping`. A tool must not present them as proven.
+// half, `stream_options` and `verify_tee` in the request, and `x_0g_trace` in the
+// response. Nor does it cover the last digits of what InexactNumbers returns. A tool
+// must not present them as proven.
 func (p ContentProof) Verify(salt string, req map[string]json.RawMessage, resp []map[string]json.RawMessage, expectedSigner string, recover RecoverFunc) error {
 	if recover == nil {
 		return errors.New("proof: no recover function supplied")

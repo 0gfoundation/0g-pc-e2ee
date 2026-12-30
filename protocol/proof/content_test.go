@@ -496,3 +496,154 @@ func TestParseContent_ByteOrderMark(t *testing.T) {
 		}
 	}
 }
+
+// Readers disagree on which of two members with one name counts, so a file that has
+// them can show one thing and verify as another.
+func TestParseContent_RepeatedMember(t *testing.T) {
+	for name, body := range map[string]string{
+		"forged first": `{"messages":"forged","messages":"real"}`,
+		"forged last":  `{"messages":"real","model":"m","messages":"forged"}`,
+		"left out":     `{"model":"a","model":"b"}`,
+		"escaped name": `{"messages":"forged","\u006dessages":"real"}`,
+		"same value":   `{"a":1,"a":1}`,
+	} {
+		if req, err := ParseContentRequest([]byte(body)); !errors.Is(err, ErrRepeatedMember) {
+			t.Errorf("request, %s: %v, %v", name, req, err)
+		}
+		for form, file := range map[string]string{
+			"body":    body,
+			"stream":  "data: {\"b\":1}\n\ndata: " + body + "\n\ndata: [DONE]\n\n",
+			"objects": "{\"b\":1}\n" + body + "\n",
+		} {
+			if resp, err := ParseContentResponse([]byte(file)); !errors.Is(err, ErrRepeatedMember) {
+				t.Errorf("response as %s, %s: %v, %v", form, name, resp, err)
+			}
+		}
+	}
+	// The same name in two objects is no repetition.
+	if _, err := ParseContentRequest([]byte(`{"a":{"b":1},"b":[{"a":1},{"a":2}]}`)); err != nil {
+		t.Error(err)
+	}
+	// Further in, what is hashed is refused then. What is left out proves nothing
+	// anyway, and the router writes some of it, which must not spoil a good proof.
+	v := loadContentVectors(t)
+	const twice = `[{"b":1,"c":2,"b":1}]`
+	if _, err := ContentRequestHash(v.Salt, contentRequest(t, `{"a":`+twice+`}`)); err == nil {
+		t.Error("a request with a repeated member further in was hashed")
+	}
+	if _, err := ContentResponseHash(v.Salt, contentResponse(t, `{"a":`+twice+`}`)); err == nil {
+		t.Error("a response with a repeated member further in was hashed")
+	}
+	if _, err := ContentRequestHash(v.Salt, contentRequest(t, `{"a":1,"model":`+twice+`,"stream_options":`+twice+`}`)); err != nil {
+		t.Error(err)
+	}
+	if _, err := ContentResponseHash(v.Salt, contentResponse(t, `{"a":1,"model":`+twice+`,"x_0g_trace":`+twice+`}`)); err != nil {
+		t.Error(err)
+	}
+}
+
+// A file that was cut off, or has something after its JSON, is not read as whole.
+func TestParseContent_Incomplete(t *testing.T) {
+	for _, body := range []string{`{`, `{"a"`, `{"a":`, `{"a":1`, `{"a":1,`, `{"a":1,}`, `{"a":[1}`, `{"a" 1}`, `{"a":1 "b":2}`, `{1:2}`, `[{"a":1}]`, `null`, `"a"`} {
+		if req, err := ParseContentRequest([]byte(body)); err == nil {
+			t.Errorf("request %s: %v", body, req)
+		}
+		if resp, err := ParseContentResponse([]byte("data: {\"b\":1}\n\ndata: " + body + "\n\n")); err == nil {
+			t.Errorf("response %s: %v", body, resp)
+		}
+	}
+	for _, body := range []string{`{"a":1} x`, `{"a":1}{"b":2}`, `{"a":1}]`} {
+		if req, err := ParseContentRequest([]byte(body)); err == nil {
+			t.Errorf("request %s: %v", body, req)
+		}
+	}
+}
+
+// Only a ping that says nothing is skipped. An OpenAI client shows the content of an
+// object whatever its `type`, so one with more in it is hashed like any other.
+func TestContentPingWithMoreInIt(t *testing.T) {
+	v := loadContentVectors(t)
+	hash := func(body string) [32]byte {
+		h, err := ContentResponseHash(v.Salt, contentResponse(t, body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := hash(`{"a":1}`)
+	for _, ping := range []string{
+		`{"type":"ping"}`, `{ "type" : "\u0070ing" }`,
+		`{"type":"ping","model":"m","x_0g_trace":{"a":1}}`, // what the router may add
+	} {
+		if hash(ping+`{"a":1}`) != base {
+			t.Errorf("%s changed the hash", ping)
+		}
+	}
+	for _, not := range []string{
+		`{"type":"ping","choices":[{"index":0,"delta":{"content":"forged"}}]}`,
+		`{"type":"ping","x":null}`, `{"type":"Ping"}`, `{"type":["ping"]}`,
+	} {
+		if hash(not+`{"a":1}`) == base {
+			t.Errorf("%s was left out of the hash", not)
+		}
+	}
+}
+
+// Which numbers a changed digit could go unseen in: those of 2^53 or more, and those
+// that say more than the double they are hashed as.
+func TestInexactNumbers(t *testing.T) {
+	parse := func(numbers string) (map[string]json.RawMessage, []map[string]json.RawMessage) {
+		return contentRequest(t, `{"b":[{"c":[`+numbers+`]}],"a":"9007199254740993"}`), contentResponse(t, `{"d":[`+numbers+`]}`)
+	}
+	for _, n := range []string{"9007199254740992", "9007199254740993", "-1234567890123456789", "1e20", "123456789012345.678",
+		"0.12345678901234567891", "0.10000000000000000001", "333333333.33333329", "1e-400"} {
+		if got, err := InexactNumbers(parse("1," + n)); err != nil || len(got) != 2 || got[0] != n || got[1] != n {
+			t.Errorf("%s: %v, %v, want it once for each file", n, got, err)
+		}
+	}
+	exact := "0, -0, 0.0, 0e5, 1.0, 100, 1E+2, 0.70, 007e0, 9007199254740991, -9007199254740991, 0.30000000000000004, -0.000001234, 1.767e9, 5e-324, 1234567890.1234567"
+	if got, err := InexactNumbers(parse(strings.Replace(exact, "007e0", "7e0", 1))); err != nil || len(got) != 0 {
+		t.Errorf("%v, %v, want none", got, err)
+	}
+	// Left out of the hashes altogether, which is said elsewhere.
+	req, resp := parse("1")
+	for _, name := range []string{"model", "stream_options", "verify_tee"} {
+		req[name] = json.RawMessage("9007199254740993")
+	}
+	resp[0]["model"], resp[0]["x_0g_trace"] = json.RawMessage("9007199254740993"), json.RawMessage(`{"a":9007199254740993}`)
+	if got, err := InexactNumbers(req, resp); err != nil || len(got) != 0 {
+		t.Errorf("%v, %v, want none from the members left out", got, err)
+	}
+}
+
+// A lone carriage return ends a line of an event stream too, and hides nothing.
+func TestParseContentResponse_CarriageReturns(t *testing.T) {
+	const cr = ": hi\revent: message\rdata: {\"a\":1}\r\rdata: {\"a\":2}\r\rdata: [DONE]\r\r"
+	if frames, err := ParseContentResponse([]byte(cr)); err != nil || len(frames) != 2 {
+		t.Errorf("a stream with CR line ends: %d frames, %v", len(frames), err)
+	}
+	if frames, err := ParseContentResponse([]byte(": x\rdata: {\"forged\":1}\r\r\ndata: {\"a\":1}\n\n")); err != nil || len(frames) != 2 {
+		t.Errorf("data after a comment: %d frames, %v, want it read", len(frames), err)
+	}
+	for _, line := range []string{"event: m\rFORGED", ": x\rFORGED\r", "id: 1\r\r{\"b\":1}"} {
+		if frames, err := ParseContentResponse([]byte(line + "\ndata: {\"a\":1}\n\n")); err == nil {
+			t.Errorf("%q was ignored: %d frames", line, len(frames))
+		}
+	}
+}
+
+// Text in the file that no reader of an event stream would take for part of it is
+// refused: it was not signed, and somebody reading the file would see it.
+func TestParseContentResponse_LinesOfNoStream(t *testing.T) {
+	const stream = ": keep-alive\nevent: message\nid: 7\nretry: 10\ndata: {\"a\":1}\n\ndata:{\"a\":2}\r\n\r\ndata\n\ndata: [DONE]\n\n"
+	if frames, err := ParseContentResponse([]byte(stream)); err != nil || len(frames) != 2 {
+		t.Fatalf("%d frames, %v", len(frames), err)
+	}
+	for _, line := range []string{"FORGED", " data: {\"b\":1}", "Data: {\"b\":1}", "database: x", "HTTP/1.1 200 OK", `{"b":1}`} {
+		for _, body := range []string{line + "\n" + stream, stream + line} {
+			if frames, err := ParseContentResponse([]byte(body)); err == nil && !strings.HasPrefix(body, "{") {
+				t.Errorf("%q was ignored: %d frames", line, len(frames))
+			}
+		}
+	}
+}

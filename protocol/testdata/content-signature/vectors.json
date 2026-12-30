@@ -79,6 +79,23 @@
       "signature": "0x0ba3636e491ee3547d43d0ee5c004f88d374622e3286fa25a5a28507239d21db4db66cec080f6141a48a370eaab800f18245a689c7c2620e510d9c6bf0565bc71c"
     },
     {
+      "name": "ping-with-more",
+      "description": "Two pings. The first says nothing once the router's trace is out, and is skipped. The second has content that an OpenAI client would show, and is hashed.",
+      "request": "{\"model\":\"glm-5.3\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"1+1=?\"}]}",
+      "same_request": [],
+      "response": "data: {\"type\":\"ping\",\"x_0g_trace\":{\"request_id\":\"r3\"}}\n\ndata: {\"type\":\"ping\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"2\"}}]}\n\ndata: [DONE]\n\n",
+      "same_response": [
+        "{\"choices\":[{\"delta\":{\"content\":\"2\"},\"index\":0}],\"type\":\"ping\"}"
+      ],
+      "jq": true,
+      "request_canonical": "{\"messages\":[{\"content\":\"1+1=?\",\"role\":\"user\"}],\"stream\":true}",
+      "request_hash": "7c434f0cb4ac4cc80ce1c42bc4aac78b4c6ce08230c51b3cedb36188ef90bad6",
+      "response_canonical": "[{\"choices\":[{\"delta\":{\"content\":\"2\"},\"index\":0}],\"type\":\"ping\"}]",
+      "response_hash": "a7ff50d377a3662ed5fbed3a49c48b55907861162198b4ab2945e63132205f02",
+      "text": "zg-sig-v1/content:7c434f0cb4ac4cc80ce1c42bc4aac78b4c6ce08230c51b3cedb36188ef90bad6:a7ff50d377a3662ed5fbed3a49c48b55907861162198b4ab2945e63132205f02",
+      "signature": "0x5b85a172f3716453c6861631d2900e762201bd5095b1cc94d2b3cf95cf1929ed7b8fae2be3e83c3a98350a44a2ecd694de97d69c9168d9f14ef27251c013470d1b"
+    },
+    {
       "name": "json-forms",
       "description": "Numbers and strings whose JCS form differs from the text sent: integers beyond 2^53, 1.0, -0 and exponents take the ECMAScript form, only the required escapes remain, and names sort by UTF-16 code unit. jq writes 1e-7 and some of the others differently, so the jq-only commands do not apply.",
       "request": "{\"model\":\"glm-5.3\",\"seed\":9007199254740993,\"temperature\":1.0,\"top_p\":1e-7,\"presence_penalty\":-0.0,\"max_tokens\":1E+2,\"messages\":[{\"role\":\"user\",\"content\":\"<a href=\\\"\\u002f\\\">\\u00e9 \\ud83d\\ude00 \\u2028 \\u0007</a> & \\/\"}],\"metadata\":{\"\ue000\":1,\"\ud83d\ude00\":2,\"b\":[],\"a\":{}}}",
