@@ -69,3 +69,16 @@ func TestTeeTLSComposeUsesEmptyScope(t *testing.T) {
 		t.Fatalf("unexpected TeeTLS lookup: %+v", v)
 	}
 }
+
+func TestToolComposeUsesItsKindAndEmptyScope(t *testing.T) {
+	p, err := NewProviders("staging", "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := p.CheckToolCompose(t.Context(), digest32("a1"))
+	// Computed apart from this package, as TestTeeTLSComposeUsesEmptyScope's, for kind 5.
+	const want = "dab3997a92a13245a957f7934d988a74fc29dbdcdec31ba82508a262169dafa8"
+	if v.Outcome != Unknown || hex.EncodeToString(v.RecordID[:]) != want {
+		t.Fatalf("unexpected tool lookup: %+v", v)
+	}
+}

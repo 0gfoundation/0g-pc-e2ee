@@ -22,6 +22,7 @@ import (
 	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/evidence"
+	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
 	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/crypto"
@@ -404,7 +405,7 @@ func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) 
 	if os.verdict != VerdictPass {
 		return upstream(0, refusal(fmt.Errorf("TeeTLS OS image not approved: %s", os.verdict)))
 	}
-	facts.record.teeTLS = true
+	facts.record.kind = registry.KindProviderTeeTLSCompose
 	return r.refuseProvider(ctx, l.Address, facts)
 }
 
@@ -465,7 +466,7 @@ func (r *Router) lineStatus(l *teeLine, refresh bool) (bool, cleartextVerdict) {
 	if fresh {
 		l.quoteUnavailable = false
 		record, runtime = q.facts.record, q.facts.runtime
-		record.teeTLS = true
+		record.kind = registry.KindProviderTeeTLSCompose
 		if record.observed != l.record.observed {
 			l.passedAt = time.Time{}
 		}

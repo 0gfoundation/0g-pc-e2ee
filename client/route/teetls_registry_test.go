@@ -46,7 +46,7 @@ func (f *fakeTeeRecords) CheckTeeTLSCompose(_ context.Context, hash [32]byte) re
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls.Add(1)
-	f.asked = append(f.asked, recordKey{teeTLS: true, hash: hash})
+	f.asked = append(f.asked, recordKey{kind: registry.KindProviderTeeTLSCompose, hash: hash})
 	return f.answer
 }
 
@@ -74,7 +74,7 @@ func TestTeeComposeScopeIsolation(t *testing.T) {
 				t.Fatal("wrong TeeTLS verdict")
 			}
 			f := facts.record
-			f.teeTLS = true
+			f.kind = registry.KindProviderTeeTLSCompose
 			id := registry.RecordID(4, registry.PlatformDstack, f.hash, nil)
 			for _, addr := range []string{l.Address, slAddr("00000001", 99)} {
 				v := r.judgeRecord(addr, f, false)
@@ -135,7 +135,7 @@ func TestTeeRegistryEnforce(t *testing.T) {
 			}
 			if tc.os.Outcome == registry.Approved {
 
-				if rec.calls.Load() != 1 || rec.asked[0] != (recordKey{teeTLS: true, hash: q.facts.record.hash}) {
+				if rec.calls.Load() != 1 || rec.asked[0] != (recordKey{kind: registry.KindProviderTeeTLSCompose, hash: q.facts.record.hash}) {
 					t.Fatalf("compose keys %v", rec.asked)
 				}
 			}
