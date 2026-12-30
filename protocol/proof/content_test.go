@@ -1,6 +1,7 @@
 package proof
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/gowebpki/jcs"
 )
@@ -112,7 +114,9 @@ func TestContentVectors(t *testing.T) {
 }
 
 // canonicalizeEnv makes this test binary act as the `canonicalize` command: it
-// writes the JCS form of its standard input.
+// writes the JCS form of its standard input. The real one (5.1.0) decodes every chunk
+// it reads by itself, so a character of several bytes between two chunks is lost and
+// the hash is wrong, without an error. Here such a character is an error at any size.
 const canonicalizeEnv = "PROOF_TEST_CANONICALIZE"
 
 func TestMain(m *testing.M) {
@@ -120,6 +124,9 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	in, err := io.ReadAll(os.Stdin)
+	if err == nil && bytes.ContainsFunc(in, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		err = errors.New("canonicalize got a character outside ASCII, which it may break")
+	}
 	if err == nil {
 		in, err = jcs.Transform(in)
 	}
