@@ -1217,6 +1217,11 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 		outcome = UpstreamUndecodable
 		return nil, retry, c.unusableErr(resp.Header, fmt.Errorf("open response: %w", openErr(c.bindsResponse(provider), err)))
 	}
+	proofID, err := contentProofID(ctx, provider, resp.Header)
+	if err != nil {
+		outcome = UpstreamUnverifiable
+		return nil, false, c.unusableErr(resp.Header, err)
+	}
 	// Response-signature verification (hop 11), fail-closed. A response that
 	// opened but fails the §8 signature is an integrity/authenticity failure of
 	// this provider — terminal, not a fall-back to another candidate (which would
@@ -1226,11 +1231,6 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 			outcome = verifyOutcome(parent, ctx, vo)
 			return nil, false, unfinishedIf(outcome == UpstreamCanceled, c.unusableErr(resp.Header, err))
 		}
-	}
-	proofID, err := contentProofID(ctx, provider, resp.Header)
-	if err != nil {
-		outcome = UpstreamUnverifiable
-		return nil, false, c.unusableErr(resp.Header, err)
 	}
 	// Surface this response's ZG-Res-Key handle (and header block) to a caller that
 	// asked for it (WithResponseMeta), so a front end can re-expose the handle for

@@ -424,7 +424,7 @@ func TestContentProof_NoIDNoAnswer(t *testing.T) {
 				p := e.provider()
 				tc.set(e, &p)
 				got, meta, err := call(t, proofClient(p), core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
-				if err == nil || len(got) != 0 || meta.ContentProofID != "" {
+				if !errors.Is(err, core.ErrContentProofMissing) || len(got) != 0 || meta.ContentProofID != "" {
 					t.Fatalf("err %v, %d frames, ID %q", err, len(got), meta.ContentProofID)
 				}
 			})
@@ -454,4 +454,33 @@ func TestContentProof_RefusedByAClientThatCannot(t *testing.T) {
 	if _, _, err := call(t, images, core.WithContentProof(context.Background(), newSalt(t)), req); err == nil || !strings.Contains(err.Error(), "content proof") {
 		t.Fatalf("images: %v", err)
 	}
+}
+
+// A call that asks for a proof is never handed back as one that may go out in the
+// clear, whatever its front end permitted.
+func TestContentProof_NoLeaveForPlaintext(t *testing.T) {
+	c := core.NewWithResolver(noCandidates{}, core.WithResponseVerification(httpFetcher{hc: http.DefaultClient}, sig.Recover))
+	permitted := core.WithPlaintextPermitted(context.Background())
+	for _, stream := range []bool{false, true} {
+		if _, _, err := call(t, c, permitted, chatReq(stream)); !errors.Is(err, core.ErrNoEncryptedProvider) {
+			t.Fatalf("stream=%v: %v without a proof, want ErrNoEncryptedProvider", stream, err)
+		}
+		ctx := core.WithContentProof(permitted, newSalt(t))
+		if _, _, err := call(t, c, ctx, chatReq(stream)); err == nil || errors.Is(err, core.ErrNoEncryptedProvider) {
+			t.Errorf("stream=%v: %v", stream, err)
+		}
+		if err := c.Sealable(ctx, chatReq(stream)); err == nil || errors.Is(err, core.ErrNoEncryptedProvider) {
+			t.Errorf("stream=%v: Sealable: %v", stream, err)
+		}
+	}
+}
+
+type noCandidates struct{}
+
+func (noCandidates) Resolve(context.Context, endpoint.Endpoint, wire.Request) (core.Candidates, error) {
+	return noCandidates{}, nil
+}
+func (noCandidates) Len() int { return 0 }
+func (noCandidates) Provider(context.Context, int) (core.Provider, error) {
+	return core.Provider{}, errors.New("unused")
 }

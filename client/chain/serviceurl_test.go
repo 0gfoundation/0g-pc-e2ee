@@ -139,3 +139,28 @@ func TestOnChainRegistry_ServiceInfo(t *testing.T) {
 		t.Errorf("got (%s, %v), want (%s, true)", info.Signer, info.Acknowledged, signer)
 	}
 }
+
+// additionalInfo is written by the provider: what it does not say, or says in another
+// form, leaves the type empty and the rest of the lookup whole.
+func TestServiceInfo_ProviderType(t *testing.T) {
+	const signer = "0x99887766554433221100ffeeddccbbaa99887766"
+	for additional, want := range map[string]string{
+		`{"ImageName":"broker","ProviderType":"centralized","TargetSeparated":true}`: "centralized",
+		`{"ProviderType":"standard"}`: "standard",
+		`{"ImageName":"broker"}`:      "",
+		`{"ProviderType":7}`:          "",
+		`{"x":`:                       "",
+		"":                            "",
+	} {
+		raw := encodeService("0xaabbccddeeff00112233445566778899aabbccdd", "chatbot", "https://p.example", "m", "TeeML", additional, 1, 2, 3, signer, true)
+		info, err := decodeServiceInfoAt(raw, 32)
+		if err != nil || info.ProviderType != want || info.Verifiability != "TeeML" || !info.Acknowledged {
+			t.Errorf("%q: %+v, %v, want the type %q", additional, info, err, want)
+		}
+	}
+	for v, want := range map[string]bool{"centralized": true, " Standard ": true, "decentralized": false, "spml": false, "": false} {
+		if ForwardsToVendor(v) != want {
+			t.Errorf("ForwardsToVendor(%q) = %v", v, !want)
+		}
+	}
+}

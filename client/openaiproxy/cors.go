@@ -177,8 +177,9 @@ const corsMaxAge = "43200"
 // (passthroughResponseHeaders) plus the headers the proxy originates itself —
 // among them ZG-Res-Key, which setResKey surfaces separately; X-Provider, which
 // setProvider emits from the client's own routing pin rather than forwarding the
-// router's same-named claim; HeaderProofID; and HeaderGatewayInstance, which StampInstance sets when the
-// gateway is configured to identify its replica.
+// router's same-named claim; HeaderProofID; headerShouldRetry, which an SDK in a browser
+// obeys too; and HeaderGatewayInstance, which StampInstance sets when the gateway is
+// configured to identify its replica.
 // Deriving it instead of restating it is what keeps the two from drifting: a
 // header added to the passthrough set becomes readable by browser JS
 // automatically, and one removed stops being advertised. Without this, fetch()
@@ -191,7 +192,7 @@ const corsMaxAge = "43200"
 // the response does not carry is a no-op, and making the advertisement depend on
 // the toggle would put a deployment flag into the CORS answer for no gain.
 var corsExposeHeaders = strings.Join(append(
-	[]string{headerResKey, headerProvider, HeaderProofID, HeaderGatewayInstance, HeaderE2EE,
+	[]string{headerResKey, headerProvider, HeaderProofID, headerShouldRetry, HeaderGatewayInstance, HeaderE2EE,
 		HeaderEncryptedTransitStatus, HeaderEncryptedTransitReason,
 		HeaderAutoTask, HeaderAutoTier, HeaderAutoModel, HeaderAutoClassifierE2EE}, passthroughResponseHeaders...), ", ")
 

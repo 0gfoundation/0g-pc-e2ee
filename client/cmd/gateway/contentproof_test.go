@@ -591,6 +591,10 @@ func TestContentProof_TheProviderReturnsNone(t *testing.T) {
 			if id := resp.Header.Get(openaiproxy.HeaderProofID); id != "" {
 				t.Errorf("buffered: an answer without a proof has the ID %q", id)
 			}
+			// It ran and may have been charged, so an SDK must not send it again.
+			if got := resp.Header.Get("X-Should-Retry"); got != "false" {
+				t.Errorf("buffered: X-Should-Retry = %q", got)
+			}
 
 			resp, body = rig.post(t, path, proofBody(sealedModel, true), nil)
 			if resp.StatusCode != http.StatusOK || !strings.Contains(body, openaiproxy.ErrCodeProofMissing) {
@@ -640,6 +644,39 @@ func TestContentProof_Auto(t *testing.T) {
 			t.Fatalf("%d %s, want the first refusal", resp.StatusCode, got)
 		}
 		onlyPreviews(t, rig)
+	})
+}
+
+// What the auto layer does before the sealed handler sees the request: it previews it,
+// and writes its body anew.
+func TestContentProof_AutoBody(t *testing.T) {
+	t.Run("a caller's salt does not reach the router", func(t *testing.T) {
+		salt := strings.Repeat("ab", 32)
+		for _, model := range []string{"0g/auto", sealedModel} {
+			rig := newProofRig(t, proofOptions{})
+			body := strings.Replace(proofBody(model, false), "{", `{"_proof":"`+salt+`",`, 1)
+			if resp, got := rig.post(t, endpoint.Chat.Path, body, nil); resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("%s: %d %s", model, resp.StatusCode, got)
+			}
+			for _, r := range rig.router.requests() {
+				if strings.Contains(r, salt) {
+					t.Errorf("%s: the router was sent %s", model, r)
+				}
+			}
+		}
+	})
+	t.Run("a repeated field is refused", func(t *testing.T) {
+		for _, model := range []string{"0g/auto", sealedModel} {
+			rig := newProofRig(t, proofOptions{})
+			body := strings.Replace(proofBody(model, false), "{", `{"messages":[],`, 1)
+			resp, got := rig.post(t, endpoint.Chat.Path, body, nil)
+			if resp.StatusCode != http.StatusBadRequest || proofErrorCode(t, got) != openaiproxy.ErrCodeProofUnavailable {
+				t.Errorf("%s: %d %s", model, resp.StatusCode, got)
+			}
+			if seen := rig.router.requests(); len(seen) != 0 {
+				t.Errorf("%s: the router was sent %s", model, seen)
+			}
+		}
 	})
 }
 

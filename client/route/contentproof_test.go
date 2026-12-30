@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/0gfoundation/0g-pc-e2ee/client/chain"
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/attest"
@@ -118,5 +119,28 @@ func TestProviderCarriesContentProof(t *testing.T) {
 	r.contentProof.observe(testProviderAddr, true)
 	if p, f := read(); !p.ContentProof || !f.ContentProof {
 		t.Fatalf("ContentProof: preview %v, provider %v, want both", p.ContentProof, f.ContentProof)
+	}
+}
+
+// A provider that passes requests to a vendor must not sign content (SPEC §8.3), and
+// pcverify fails what it signs. One that offers it anyway is not asked.
+func TestWarmer_NoContentProofFromAForwarder(t *testing.T) {
+	var features atomic.Value
+	features.Store([]string{wire.FeatureContentProof, wire.FeatureResponseBind})
+	srv := quoteServer(t, &features)
+	r := New(srv.URL, WithQuoteVerification(qvVerifier(t), discardLogger()), WithContentProofs(), WithResponseBinding())
+	info := chain.ServiceInfo{URL: srv.URL, Signer: qvSignerStr, Acknowledged: true, Verifiability: "TeeML"}
+	for _, tc := range []struct {
+		providerType string
+		want         bool
+	}{{"", true}, {chain.ProviderTypeCentralized, false}, {"", true}, {chain.ProviderTypeStandard, false}} {
+		info.ProviderType = tc.providerType
+		r.warmProvider(context.Background(), "0xa", info, true)
+		if got := r.offersContentProof("0xa"); got != tc.want {
+			t.Errorf("registered as %q: offered %v, want %v", tc.providerType, got, tc.want)
+		}
+		if !r.bindsResponse("0xa") {
+			t.Errorf("registered as %q: the response binding is off", tc.providerType)
+		}
 	}
 }

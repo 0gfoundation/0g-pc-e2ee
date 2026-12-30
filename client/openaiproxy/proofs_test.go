@@ -1,7 +1,9 @@
 package openaiproxy
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/client/sig"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
@@ -157,6 +161,7 @@ func TestProof_RequestsThatCannotHaveOne(t *testing.T) {
 		{"0G tool beside a function", endpoint.Chat, `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f"}},{"type":"0g:web_search"}]}`},
 		{"0G tool, messages", endpoint.Anthropic, `{"model":"m","max_tokens":9,"messages":[],"tools":[{"type":"0g:web_search"}]}`},
 		{"tool_addition", endpoint.Anthropic, toolAddition},
+		{"a repeated field", endpoint.Chat, `{"model":"m","messages":[],"messages":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec, res := serveProof(t, tc.ep, ProofContent, tc.body)
@@ -272,7 +277,52 @@ func TestProof_CORS(t *testing.T) {
 	get.Header.Set("Origin", "https://example.com")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, get)
-	if got := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, HeaderProofID) {
-		t.Errorf("Expose-Headers %q", got)
+	// The second tells an SDK, in a browser too, not to send again a request that ran.
+	for _, name := range []string{HeaderProofID, headerShouldRetry} {
+		if got := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, name) {
+			t.Errorf("Expose-Headers %q lacks %s", got, name)
+		}
 	}
+}
+
+// The sealed handler keeps a request for a proof out of the clear by itself, for a mux
+// whose guard or cleartext handler does not.
+func TestProof_NotInTheClearWithoutTheGuard(t *testing.T) {
+	const urlImage = `{"model":"m","prompt":"a cat","response_format":"url"}`
+	for _, tc := range []struct {
+		name, transit string
+		ep            endpoint.Endpoint
+		body          string
+	}{
+		{"off", "off", endpoint.Chat, transitChat},
+		{"no provider to seal to", "preferred", endpoint.Chat, transitChat},
+		{"an image asked for as a URL", "preferred", endpoint.Image, urlImage},
+	} {
+		ct := &cleartextRecorder{}
+		mux := http.NewServeMux()
+		Register(mux, tc.ep, core.NewWithResolver(&transitResolver{}, core.WithEndpoint(tc.ep), core.WithResponseVerification(noSignatures{}, sig.Recover)), WithCleartext(ct))
+		send := func(proof string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, tc.ep.Path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer sk-test")
+			req.Header.Set(HeaderEncryptedTransit, tc.transit)
+			if proof != "" {
+				req.Header.Set(HeaderProof, proof)
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			return rec
+		}
+		if rec := send(ProofContent); ct.hit || rec.Code < 400 {
+			t.Errorf("%s: %d, sent in the clear %v", tc.name, rec.Code, ct.hit)
+		}
+		if send(""); !ct.hit {
+			t.Errorf("%s: the same request without the header did not go out in the clear", tc.name)
+		}
+	}
+}
+
+type noSignatures struct{}
+
+func (noSignatures) FetchSignature(context.Context, core.Provider, string) (proof.ChatSignature, error) {
+	return proof.ChatSignature{}, errors.New("unused")
 }

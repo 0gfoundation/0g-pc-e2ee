@@ -9,6 +9,7 @@ import (
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
+	"github.com/0gfoundation/0g-pc-e2ee/protocol/proof"
 	"github.com/0gfoundation/0g-pc-e2ee/protocol/wire"
 )
 
@@ -98,24 +99,31 @@ func ProofGuard(enabled bool, next http.Handler) http.Handler {
 			refuseProof(w, r, http.StatusNotImplemented, ErrCodeProofNotEnabled,
 				"Content proofs are not enabled here. Remove the header "+HeaderProof+" to send this request without one.")
 			return
-		case !provable(r):
-			refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable, fmt.Sprintf(
-				"%s: %s works only on POST %s and POST %s.", HeaderProof, ProofContent, endpoint.Chat.Path, endpoint.Anthropic.Path))
-			return
 		}
-		transit := callerTransit(r)
-		if transit == core.TransitOff {
-			refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable, fmt.Sprintf(
-				"%s: %s needs an encrypted request, and %s: %s asks for an unencrypted one.",
-				HeaderProof, ProofContent, HeaderEncryptedTransit, core.TransitOff))
+		if msg := unprovable(r, provable(r)); msg != "" {
+			refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable, msg)
 			return
 		}
 		// A value that is none of the three is left for the router to refuse.
-		if transit != "" || r.Header.Get(HeaderEncryptedTransit) == "" {
+		if transit := callerTransit(r); transit != "" || r.Header.Get(HeaderEncryptedTransit) == "" {
 			r.Header.Set(HeaderEncryptedTransit, core.TransitRequired)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// unprovable is why r, a request for a content proof, cannot have one whatever its
+// body says, or "". surface is whether its surface has content proofs at all.
+func unprovable(r *http.Request, surface bool) string {
+	switch {
+	case !surface:
+		return fmt.Sprintf("%s: %s works only on POST %s and POST %s.",
+			HeaderProof, ProofContent, endpoint.Chat.Path, endpoint.Anthropic.Path)
+	case callerTransit(r) == core.TransitOff:
+		return fmt.Sprintf("%s: %s needs an encrypted request, and %s: %s asks for an unencrypted one.",
+			HeaderProof, ProofContent, HeaderEncryptedTransit, core.TransitOff)
+	}
+	return ""
 }
 
 // provable reports whether r is a request a content proof can be made for: the POST
@@ -145,6 +153,33 @@ func RefuseProofInClear(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// RefuseProofBody answers r and returns true when its body, decoded as req, rules
+// itself out: it sets the field only this proxy may set, or it asks for a proof that
+// nobody could check. The sealed handler calls it, and so must anything ahead of it
+// that previews the request or writes its body anew: the first would show the router
+// a salt of the caller's own, and the second hides a repeated member.
+func RefuseProofBody(w http.ResponseWriter, r *http.Request, req wire.Request, body []byte) bool {
+	if _, ok := req[fieldProof]; ok {
+		writeGatewayError(w, http.StatusBadRequest, fmt.Sprintf(
+			"field %q is reserved; ask for a content proof with the header %s: %s", fieldProof, HeaderProof, ProofContent))
+		return true
+	}
+	if want, _ := proofRequested(r.Header); !want {
+		return false
+	}
+	// The caller's copy is read this way when it is checked. What only the hashing
+	// refuses, such as a name repeated further in, reaches the enclave as it was sent
+	// and is refused there: hashing here would cost far more than the parse, before
+	// anybody has looked at the caller's key.
+	_, err := proof.ParseContentRequest(body)
+	if err == nil {
+		return false
+	}
+	refuseProof(w, r, http.StatusBadRequest, ErrCodeProofUnavailable,
+		"This request cannot have a content proof, since nobody could check its JSON against one: "+err.Error()+".")
+	return true
 }
 
 // refuseProof answers r with a proof error, without reading what is left of its body.

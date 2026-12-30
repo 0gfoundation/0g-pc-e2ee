@@ -188,17 +188,20 @@ The ID contains the salt of the hashes, so it is as private as the conversation.
 A request with the header gets a proof or an error, never an answer without one. It works on
 `POST /v1/chat/completions` and `POST /v1/messages` with an encrypted model, and is refused
 where there can be none: another endpoint, a model sent unencrypted, 0G server tools
-(`0g:web_search`), Anthropic's `tool_addition`.
+(`0g:web_search`), Anthropic's `tool_addition`, JSON that names a field twice.
 
 | `error.code` | HTTP | meaning |
 |---|---|---|
 | `unsupported_proof` | 400 | the header has a value other than `content` |
 | `proof_unavailable` | 400, 503 | this request cannot have a proof (400), or no provider of the model makes them right now (503); nothing was sent |
 | `proof_not_enabled` | 501 | this gateway does not run with `-content-proof` |
-| `proof_missing` | 502 | the provider answered without a proof; the request may have been charged. A stream reports it as its last event, and its `X-0G-Proof-Id` is then of no use |
+| `proof_missing` | 502 | the provider answered without a proof; the request may have been charged, so the answer also has `X-Should-Retry: false`. A stream reports it as its last event, and its `X-0G-Proof-Id` is then of no use |
 
 A proof says that this provider received this request and returned this response. It does not
-say which model answered, who asked, or when.
+say which model answered, who asked, or when. `pcverify content` lists what a pass leaves
+open. It fails for a provider registered as running its model outside a TEE or as passing
+requests to a vendor, and refuses a file with a field named twice or with text that is no
+part of the event stream.
 
 ## Checking the trust chain yourself
 

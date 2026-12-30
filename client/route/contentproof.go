@@ -9,6 +9,10 @@ package route
 // router that could add the feature would have the salt sent to a broker that does
 // not know the field and hands it to the model; one that could strip it would make
 // proofs unavailable. Neither can forge one.
+//
+// The feature does not count for a provider registered as passing requests to a
+// vendor (chain.ForwardsToVendor). It must not offer this, and a check of its proof
+// fails (`pcverify content`), so the caller is told before anything is sent.
 
 // WithContentProofs lets a request that asks for a content proof
 // (core.WithContentProof) be sealed to the providers whose quote, fetched by the
