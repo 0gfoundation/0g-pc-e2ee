@@ -97,7 +97,8 @@ func toolLinesAt(srv *httptest.Server) *TeeLines {
 type toolMachine struct {
 	t       *testing.T
 	appID   byte
-	bind    bool // advertises resp-bind
+	bind    bool     // advertises resp-bind
+	offers  []string // other features it advertises, from the next boot
 	encKey  crypto.PrivateKey
 	reply   []byte
 	sig     string
@@ -148,7 +149,7 @@ func (m *toolMachine) boot(t *testing.T) {
 	copy(rd[:32], pub)
 	copy(rd[32:52], mustHex(t, signer[2:]))
 	copy(raw[len(raw)-len(rd):], rd[:])
-	features := []string{}
+	features := append([]string{}, m.offers...)
 	if m.bind {
 		features = append(features, wire.FeatureResponseBind)
 	}
@@ -938,6 +939,10 @@ func TestToolLineWarmer(t *testing.T) {
 
 type handlerTransport struct{ http.Handler }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	if r.Body == nil {
@@ -1013,6 +1018,65 @@ func TestToolLineUnknownToInferenceIsRefusedByTheChain(t *testing.T) {
 		if p, err := c.Provider(t.Context(), 0); (err != nil) != enforce || m.quotes.Load() == 0 {
 			t.Errorf("enforce %v: %+v %v after %d quotes", enforce, p, err, m.quotes.Load())
 		}
+	}
+}
+
+// With -content-proof as well: a tool line makes no content proof, whatever its quote
+// offers, a tool call is what it was, and an inference request that asks for a proof does
+// not go to a tool line, even one taken for a provider that makes them.
+func TestToolLinesWithContentProofs(t *testing.T) {
+	f := newToolFixture(t, WithContentProofs(), WithQuoteVerification(
+		attest.New(attest.BootChainPolicy{}, attest.WithMeasurementMode(attest.ModeWarn), attest.WithQuoteParser(parseOnly)), discardLogger()))
+	f.machine.offers = []string{wire.FeatureContentProof}
+	f.machine.boot(t)
+	f.r.warmToolLines(t.Context())
+	if ps := f.resolve(t); len(ps) != 1 || !ps[0].ToolLine || ps[0].ContentProof || f.r.offersContentProof(testToolLine) {
+		t.Fatalf("a tool line offers content proofs: %+v", ps)
+	}
+	if _, err := f.search(t); err != nil {
+		t.Fatal(err)
+	}
+	if env := f.machine.envs[0]; strings.Contains(string(env["_e2ee"]), "_proof") {
+		t.Errorf("a tool request asks for a content proof: %s", env["_e2ee"])
+	}
+
+	// Everything a request to the line would need is there: only the split keeps it away.
+	f.r.contentProof.observe(testToolLine, true)
+	quotes := f.machine.quotes.Load()
+	direct := f.r.http
+	f.r.http = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme+"://"+r.URL.Host == testTeeOrigin {
+			return handlerTransport{f.machine}.RoundTrip(r)
+		}
+		return direct.Do(r)
+	})}
+	var previews, sent int
+	f.router.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != previewPath {
+			sent++
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		previews++
+		json.NewEncoder(w).Encode(map[string]any{"object": "routing.preview", "providers": []any{
+			map[string]any{"address": testToolLine, "endpoint": testTeeOrigin, "canonical_id": "glm-5"}}})
+	})
+	chat := core.NewWithResolver(f.r, core.WithEndpoint(endpoint.Chat),
+		core.WithResponseVerification((*TeeLines)(nil).SignatureFetcher().WithToolLines(f.lines), sig.Recover))
+	salt, err := wire.NewContentSalt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := core.WithContentProof(core.WithCredential(t.Context(), "Bearer user"), salt)
+	req := wire.Request{"model": json.RawMessage(`"glm-5"`), "messages": json.RawMessage(`[{"role":"user","content":"hi"}]`)}
+	if _, err := chat.Complete(ctx, req); err == nil {
+		t.Error("answered with only a tool line to go to")
+	}
+	if err := chat.CompleteStream(ctx, req, func(wire.Response) error { return nil }); err == nil {
+		t.Error("streamed with only a tool line to go to")
+	}
+	if n := f.machine.quotes.Load() - quotes; previews == 0 || sent != 0 || n != 0 || len(f.machine.envs) != 1 {
+		t.Errorf("%d previews, %d requests sent, %d quotes read, %d requests at the tool machine", previews, sent, n, len(f.machine.envs))
 	}
 }
 
