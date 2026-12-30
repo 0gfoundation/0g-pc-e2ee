@@ -432,6 +432,25 @@ func TestContentProof_NoIDNoAnswer(t *testing.T) {
 	}
 }
 
+// The provider that answered without a chat key has run the request, and may have
+// charged for it, so no other one is asked to run it again.
+func TestContentProof_NoIDNoSecondRun(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		first, second := newContentEnclave(t), newContentEnclave(t)
+		first.noKey = true
+		c := proofClient(first.provider(), second.provider())
+		got, _, err := call(t, c, core.WithContentProof(context.Background(), newSalt(t)), chatReq(stream))
+		if !errors.Is(err, core.ErrContentProofMissing) || len(got) != 0 {
+			t.Errorf("stream=%v: err %v, %d frames, want ErrContentProofMissing and none", stream, err, len(got))
+		}
+		a, _, _, _ := first.received()
+		b, _, _, _ := second.received()
+		if a != 1 || b != 0 {
+			t.Errorf("stream=%v: sent to the first %d times and to the second %d times, want 1 and 0", stream, a, b)
+		}
+	}
+}
+
 // noResolver fails the test when a request gets as far as its providers.
 type noResolver struct{ t *testing.T }
 
