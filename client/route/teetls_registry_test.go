@@ -274,7 +274,7 @@ func TestTeeCatalogCutover(t *testing.T) {
 }
 
 func (r *Router) previewTeeLine(ctx context.Context, ep endpoint.Endpoint, p previewProvider) *teeLine {
-	kept, _ := r.previewTeeLines(ctx, ep, []previewProvider{p}, nil)
+	kept, _ := r.previewLines(ctx, r.lines, ep, []previewProvider{p}, nil)
 	if len(kept) == 0 {
 		return nil
 	}

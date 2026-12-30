@@ -282,6 +282,7 @@ type TeeRoutePolicy struct {
 // an address alone no longer names one provider row.
 type Provider struct {
 	TeeRoute   *TeeRoutePolicy
+	ToolLine   bool             // a verified tool line off chain: its signature comes from Endpoint, with no routing proof
 	URL        string           // OpenAI-shaped endpoint (router or broker) the sealed request POSTs to
 	EncPubKey  crypto.PublicKey // provider HPKE recipient key
 	SignerAddr string           // on-chain TEE signer; sealed into _e2ee.signer_addr, verifies responses

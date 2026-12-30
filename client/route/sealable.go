@@ -184,7 +184,18 @@ func notIn(providers []previewProvider, list []string) (out []string) {
 // supply lines, and the ones the chain says run their GPU outside a TEE, which it counts and
 // remembers. One the chain could not be read for is kept. Without a registry there is
 // nothing to ask.
+//
+// With tool lines on (WithToolLines), a tool request keeps those alone, and an inference
+// request, ep nil included, none of them.
 func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider, ep *endpoint.Endpoint) (out, lines, spml []previewProvider) {
+	if r.toolLinesOnly && ep != nil && ep.Tool != "" {
+		if r.tools == nil {
+			return nil, providers, nil
+		}
+		out, lines = r.previewLines(ctx, r.tools, *ep, providers, nil)
+		return out, lines, nil
+	}
+	providers, tools := r.splitToolLines(providers)
 	out = dropSupplyLines(providers)
 	if len(out) < len(providers) {
 		for _, p := range providers {
@@ -199,9 +210,9 @@ func (r *Router) dropUnsealable(ctx context.Context, providers []previewProvider
 	// An address-only probe cannot judge a TeeTLS endpoint or vendor.
 	// Decide whether to wait for discovery only after excluding SPML.
 	if ep != nil {
-		out, lines = r.previewTeeLines(ctx, *ep, out, lines)
+		out, lines = r.previewLines(ctx, r.lines, *ep, out, lines)
 	}
-	return out, lines, spml
+	return out, append(lines, tools...), spml
 }
 
 func (r *Router) dropOutsideTEE(ctx context.Context, out []previewProvider) (kept, spml []previewProvider) {

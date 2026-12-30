@@ -316,6 +316,9 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 	if r.lines != nil {
 		wg.Go(func() { r.warmTeeLines(ctx, !chainEnabled) })
 	}
+	if r.tools != nil {
+		wg.Go(func() { r.warmToolLines(ctx) })
+	}
 	if chainEnabled {
 		r.warmChain(ctx, endpoints)
 	}
@@ -325,15 +328,20 @@ func (r *Router) WarmOnce(ctx context.Context, endpoints EndpointResolver) {
 const teeWarmWorkers = 4
 
 func (r *Router) runTeeWarmer(ctx context.Context, interval time.Duration, lineOnly bool) {
+	runLineWarmer(ctx, interval, func(ctx context.Context) { r.warmTeeLines(ctx, lineOnly) },
+		func(ctx context.Context) { r.recheckTeeLines(ctx, lineOnly) })
+}
+
+func runLineWarmer(ctx context.Context, interval time.Duration, sweep, recheck func(context.Context)) {
 	// Use one schedule so the 30-second recheck and a four-minute sweep
 	// never fire back to back for the same failed line.
 	var nextSweep time.Time
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(nextSweep) {
 			nextSweep = now.Add(interval)
-			r.warmTeeLines(ctx, lineOnly)
+			sweep(ctx)
 		} else {
-			r.recheckTeeLines(ctx, lineOnly)
+			recheck(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -351,7 +359,7 @@ func (r *Router) warmTeeLines(ctx context.Context, lineOnly bool) {
 	if err := r.refreshTeeCatalog(ctx, true); err != nil && ctx.Err() == nil {
 		r.lines.logger.Warn("warmer: TeeTLS catalog unavailable", "err", err)
 	}
-	r.verifyTeeLines(ctx, true)
+	r.verifyLines(ctx, r.lines, true)
 	if ctx.Err() != nil {
 		return
 	}
@@ -368,7 +376,7 @@ func (r *Router) warmTeeLines(ctx context.Context, lineOnly bool) {
 // Retry cold lines between sweeps without reloading the directory, forcing
 // healthy quotes or extending the readiness lifetime of the last full sweep.
 func (r *Router) recheckTeeLines(ctx context.Context, lineOnly bool) {
-	r.verifyTeeLines(ctx, false)
+	r.verifyLines(ctx, r.lines, false)
 	if ctx.Err() != nil {
 		return
 	}
@@ -384,9 +392,11 @@ func (r *Router) recheckTeeLines(ctx context.Context, lineOnly bool) {
 
 // Judge the current directory after waiting. A line can be replaced or its
 // cached quote can expire while other verifications are still running.
-func (r *Router) countReadyTeeLines() (int, int) {
-	lines := r.lines.gateLines(true)
-	if !r.teeEnforced() {
+func (r *Router) countReadyTeeLines() (int, int) { return r.countReady(r.lines) }
+
+func (r *Router) countReady(d *TeeLines) (int, int) {
+	lines := d.gateLines(true)
+	if !r.lineEnforced(d.tool) {
 		return 0, len(lines)
 	}
 	ready := 0
@@ -398,11 +408,16 @@ func (r *Router) countReadyTeeLines() (int, int) {
 	return ready, len(lines)
 }
 
-func (r *Router) verifyTeeLines(ctx context.Context, full bool) {
+func (r *Router) verifyLines(ctx context.Context, d *TeeLines, full bool) {
+	// The counter is the warmer's own, which the tools never moved.
+	count := metrics.WarmerProviderRefresh
+	if d.tool {
+		count = func(string) {}
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, teeWarmWorkers)
-	for addr, line := range r.lines.snapshot() {
+	for addr, line := range d.snapshot() {
 		if line == nil || (!full && r.lineReady(line)) {
 			continue
 		}
@@ -430,11 +445,11 @@ func (r *Router) verifyTeeLines(ctx context.Context, full bool) {
 				return
 			}
 			if err != nil {
-				metrics.WarmerProviderRefresh("verify_failed")
-				line.verifier.logger.Warn("warmer: TeeTLS quote verification failed", "line", addr, "err", err)
+				count("verify_failed")
+				line.verifier.logger.Warn("warmer: "+line.kindName()+" quote verification failed", "line", addr, "err", err)
 				return
 			}
-			metrics.WarmerProviderRefresh("ok")
+			count("ok")
 		})
 	}
 }
@@ -739,7 +754,7 @@ func (r *Router) warmProvider(ctx context.Context, addr string, info chain.Servi
 // RunWarmer warms once immediately, then re-warms every interval until ctx is
 // cancelled. interval should sit a bit under the quote TTL (refresh-ahead) so
 // cached entries never expire between requests. It blocks; callers run it in a
-// goroutine tied to the server lifecycle. Discovered TeeTLS lines run on their own
+// goroutine tied to the server lifecycle. Discovered TeeTLS and tool lines run on their own
 // schedule, even without a chain resolver. Only chain sweeps signal cleartext checks.
 //
 // The cleartext check's sweep runs beside it, when that check is on, so a provider this
@@ -752,6 +767,11 @@ func (r *Router) RunWarmer(ctx context.Context, interval time.Duration, endpoint
 	if r.lines != nil {
 		var local sync.WaitGroup
 		local.Go(func() { r.runTeeWarmer(ctx, interval, !chainEnabled) })
+		defer local.Wait()
+	}
+	if r.tools != nil {
+		var local sync.WaitGroup
+		local.Go(func() { r.runToolWarmer(ctx, interval) })
 		defer local.Wait()
 	}
 	if !chainEnabled {

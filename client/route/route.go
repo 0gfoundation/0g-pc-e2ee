@@ -226,11 +226,15 @@ const (
 // Router resolves the provider for each request via the route-preview + pubkey
 // APIs. It is safe for concurrent use.
 type Router struct {
-	lines        *TeeLines
-	linePolicy   *teeLine
-	previewURL   string
-	base         string
-	providersURL string
+	lines      *TeeLines
+	linePolicy *teeLine
+	// toolLinesOnly sends tool requests to the lines of tools alone (WithToolLines);
+	// tools is nil when none can be used. Off, a tool's providers are those on chain.
+	toolLinesOnly bool
+	tools         *TeeLines
+	previewURL    string
+	base          string
+	providersURL  string
 	// warmServiceTypes is the only service-type state left on the Router, and it
 	// is genuinely the router's: which slice of the fleet the background warmer
 	// keeps hot. The service type of a REQUEST arrives with Resolve instead — it
@@ -1244,7 +1248,8 @@ func (c *routeCandidates) Len() int { return len(c.providers) }
 // Preview implements core.CandidatePreviewer: candidate i as the route preview
 // gave it, nothing fetched, so core.WithCandidateFilter's filter can refuse it
 // before its key or quote is. Address, RouterProviderIdentity and Model are
-// what materialize puts in the same fields.
+// what materialize puts in the same fields, but for a tool line's identity, which it
+// makes "".
 func (c *routeCandidates) Preview(i int) core.Provider {
 	prov := c.providers[i]
 	return core.Provider{Address: prov.Address, RouterProviderIdentity: prov.ProviderIdentity, Model: prov.CanonicalID}
@@ -1294,6 +1299,12 @@ func (c *routeCandidates) materialize(ctx context.Context, i int, stale crypto.P
 	// violation this client cannot seal a correct request for, so reject it.
 	if prov.CanonicalID == "" {
 		return core.Provider{}, upstream(0, fmt.Errorf("route preview candidate has no canonical_id"))
+	}
+	if line := prov.line; line != nil && line.tool {
+		if !c.router.toolEnforced() || !strings.EqualFold(prov.Address, line.Address) || line.Endpoint != prov.Endpoint {
+			return core.Provider{}, upstream(0, fmt.Errorf("unverified TeeTool candidate"))
+		}
+		return c.router.materializeLine(ctx, line, prov, c.upstreamURL, stale)
 	}
 	if isTeeLineAddress(prov.Address) {
 		line := prov.line

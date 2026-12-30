@@ -38,12 +38,12 @@ func (r *Router) readRuntime(reply []byte, rtmr3 [evidence.RTMRLen]byte, quoteUR
 	return readRuntimeState(reply, rtmr3)
 }
 
-// The TeeTLS app-id reader replays the same provider-controlled event log.
+// The supply line app-id reader replays the same provider-controlled event log.
 // Keep the panic boundary inside the shared quote verification goroutine.
 var loggedAppID = evidence.LoggedAppID
 
 func (r *Router) readAppID(reply []byte, rtmr3 [evidence.RTMRLen]byte, endpoint string) (id string, err error) {
-	defer r.recoverReader("TeeTLS app-id", endpoint, &err)
+	defer r.recoverReader("supply line app-id", endpoint, &err)
 	return loggedAppID(reply, rtmr3)
 }
 
