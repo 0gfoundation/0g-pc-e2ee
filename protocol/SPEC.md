@@ -1836,8 +1836,19 @@ covered, whatever it is, so the rule is the same for every format.
   the router may change, a sealed response's unbound fields (§5.2). `usage` is
   covered. So is `message.model` inside Anthropic's `message_start`: it is not
   top-level, and the router cannot change it.
-- **In a stream,** an object whose `type` is `ping` is skipped, since SDKs drop it,
-  and OpenAI's closing `[DONE]` is not JSON and is not included.
+- **In a stream,** an object that is `{"type":"ping"}` once those two members are out
+  is skipped, since SDKs drop it. One that says anything more is hashed like any
+  other. OpenAI's closing `[DONE]` is not JSON and is not included.
+- **Numbers:** JCS writes every number as a double, which holds about 16 digits. The
+  digits after that are not covered: 9007199254740993 and 9007199254740992 (2^53) hash
+  alike. Text is covered exactly, so an identifier that long is safe as a string.
+
+Readers disagree on which of two members with one name counts, so a file that repeats
+one could show one thing and verify as another. A message that names a top-level member
+twice, or in which an object that is hashed does, MUST be refused by a verifier and not
+be signed. JCS refuses it, but a parser may have dropped one of the two before that, as
+`jq` does without a word: a sender that decodes the request MUST look for the
+repetition first.
 
 A message carrying `_e2ee`, `_bind` or `_proof` is not one a person holds, and MUST
 NOT be hashed.
@@ -1865,7 +1876,8 @@ without the proof that was asked for.
 An enclave implementing this lists `content-proof` in the `e2ee_features` of its
 `/v1/quote` reply. A sender MUST NOT attach `_proof` for one that does not list it:
 an older enclave would forward the field to the model. As in §7.6, the sender reads
-this only over a path the router cannot redirect.
+this only over a path the router cannot redirect. Nor MUST it attach one for a provider
+that a verifier refuses for how it is registered (below).
 
 **Proof ID.** What the person keeps, 148 characters with a UUID `chatKey`:
 
@@ -1884,6 +1896,15 @@ scheme `zg-sig-v1/content`, recompute both hashes, and recover the signer (§8 s
 since, so a tool SHOULD say it does not match the address registered now rather than
 call the signature forged. `ContentProof.Verify` reports each part separately.
 
+A verifier MUST also refuse:
+- a provider registered on chain as one whose model runs outside a TEE
+  (`verifiability` `standard` or `SPML`), or as one that passes requests to a vendor
+  (`ProviderType` `centralized` or `standard` in its `additionalInfo`);
+- an event stream with a line that is not a field of one, a comment or empty.
+
+When the content has a number of 2^53 or more, or one with more digits than its double,
+the verifier MUST say that its last digits are not covered.
+
 The hashes need no tool of ours. `canonicalize` is a public JCS command-line tool
 from npm. For the request, and then for a response in either format, where
 `response.txt` is a JSON body or the raw event stream:
@@ -1893,7 +1914,7 @@ from npm. For the request, and then for a response in either format, where
 ```
 
 ```sh
-{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -s 'map(select(.type != "ping") | del(.model, .x_0g_trace))' | npx canonicalize; } | sha256sum
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -s 'map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))' | npx canonicalize; } | sha256sum
 ```
 
 Without Node, `jq` alone comes close:
@@ -1903,7 +1924,7 @@ Without Node, `jq` alone comes close:
 ```
 
 ```sh
-{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -cjsS '(..|numbers) |= .+0 | map(select(.type != "ping") | del(.model, .x_0g_trace))'; } | sha256sum
+{ printf %s "$SALT"; sed 's/^data: *//; /^[a-z]*:/d; /^\[DONE\]/d' response.txt | jq -cjsS '(..|numbers) |= .+0 | map(del(.model, .x_0g_trace) | select(. != {"type":"ping"}))'; } | sha256sum
 ```
 
 It writes a few values differently from JCS, so these two give another hash when the
@@ -1922,7 +1943,8 @@ and returned this response. It does **not** prove:
 - **which vendor answered**, where the enclave passes requests to one. Nothing in
   the signed text tells such an answer from one of a model that runs in a TEE, so
   an enclave that forwards chat under this signing key MUST NOT offer this scheme;
-- the other members left out, or anything inside a `ping`;
+- the other members left out, any line of a stream but its `data:` lines, or a
+  number's digits past about the 16th;
 - how the enclave called the model afterwards, which rests on its attested code;
 - who sent the request, or when; or what was charged for it.
 

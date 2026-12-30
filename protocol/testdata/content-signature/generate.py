@@ -19,6 +19,7 @@ SIGNER_KEY = "0x" + "46" * 32  # the example key of EIP-155; never a real signer
 
 REQUEST_OMITTED = ("model", "stream_options", "verify_tee")
 RESPONSE_OMITTED = ("model", "x_0g_trace")
+PING = {"type": "ping"}
 
 
 def loads(text):
@@ -44,9 +45,8 @@ def frames(body):
 
 def case(name, description, request, response, jq=True, same_request=(), same_response=()):
     req_canonical, req_hash = salted(without(loads(request), REQUEST_OMITTED))
-    resp_canonical, resp_hash = salted(
-        [without(f, RESPONSE_OMITTED) for f in frames(response) if f.get("type") != "ping"]
-    )
+    objects = [without(f, RESPONSE_OMITTED) for f in frames(response)]
+    resp_canonical, resp_hash = salted([o for o in objects if o != PING])
     text = f"zg-sig-v1/content:{req_hash}:{resp_hash}"
     signature = Account.sign_message(encode_defunct(text=text), SIGNER_KEY).signature.hex()
     return {
@@ -136,6 +136,18 @@ ANTHROPIC_STREAM = case(
     ],
 )
 
+PING_WITH_MORE = case(
+    "ping-with-more",
+    "Two pings. The first says nothing once the router's trace is out, and is skipped. The second has "
+    "content that an OpenAI client would show, and is hashed.",
+    '{"model":"glm-5.3","stream":true,"messages":[{"role":"user","content":"1+1=?"}]}',
+    'data: {"type":"ping","x_0g_trace":{"request_id":"r3"}}\n\n'
+    'data: {"type":"ping","choices":[{"index":0,"delta":{"content":"2"}}]}\n\ndata: [DONE]\n\n',
+    same_response=[
+        '{"choices":[{"delta":{"content":"2"},"index":0}],"type":"ping"}',
+    ],
+)
+
 JSON_FORMS = case(
     "json-forms",
     "Numbers and strings whose JCS form differs from the text sent: integers beyond 2^53, 1.0, -0 and "
@@ -157,7 +169,7 @@ vectors = {
     "proof_id": f"pf1_{CHAT_KEY}_{PROVIDER}_{SALT}",
     "signer_private_key": SIGNER_KEY,
     "signer_address": Account.from_key(SIGNER_KEY).address,
-    "cases": [OPENAI, OPENAI_STREAM, ANTHROPIC, ANTHROPIC_STREAM, JSON_FORMS],
+    "cases": [OPENAI, OPENAI_STREAM, ANTHROPIC, ANTHROPIC_STREAM, PING_WITH_MORE, JSON_FORMS],
 }
 
 out = pathlib.Path(__file__).with_name("vectors.json")
