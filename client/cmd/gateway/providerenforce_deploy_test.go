@@ -11,7 +11,9 @@ import (
 
 // Provider enforce is on in staging alone. It refuses every TEE provider without a registry
 // record, so a deployment whose registry is not deployed must not have it: the compose both
-// share leaves it off, and only an env file turns it on.
+// share leaves it off, and only an env file turns it on. Mainnet lists it as "false", not by
+// omission: the key's presence is in the app-compose and its value is not, so turning it on
+// there then needs no new GATEWAY record.
 func TestProviderEnforceWhereDeployed(t *testing.T) {
 	compose, err := os.ReadFile(composePath)
 	if err != nil {
@@ -20,7 +22,7 @@ func TestProviderEnforceWhereDeployed(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^ +- "ZG_GATEWAY_PROVIDER_ENFORCE=\$\{ZG_GATEWAY_PROVIDER_ENFORCE:-false\}"$`).Match(compose) {
 		t.Errorf("%s does not pass ZG_GATEWAY_PROVIDER_ENFORCE on, off by default", composePath)
 	}
-	for target, want := range map[string]string{"staging": "true", "mainnet": ""} {
+	for target, want := range map[string]string{"staging": "true", "mainnet": "false"} {
 		b, err := os.ReadFile("../../../deploy/phala/env/" + target + ".env")
 		if err != nil {
 			t.Fatal(err)
