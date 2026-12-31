@@ -429,6 +429,7 @@ highest-signal ones:
   `ZG_GATEWAY_WARM=true`, so the clause is a no-op there.
 - `zg_gateway_warmer_ready_tool_lines == 0` for 10m — `ZG_GATEWAY_TEETOOL` is on and no
   tool machine passes its checks, so every tool call fails. `/readyz` does not show it.
+  Expected, and not worth an alert, until the environment's router serves tools.
   It is 0 as well when the switch is on and what the lines need is missing (an error in the
   log at start says what). The series is absent with the switch off, or without `-warm`.
 - `rate(zg_gateway_warmer_signer_refreshes_total{result="mismatch"}[5m]) > 0` — the

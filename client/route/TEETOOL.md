@@ -53,20 +53,33 @@ be fetched, or is too long, is an ordinary error, and so is one that then fails 
 
 The warmer sweeps the lines every four minutes and tries those not ready every 30 seconds.
 Tool lines count neither in `/readyz` nor in the warmer's other metrics. Watch
-`zg_gateway_warmer_ready_tool_lines`: at 0 every tool call fails. The log says which line
-was refused and why, and never holds a query or a result.
+`zg_gateway_warmer_ready_tool_lines`: at 0 every tool call finds no provider. The log says
+which line was refused and why, and never holds a query or a result.
 
-## Before turning it on
+## Turning it on
 
-1. The Router lists the tool line, with `endpoint`, and forwards tool requests to it.
-2. The staging or mainnet registry has the Kind 3 and Kind 5 records.
-3. The Gateway's release has both the tool lines and the tool loop that goes on when a
-   tool result is unusable.
-4. `CVM_ENV_ZG_GATEWAY_SEAL_MODELS` in the environment's file in `deploy/phala/env` has
-   `tool:web_search`, and the Gateway runs with `-warm`, which the gauge also needs.
-5. Set `TEETOOL=1` in that file.
+In the environment's file in `deploy/phala/env`:
 
-Set it back to 0 before deploying a release from before the switch: the script refuses the
-combination.
+1. `CVM_ENV_ZG_GATEWAY_SEAL_MODELS` has `tool:web_search`. The Gateway runs with `-warm`,
+   which the gauge needs too.
+2. `TEETOOL=1`. Set it back to 0 before deploying a release from before the switch: the
+   script refuses the combination.
+
+This may come before there is a tool line, as in staging. While the Router lists none, or
+refuses to list or preview tools, a sealed request with `0g:web_search` is answered by the
+model, which is told that the tool has no provider. Other requests and `/readyz` are not
+affected. The gauge is 0 and the log has a warning every sweep.
+
+## Before the Router serves tools
+
+The Router's `features.tools_api` stays off in an environment until all of these hold there:
+
+1. The deployed Gateway release has both the tool lines and the tool loop that goes on when
+   a tool result is unusable.
+2. The registry has the Kind 3 and Kind 5 records.
+3. The Router runs with `FEATURES_ROUTING_POLICY_ENABLED=true`. Without it the Router
+   ignores `X-0G-Provider-Block`, which keeps requests that are not sealed off the tool lines.
+4. The tool machine runs, and the Router has its line, with the `endpoint` to list. Turning
+   the feature on is what lists it.
 
 To replace a machine, keep both compose records in force until the old one is drained.
