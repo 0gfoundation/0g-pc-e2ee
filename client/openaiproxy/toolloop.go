@@ -582,15 +582,18 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 			c.State = toolloop.STSibling
 		default:
 			c.State = toolloop.ST8
+			if errors.Is(err, core.ErrSignatureUnavailable) && errors.Is(context.Cause(callCtx), errToolCallDeadline) {
+				// The whole answer came, and its signature did not in the call's
+				// time: counted as any signature that could not be had.
+				metrics.ToolResponseRefusal(tool, metrics.ToolRefusalNoSignature)
+			}
 		}
 	case c.Answered && ce.Unusable:
 		c.State = toolloop.ST6
 		if errors.Is(err, core.ErrToolResponseMembers) {
 			c.State = toolloop.ST7 // L5a
-			metrics.ToolResponseRefusal(tool, metrics.ToolRefusalInvalidOutput)
-		} else {
-			metrics.ToolResponseRefusal(tool, metrics.ToolRefusalUnusable)
 		}
+		metrics.ToolResponseRefusal(tool, refusalReason(err))
 	case c.Answered && ce.Status >= 400:
 		c.State = toolloop.ST3
 		if code := errorCode(ce.Body); ce.Status >= 500 && (code == "" || code == "billing_error") {
@@ -613,6 +616,19 @@ func classifyTool(callerCtx, runCtx, callCtx context.Context, tool string, req w
 		c.State = toolloop.ST8
 	}
 	return nil, c, err
+}
+
+// refusalReason is why core could not use a tool's 200, for the metric.
+func refusalReason(err error) string {
+	switch {
+	case errors.Is(err, core.ErrSignatureUnavailable):
+		return metrics.ToolRefusalNoSignature
+	case errors.Is(err, core.ErrResponseNotAuthentic):
+		return metrics.ToolRefusalUnverified
+	case errors.Is(err, core.ErrToolResponseMembers), errors.Is(err, core.ErrResponseMalformed):
+		return metrics.ToolRefusalInvalidOutput
+	}
+	return metrics.ToolRefusalUnusable
 }
 
 // toolHeaders is h without what a tool call must not carry: the caller's
@@ -1469,23 +1485,9 @@ func classifyFailure(err, roundErr error, calls []toolloop.Call) loopFailure {
 		}
 		return lf
 	case errors.As(err, &tf):
-		decisive := tf.Call
-		lf := loopFailure{round: tf.Round, call: &decisive}
-		switch tf.State {
-		case toolloop.ST6, toolloop.ST7:
-			lf.code = "E14"
-			if tf.State == toolloop.ST7 {
-				lf.code = "E15"
-			}
-			lf.status, lf.noRetry = http.StatusBadGateway, true
-			lf.env = codedEnvelope("api_error", codeInvalidSealedResponse, "a tool response could not be read, opened or verified")
-			if lf.call != nil {
-				lf.requestID = lf.call.AnswerID
-			}
-			return lf
-		}
 		// ST9: the request's time ran out (the caller gone is above).
-		timeout.round, timeout.call = tf.Round, lf.call
+		decisive := tf.Call
+		timeout.round, timeout.call = tf.Round, &decisive
 		return timeout
 	case errors.As(err, &sp):
 		timeout.round = sp.Round

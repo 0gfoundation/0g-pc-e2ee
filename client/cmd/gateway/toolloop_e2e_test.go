@@ -76,9 +76,10 @@ func startMockUpstream(t *testing.T) string {
 // The production path, short of main's quote check (K19: the fixture has no
 // quote, so main's own loop is always 501): toolLoopFor with every
 // precondition met and verifying tool clients, mounted by newHandler with
-// its access log. A loop request that completes has x_0g_trace; one that
-// fails (a 200 of another tool) is the loop's 502, the gateway's X-Request-ID
-// kept, and its log line lists the calls by id.
+// its access log. A loop request that completes has x_0g_trace, one whose
+// search gave a 200 that cannot be used (of another tool) too: it is answered,
+// the gateway's X-Request-ID kept, and its log line lists the calls by id and
+// the search that failed.
 func TestHandlerRunsTheToolLoop(t *testing.T) {
 	up := startMockUpstream(t)
 	verifying := func(ep endpoint.Endpoint) *core.Client {
@@ -131,22 +132,23 @@ func TestHandlerRunsTheToolLoop(t *testing.T) {
 		t.Errorf("completed: %d %v", resp.StatusCode, m)
 	}
 	resp, m = post("mock-wrong-tool")
-	e, _ := m["error"].(map[string]any)
-	if resp.StatusCode != http.StatusBadGateway || e["code"] != "invalid_sealed_response" || total(m) != "21000" ||
-		resp.Header.Get("X-Should-Retry") != "false" {
-		t.Errorf("failed: %d %v", resp.StatusCode, m)
+	if resp.StatusCode != http.StatusOK || m["error"] != nil || total(m) != "22000" || resp.Header.Get("X-Should-Retry") != "" {
+		t.Errorf("unusable search: %d %v", resp.StatusCode, m)
 	}
 	// The fixture sends no X-Request-ID of the router's (the loop's tests add
 	// one: TestToolLoopErrorKeepsTheGatewaysRequestID); the gateway's stays.
 	if ids := resp.Header.Values("X-Request-Id"); len(ids) != 1 || ids[0] != "caller-1" {
-		t.Errorf("failed: X-Request-Id %q, want the gateway's", ids)
+		t.Errorf("unusable search: X-Request-Id %q, want the gateway's", ids)
 	}
 	mu.Lock()
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
 	mu.Unlock()
 	var last map[string]any
 	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &last)
-	if ids, _ := last["tool_request_ids"].([]any); last["status"] != 502.0 || len(ids) != 2 {
-		t.Errorf("failed: log line %v", last)
+	if ids, _ := last["tool_request_ids"].([]any); last["status"] != 200.0 || len(ids) != 3 || last["tool_loop_failure"] != nil {
+		t.Errorf("unusable search: log line %v", last)
+	}
+	if fails, _ := last["tool_call_failures"].([]any); len(fails) != 1 {
+		t.Errorf("unusable search: tool_call_failures in %v", last)
 	}
 }

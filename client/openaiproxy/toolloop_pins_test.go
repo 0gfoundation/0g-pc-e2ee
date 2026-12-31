@@ -65,7 +65,7 @@ func siblingEndedCtx(t *testing.T) context.Context {
 				// Once the other is in flight: a call not yet started when
 				// the request ends is never made.
 				<-started
-				return nil, toolloop.Call{State: toolloop.ST6, Sent: true, Answered: true}, errors.New("bad")
+				return nil, toolloop.Call{State: toolloop.ST9, Sent: true}, errors.New("bad")
 			}
 			close(started)
 			<-ctx.Done()

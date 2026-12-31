@@ -98,8 +98,8 @@ type Call struct {
 	// to, once a 200 came (SetProvider).
 	Provider, ProviderIdentity string
 	// AnswerID is the X-Request-ID header of the call's answer, which an
-	// error the call ends the request with carries (design v3 E11, E14, E15);
-	// not in the x_0g_trace.
+	// error a model round ends the request with carries (design v3 E11), and the
+	// access log when the trace named no id; not in the x_0g_trace.
 	AnswerID string
 	// Trace says the answer carried an x_0g_trace; Billed that it had a
 	// billing with a total_cost and currency of the known shape; NoBilling

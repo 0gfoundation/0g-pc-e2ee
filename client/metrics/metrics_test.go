@@ -49,7 +49,7 @@ func TestToolLoopLabelsAreBounded(t *testing.T) {
 		t.Errorf("a failed charged request: %v", got)
 	}
 	for _, tool := range []string{ToolKindWebSearch, ToolKindWebFetch, ToolKindFileParse} {
-		for _, reason := range []string{ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalUnusable} {
+		for _, reason := range []string{ToolRefusalWrongTool, ToolRefusalInvalidOutput, ToolRefusalNoSignature, ToolRefusalUnverified, ToolRefusalUnusable} {
 			if got := count(toolRefusals.WithLabelValues(tool, reason), func() { ToolResponseRefusal(tool, reason) }); got != 1 {
 				t.Errorf("%s %s: counted %v", tool, reason, got)
 			}
