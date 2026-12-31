@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-pc-e2ee/client/core"
+	"github.com/0gfoundation/0g-pc-e2ee/client/dcap"
 	"github.com/0gfoundation/0g-pc-e2ee/client/endpoint"
 	"github.com/0gfoundation/0g-pc-e2ee/client/openaiproxy"
 	"github.com/0gfoundation/0g-pc-e2ee/client/registry"
@@ -93,6 +94,26 @@ func goBuild(t *testing.T, dir, pkg string, args ...string) string {
 // loop, with one route.Router for the model and the tool, as the gateway has.
 func searchLoop(t *testing.T, f *toolRouter, lines *TeeLines, logs io.Writer) (int, map[string]any) {
 	t.Helper()
+	_, post := loopGateway(t, f, lines, logs)
+	w := post(searchRequest)
+	var m map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	return w.Code, m
+}
+
+// searchRequest is a chat request whose model searches once, then answers with the results
+// it was given (cmd/mockupstream, MOCKTOOL).
+var searchRequest = func() string {
+	in, _ := json.Marshal(map[string]string{"query": testToolSecret})
+	say, _ := json.Marshal("MOCKTOOL 1 web_search " + string(in))
+	return `{"model":"mock-model","messages":[{"role":"user","content":` + string(say) + `}],"tools":[{"type":"0g:web_search"}]}`
+}()
+
+// loopGateway is searchLoop's gateway: its route.Router, and a chat request to it.
+func loopGateway(t *testing.T, f *toolRouter, lines *TeeLines, logs io.Writer) (*Router, func(body string) *httptest.ResponseRecorder) {
+	t.Helper()
 	addr := freeAddr(t)
 	startProgram(t, addr, goBuild(t, "../cmd/mockupstream", "."), os.Environ(),
 		"-listen", addr, "-ttft", "1ms", "-chunk-interval", "0", "-chunks", "3", "-advertise", "http://"+addr)
@@ -111,19 +132,14 @@ func searchLoop(t *testing.T, f *toolRouter, lines *TeeLines, logs io.Writer) (i
 	mux := http.NewServeMux()
 	openaiproxy.Register(mux, endpoint.Chat, client(endpoint.Chat), openaiproxy.WithToolLoop(&openaiproxy.ToolLoop{
 		On: map[string]bool{toolloop.NameWebSearch: true}, Tools: map[string]*core.Client{endpoint.WebSearch.Tool: client(endpoint.WebSearch)}, MaxInFlight: 1}))
-	in, _ := json.Marshal(map[string]string{"query": testToolSecret})
-	say, _ := json.Marshal("MOCKTOOL 1 web_search " + string(in))
-	req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, strings.NewReader(
-		`{"model":"mock-model","messages":[{"role":"user","content":`+string(say)+`}],"tools":[{"type":"0g:web_search"}]}`))
-	req.Header.Set("Authorization", "Bearer sk-user-key")
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	var m map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
-		t.Fatalf("%d %s", w.Code, w.Body)
+	return r, func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, endpoint.Chat.Path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer sk-user-key")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
 	}
-	return w.Code, m
 }
 
 func checkSearchLoop(t *testing.T, f *toolRouter, code int, answer map[string]any, logs string) {
@@ -154,6 +170,62 @@ func TestToolLoopOverToolLine(t *testing.T) {
 	var logs lockedBuffer
 	code, answer := searchLoop(t, f, toolLinesAt(tls), &logs)
 	checkSearchLoop(t, f, code, answer, logs.String())
+}
+
+// The switch on before there is a tool line to use, as in staging until the Router serves
+// tools: the model is told there is no provider and answers, in JSON or a stream, a request
+// without tools is served as ever, and readiness knows of nothing.
+func TestToolLoopWithoutToolLines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs cmd/mockupstream")
+	}
+	answer := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		}
+	}
+	// What the Router's preview says of a service type it does not serve.
+	refused := answer(http.StatusBadRequest, `{"error":{"code":"invalid_value","message":"service_type must be one of: chatbot, text-to-image, image-editing, speech-to-text, embedding, decisions"}}`)
+	failed := answer(http.StatusBadGateway, `{"error":{"message":"upstream"}}`)
+	for name, tc := range map[string]struct {
+		catalog, preview http.HandlerFunc
+		log              string
+	}{
+		"the router serves no tools":   {answer(http.StatusOK, `{"object":"list","data":[]}`), refused, "no tool line is usable"},
+		"nor their catalog":            {answer(http.StatusNotFound, `{"error":{"code":"not_found"}}`), refused, "tool line catalog unavailable"},
+		"both fail":                    {failed, failed, "tool line catalog unavailable"},
+		"the tool is on a broker only": {log: "no tool line is usable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &toolRouter{t: t, rows: []map[string]any{toolRow(testToolBroker, "https://broker.example")},
+				candidates: []map[string]any{toolCandidate(testToolBroker, "https://broker.example")}, catalog: tc.catalog, preview: tc.preview}
+			var logs lockedBuffer
+			r, post := loopGateway(t, f, NewToolLines(dcap.Config{}, nil), &logs)
+			r.warmToolLines(t.Context())
+			if !strings.Contains(logs.String(), tc.log) {
+				t.Errorf("no warning %q in the log:\n%s", tc.log, logs.String())
+			}
+			if chain, tee := r.ReadinessStates(); chain != (WarmState{}) || tee != nil {
+				t.Errorf("readiness: chain %+v, TeeTLS %+v", chain, tee)
+			}
+			for _, stream := range []string{"", `,"stream":true`} {
+				w := post(strings.TrimSuffix(searchRequest, "}") + stream + "}")
+				if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, "Error: no provider of this") || strings.Contains(body, "web_search_cost") {
+					t.Errorf("search%s: %d %s\n%s", stream, w.Code, body, logs.String())
+				}
+			}
+			if w := post(`{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}`); w.Code != http.StatusOK {
+				t.Errorf("without tools: %d %s", w.Code, w.Body)
+			}
+			if f.previews == 0 || len(f.runs) != 0 {
+				t.Errorf("%d tool previews, %d tool calls sent", f.previews, len(f.runs))
+			}
+			if strings.Contains(logs.String(), testToolSecret) {
+				t.Errorf("the log has the query:\n%s", logs.String())
+			}
+		})
+	}
 }
 
 // The same with the real tool-shell, built from the source at ZG_TOOL_SHELL_DIR (a

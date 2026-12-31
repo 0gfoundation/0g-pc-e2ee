@@ -273,9 +273,11 @@ type toolRouter struct {
 	machine    string // where the tool requests go
 	token      string
 	next       http.Handler
-	runs       []http.Header
-	catalogs   int
-	previews   int
+	// catalog and preview, when set, answer for the tools instead.
+	catalog, preview http.HandlerFunc
+	runs             []http.Header
+	catalogs         int
+	previews         int
 }
 
 func toolRow(address, origin string) map[string]any {
@@ -303,9 +305,17 @@ func (f *toolRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == providersPath && r.URL.Query().Get("service_type") == "tool":
 		f.catalogs++
+		if f.catalog != nil {
+			f.catalog(w, r)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": f.rows})
 	case r.URL.Path == previewPath && ask.ServiceType == "tool":
 		f.previews++
+		if f.preview != nil {
+			f.preview(w, r)
+			return
+		}
 		blocked := strings.ToLower(r.Header.Get(ProviderBlockHeader))
 		out := []map[string]any{}
 		for _, c := range f.candidates {
