@@ -1279,7 +1279,9 @@ gateway with it off, the way on-chain enforce was decided, and the cleartext ser
 are clean. The value comes from the encrypted environment, so where the key is set the
 measured compose does not say whether the gate is on. Changing it takes a redeploy, and
 adding or removing the key changes the app-compose, which then needs a `GATEWAY` record of
-its own. That includes an older release deployed with the present `env/staging.env`.
+its own. That includes an older release deployed with the present `env/<target>.env`.
+`env/mainnet.env` lists the key as `false` for that reason: turning it on is then a new
+value, under the record the release already has.
 
 **It covers the requests that are not sealed as well.**
 A model outside `ZG_GATEWAY_SEAL_MODELS` goes to the router as it is and the router picks
