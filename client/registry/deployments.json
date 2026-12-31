@@ -1,7 +1,13 @@
 {
   "mainnet": {
     "chainId": 16661,
-    "deployments": []
+    "deployments": [
+      {
+        "address": "0xc64a0e68D04804815ca090a53E2580B1923d3395",
+        "fromBlock": 54302709,
+        "toBlock": null
+      }
+    ]
   },
   "staging": {
     "chainId": 16602,

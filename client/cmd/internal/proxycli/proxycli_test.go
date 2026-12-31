@@ -739,7 +739,7 @@ func TestToolLinesFlag(t *testing.T) {
 		{name: "no quotes", args: "-teetool -verify-responses=false", log: "requires=-attest"},
 		{name: "no signatures", args: "-teetool -attest -verify-responses=false -provider-registry staging", log: "requires=-verify-responses"},
 		{name: "no registry", args: "-teetool -attest -verify-responses", log: "-provider-registry naming"},
-		{name: "a registry not deployed", args: "-teetool -attest -verify-responses -provider-registry mainnet", log: "-provider-registry naming"},
+		{name: "on, with mainnet's registry", args: "-teetool -attest -verify-responses -provider-registry mainnet", lines: true, asked: "service_type=tool", log: "tool lines enabled"},
 		{name: "direct-broker mode", args: "-teetool -provider-url https://broker.example/v1", log: "requires=\"router mode"},
 		{name: "no tool on", args: good, noTools: true, log: "no tool is on"},
 	} {

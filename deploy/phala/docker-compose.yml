@@ -658,9 +658,9 @@ services:
       # gate, fail-closed. Needs ZG_GATEWAY_ONCHAIN_ENFORCE (above), which binds the
       # address the record is keyed by. README "Provider identity" says when to turn it on.
       #
-      # Off unless the deployment sets it: env/staging.env does. env/mainnet.env must not
-      # until mainnet's registry is deployed and holds a record for every provider, or it
-      # refuses the whole fleet. Where it is set, the value is in the encrypted env, so
+      # Off unless the deployment turns it on: env/staging.env does. env/mainnet.env must
+      # not until mainnet's registry is deployed and holds a record for every provider, or
+      # it refuses the whole fleet. Where it is set, the value is in the encrypted env, so
       # this text does not say whether the gate is on. Where it is not, the key is absent
       # from allowed_envs as well, and the gate is off. Once every environment has it on,
       # write "true" here instead, so that it is measured like the gates above.

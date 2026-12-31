@@ -653,7 +653,7 @@ func (f *Flags) Build(label string, logger *slog.Logger, opts ...BuildOption) *B
 	if *f.attestOn {
 		// Hop 3 — which OS images a provider may boot — is decided by the registry where
 		// the environment has one deployed, and by the allowlist built into this binary
-		// where it has not (mainnet, until its registry is deployed). Where the registry
+		// where it has not. Where the registry
 		// decides, the verifier compares the allowlist in warn mode, so the list is still
 		// reported beside the registry and never refuses anyone; -attest-enforce then
 		// refuses what the registry does not approve.

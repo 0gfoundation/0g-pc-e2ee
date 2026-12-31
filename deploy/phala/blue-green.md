@@ -809,7 +809,7 @@ long as it lives. So `deploy-side.sh` creates a CVM only when the registry
    | state | |
    |---|---|
    | `approved` | creates the CVM (`provision.cjs commit`) |
-   | `not_covered` | the environment's registry is not deployed (mainnet today): warns and creates |
+   | `not_covered` | the environment's registry is not deployed: warns and creates |
    | `absent` | no record: refused. The one case a record is proposed for (below) |
    | `pending` | published, not in force at the finalized block yet: refused; run again shortly |
    | `revoked`, `compromised`, `retired` | never approved again: refused, and proposing the same app-compose would publish nothing. Deploy a compose (or key list) whose record is in force |
@@ -917,7 +917,7 @@ anything is changed:
 - one whose release has a record in force, or on its way, or cannot be looked up;
 - one whose release is unproven (no evidence on file, from before the records began, or
   evidence that fails a step, such as an OS image no longer approved), or that nothing
-  says is retired: the registry is not deployed, which is mainnet today, has no record of
+  says is retired: the registry is not deployed, has no record of
   the release at all, or holds one still in force in an earlier deployment of it only.
   When its records name several releases, all of them have to be retired.
   `accept_undecided` revokes those all the same: check yourself that no CVM holds them.

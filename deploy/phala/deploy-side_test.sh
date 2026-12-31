@@ -638,6 +638,20 @@ run b --compose "$WORK/old.yml" --yes
 expect_rc "old release still works without TeeTool" 0
 check_not "…with the keys its record was made for" grep -q TEETOOL "$S/deploy.env"
 
+# Render the checked-in staging policy through the same fake deployment.
+# run supplies the fixture's DNS and CVM names and defaults to mainnet.
+fresh
+EXTRA_ENV=(REGISTRY_ENV=staging CVM_ENV_ZG_GATEWAY_ALLOWED_ORIGINS=https://a.test
+  CVM_ENV_ZG_GATEWAY_CLIENT_IP_KEY=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f)
+run b --env-file "$HERE/env/staging.env" --compose "$COMPOSE" --yes
+expect_rc "staging profile renders with TeeTLS" 0
+check "staging enables TeeTLS" grep -Fxq "ZG_GATEWAY_TEETLS='true'" "$S/deploy.env"
+check "staging enforces provider trust" grep -Fxq "ZG_GATEWAY_PROVIDER_ENFORCE='true'" "$S/deploy.env"
+sealed="$(sed -n "s/^ZG_GATEWAY_SEAL_MODELS='\(.*\)'$/\1/p" "$S/deploy.env" | tr ',' '\n')"
+for id in glm-5.3 deepseek-v4-flash-0731 qwen-max qwen3.6-27b qwen3.6-35b-a3b qwen-flash-character; do
+  check "staging seals $id" grep -Fxq "$id" <<<"$sealed"
+done
+
 fresh; EXTRA_ENV=(PHALA_INSTANCE_TYPE=CHANGEME CVM_ENV_ZG_GATEWAY_ROUTER_URL=CHANGEME)
 run b --compose "$COMPOSE" --dry-run
 expect_err "refuses placeholders, naming each" "still CHANGEME in the config: PHALA_INSTANCE_TYPE CVM_ENV_ZG_GATEWAY_ROUTER_URL"

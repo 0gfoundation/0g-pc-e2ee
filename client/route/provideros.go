@@ -15,7 +15,7 @@ package route
 // WHO DECIDES. Where the environment has a registry deployed, the registry: decideOS turns
 // its answer into hop 3's verdict while the quote is verified, and under
 // ZG_GATEWAY_ATTEST_ENFORCE a provider whose image it does not approve is refused there,
-// as an unlisted boot chain was. Elsewhere — mainnet, until its registry is deployed —
+// as an unlisted boot chain was. Elsewhere
 // the built-in list decides, in attest.Verifier, and this is observed only. Either way the
 // verdict is recorded (ProviderIdentity.ProviderOSRecord) and counted with the list's
 // verdict beside it (zg_gateway_provider_os_record_checks_total{verdict, list}), and a
