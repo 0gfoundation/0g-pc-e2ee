@@ -66,7 +66,8 @@ import (
 // CleartextProviders is what the gateway's cleartext proxy asks about providers.
 type CleartextProviders interface {
 	// Blocked lists the providers a cleartext request must not be routed to, sorted.
-	// It is empty without WithProviderEnforce.
+	// Without WithProviderEnforce it has the tool lines only (WithToolLines), which
+	// serve no inference request whatever the checks say.
 	Blocked() []string
 	// Served counts a cleartext response by the verdict on the provider the router
 	// says answered it.
@@ -388,6 +389,10 @@ func (g *cleartextGate) judge(p *cleartextProvider) cleartextVerdict {
 
 func (g *cleartextGate) Blocked() []string {
 	out := g.blockedChain()
+	if tools := g.router.toolLineAddresses(); len(tools) > 0 {
+		out = append(out, tools...)
+		slices.Sort(out)
+	}
 	if !g.router.providerEnforce || g.router.lines == nil {
 		return out
 	}

@@ -544,6 +544,11 @@ var (
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_ready_teetls_lines",
 		Help: "TeeTLS lines ready for sealed inference at the last sweep or recheck.",
 	}, nil)
+	warmerReadyToolLines = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: subsystem, Name: "warmer_ready_tool_lines",
+		Help: "Tool lines (TeeTool) a tool call could be sealed to at the last sweep or recheck. " +
+			"Only with -teetool; 0 means every tool call fails. Not part of readiness.",
+	}, nil)
 	warmerLastSuccess = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace, Subsystem: subsystem, Name: "warmer_last_success_timestamp_seconds",
 		Help: "Unix time of the last completed warmer sweep; alert if it stops advancing.",
@@ -766,7 +771,7 @@ func init() {
 		proxyHeaders,
 		logPushBatches, logPushDropped,
 		warmerSweeps, warmerProviderRefresh, warmerSignerRefresh,
-		warmerReadyProviders, warmerReadyTeeLines, warmerLastSuccess,
+		warmerReadyProviders, warmerReadyTeeLines, warmerReadyToolLines, warmerLastSuccess,
 		collateralCache, collateralFetch, collateralFetchDuration,
 		toolRefusals, toolLoopCalls, toolLoopResults, toolLoopFailedCharged, toolLoopFailedCalls,
 		toolLoopFailedCost, toolLoopFailedCostUnknown, toolLoopInFlight, toolLoopLimit,
@@ -1023,6 +1028,9 @@ func WarmerReadyProviders(n int) { warmerReadyProviders.Set(float64(n)) }
 
 // WarmerReadyTeeLines only exposes the gauge on gateways with TeeTLS enabled.
 func WarmerReadyTeeLines(n int) { warmerReadyTeeLines.WithLabelValues().Set(float64(n)) }
+
+// WarmerReadyToolLines only exposes the gauge on gateways with tool lines enabled.
+func WarmerReadyToolLines(n int) { warmerReadyToolLines.WithLabelValues().Set(float64(n)) }
 
 // WarmerSweep records the outcome of one warmer sweep.
 func WarmerSweep(result string) { warmerSweeps.WithLabelValues(result).Inc() }

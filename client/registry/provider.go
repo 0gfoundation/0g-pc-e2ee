@@ -68,6 +68,17 @@ func (p *Providers) CheckTeeTLSCompose(ctx context.Context, composeHash [32]byte
 	return g.Check(ctx, KindProviderTeeTLSCompose, composeHash, nil, time.Now())
 }
 
+// CheckToolCompose checks a tool machine's compose (PROVIDER_TOOL_COMPOSE), whose
+// scope is empty as CheckTeeTLSCompose's is. A record approves the code: it does not
+// show that 0G operates the machine.
+func (p *Providers) CheckToolCompose(ctx context.Context, composeHash [32]byte) Verdict {
+	g, err := New(p.Env, p.URL)
+	if err != nil {
+		return Verdict{Outcome: Unknown, Detail: err.Error(), Env: p.Env, ChainID: p.ChainID}
+	}
+	return g.Check(ctx, KindProviderToolCompose, composeHash, nil, time.Now())
+}
+
 // CheckProviderOS reads the PROVIDER_OS_IMAGE record for an OS image digest
 // (SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), evidence.OSImageDigest): whether a provider may boot it.
 // The record has an empty scope, so the answer is the same for every provider on that

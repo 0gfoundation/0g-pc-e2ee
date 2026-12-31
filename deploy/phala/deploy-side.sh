@@ -74,7 +74,8 @@
 # THE CVM'S ENVIRONMENT ------------------------------------------------------
 # Phala builds allowed_envs — part of the measured app-compose — from the keys
 # passed here, so the key set is fixed by this script, never by hand:
-#   DOMAIN, DELEGATION_ZONE=<side>.<DZ>, DNS_SETUP_MODE=print, CLOUDFLARE_API_TOKEN,
+#   DOMAIN, DELEGATION_ZONE=<side>.<DZ>, DNS_SETUP_MODE=print, ZG_GATEWAY_TEETLS,
+#   ZG_GATEWAY_TEETOOL (if the release forwards it), CLOUDFLARE_API_TOKEN,
 #   ZG_PROM_ENV, ZG_PROM_REMOTE_WRITE_URL, ZG_PROM_REMOTE_WRITE_USERNAME,
 #   ZG_PROM_REMOTE_WRITE_PASSWORD
 # plus one key per CVM_ENV_<KEY> variable, passed as <KEY> (per-deployment gateway
@@ -561,6 +562,15 @@ write_env() { # path
   else
     emit ZG_GATEWAY_TEETLS false
   fi
+  # Not for a release from before the switch: a new key would change its app-compose,
+  # and the gateway record it has would no longer match.
+  if compose_forwards ZG_GATEWAY_TEETOOL; then
+    if [ "${TEETOOL:-0}" = 1 ]; then
+      emit ZG_GATEWAY_TEETOOL true
+    else
+      emit ZG_GATEWAY_TEETOOL false
+    fi
+  fi
   emit CLOUDFLARE_API_TOKEN "$CLOUDFLARE_API_TOKEN"
   emit ZG_PROM_ENV "$ZG_PROM_ENV"
   emit ZG_PROM_REMOTE_WRITE_URL "$ZG_PROM_REMOTE_WRITE_URL"
@@ -800,6 +810,16 @@ if grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway[@:]' "$COMPOSE"
 fi
 grep -qE '^[[:space:]]*image:[[:space:]]*[^[:space:]]*-gateway@sha256:' "$COMPOSE" \
   || die "${COMPOSE} has no digest-pinned gateway image; is it the gateway compose?"
+# The selected release can predate this script. compose_forwards KEY checks the gateway
+# environment in our release template, not comments or another service.
+compose_forwards() {
+  awk -v want="\"$1=\${$1:-false}\"" '
+    /^  [^ #]/ { gateway = ($1 == "gateway:"); env = 0 }
+    gateway && /^    [^ #]/ { env = ($1 == "environment:") }
+    env && $1 == "-" && $2 == want { found = 1 }
+    END { exit !found }
+  ' "$COMPOSE"
+}
 # The release is shared. The opt-in, additional model names are staging-only.
 case "${TEETLS_STAGING:-0}" in
   0) ;;
@@ -808,17 +828,15 @@ case "${TEETLS_STAGING:-0}" in
     if [ -z "${TEETLS_SEAL_MODELS:-}" ] || [ -z "${CVM_ENV_ZG_GATEWAY_SEAL_MODELS:-}" ]; then
       die "missing staging seal lists"
     fi
-    # The selected release can predate this script. Check the gateway
-    # environment in our release template, not comments or another service.
-    awk '
-      /^  [^ #]/ { gateway = ($1 == "gateway:"); env = 0 }
-      gateway && /^    [^ #]/ { env = ($1 == "environment:") }
-      env && $1 == "-" && $2 == "\"ZG_GATEWAY_TEETLS=${ZG_GATEWAY_TEETLS:-false}\"" { found = 1 }
-      END { exit !found }
-    ' "$COMPOSE" || die "release compose does not forward ZG_GATEWAY_TEETLS to gateway"
+    compose_forwards ZG_GATEWAY_TEETLS || die "release compose does not forward ZG_GATEWAY_TEETLS to gateway"
     CVM_ENV_ZG_GATEWAY_SEAL_MODELS="${CVM_ENV_ZG_GATEWAY_SEAL_MODELS},${TEETLS_SEAL_MODELS}"
     ;;
   *) die "TEETLS_STAGING must be 0 or 1" ;;
+esac
+case "${TEETOOL:-0}" in
+  0) ;;
+  1) compose_forwards ZG_GATEWAY_TEETOOL || die "release compose does not forward ZG_GATEWAY_TEETOOL to gateway" ;;
+  *) die "TEETOOL must be 0 or 1" ;;
 esac
 COMPOSE_SHA="$(sha256sum "$COMPOSE" | cut -d' ' -f1)"
 

@@ -155,7 +155,7 @@ func TestTeeCleartextNegativeCancelsGrace(t *testing.T) {
 			setRecord := func(v registry.Verdict) {
 				r.records.mu.Lock()
 				defer r.records.mu.Unlock()
-				r.records.m[recordKey{hash: facts.record.hash, teeTLS: true}].verdict = v
+				r.records.m[recordKey{hash: facts.record.hash, kind: registry.KindProviderTeeTLSCompose}].verdict = v
 			}
 			l.quoteFailed(u, tc.failure)
 			setRecord(tc.compose)

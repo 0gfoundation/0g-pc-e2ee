@@ -145,7 +145,7 @@ func TestTeeWarmerBoundsConcurrentQuotes(t *testing.T) {
 		}
 		lines.publish(origins)
 		r := testTeeRouter(t, "https://router.test", lines)
-		go r.verifyTeeLines(t.Context(), true)
+		go r.verifyLines(t.Context(), r.lines, true)
 		synctest.Wait()
 		if hits.Load() != teeWarmWorkers {
 			t.Errorf("expected %d concurrent requests, got %d", teeWarmWorkers, hits.Load())

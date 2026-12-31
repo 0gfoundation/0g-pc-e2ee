@@ -3,8 +3,9 @@ package route
 // providerrecord.go judges what a provider's CVM booted against the 0G Private Computer
 // registry (PCRegistry, 0g-pc-trust): is there a PROVIDER_COMPOSE record for this compose,
 // run by this provider address, in force now. It is the comparison pcverify -provider
-// makes for registered providers. TeeTLS uses a separate, unscoped
-// PROVIDER_TEETLS_COMPOSE record for the forwarder.
+// makes for registered providers. TeeTLS lines and tool lines each have a kind of their
+// own, both unscoped: PROVIDER_TEETLS_COMPOSE and PROVIDER_TOOL_COMPOSE. No kind stands
+// in for another.
 //
 // WHY. Hop 3 pins the guest OS and says nothing about the containers inside it. The
 // compose hash in the quote pins WHICH manifest booted; a record says that manifest was
@@ -90,9 +91,14 @@ type teeTLSRecordChecker interface {
 	CheckTeeTLSCompose(context.Context, [32]byte) registry.Verdict
 }
 
+// Nor can it authorize a tool line.
+type toolRecordChecker interface {
+	CheckToolCompose(context.Context, [32]byte) registry.Verdict
+}
+
 type recordKey struct {
-	teeTLS   bool
-	provider [20]byte
+	kind     uint8    // a registry.Kind…Compose
+	provider [20]byte // zero for the unscoped kinds
 	hash     [32]byte
 }
 
@@ -101,13 +107,22 @@ func newRecordJudge(c ProviderRecordChecker, logger *slog.Logger) *judge[recordK
 	ask := func(k recordKey) registry.Verdict {
 		ctx, cancel := context.WithTimeout(context.Background(), recordCheckTimeout)
 		defer cancel()
-		if k.teeTLS {
+		switch k.kind {
+		case registry.KindProviderTeeTLSCompose:
 			checker, ok := c.(teeTLSRecordChecker)
 			if !ok {
 				return registry.Verdict{Outcome: registry.Unknown, Detail: "TeeTLS compose checker unavailable"}
 			}
 			v := checker.CheckTeeTLSCompose(ctx, k.hash)
 			logger.Debug("TeeTLS compose read from the registry", "compose_hash", hex.EncodeToString(k.hash[:]), "outcome", v.Outcome, "detail", v.Detail)
+			return v
+		case registry.KindProviderToolCompose:
+			checker, ok := c.(toolRecordChecker)
+			if !ok {
+				return registry.Verdict{Outcome: registry.Unknown, Detail: "tool compose checker unavailable"}
+			}
+			v := checker.CheckToolCompose(ctx, k.hash)
+			logger.Debug("tool compose read from the registry", "compose_hash", hex.EncodeToString(k.hash[:]), "outcome", v.Outcome, "detail", v.Detail)
 			return v
 		}
 		v := c.CheckProvider(ctx, k.hash, k.provider)
@@ -130,8 +145,10 @@ func newRecordJudge(c ProviderRecordChecker, logger *slog.Logger) *judge[recordK
 // recordFacts is what one quote verification established for the record check, kept with
 // the other quote facts so a record — and a cache hit — can be judged again later.
 type recordFacts struct {
-	// Selected by the TeeTLS verification path, never inferred from an address.
-	teeTLS bool
+	// kind is the record that must approve the compose. The path that verifies a
+	// supply line sets it (teeLine.recordKind), it is never inferred from an address.
+	// Zero is an on-chain provider's, KindProviderCompose.
+	kind uint8
 	// hash is the compose hash the verified quote binds; have is false when its
 	// mr_config_id exposes none.
 	hash [32]byte
@@ -217,14 +234,12 @@ func (r *Router) judgeRecord(address string, f recordFacts, start bool) recordVe
 	if err != nil {
 		return recordVerdict{verdict: VerdictUnavailable, why: []string{err.Error()}}
 	}
-	k := recordKey{hash: f.hash, teeTLS: f.teeTLS}
-	var id [32]byte
-	if f.teeTLS {
-		id = registry.RecordID(registry.KindProviderTeeTLSCompose, registry.PlatformDstack, f.hash, nil)
-	} else {
-		k.provider = provider
-		id = registry.RecordID(registry.KindProviderCompose, registry.PlatformDstack, f.hash, registry.ProviderScope(provider))
+	k := recordKey{kind: f.kind, hash: f.hash}
+	var scope []byte
+	if k.kind == 0 || k.kind == registry.KindProviderCompose {
+		k.kind, k.provider, scope = registry.KindProviderCompose, provider, registry.ProviderScope(provider)
 	}
+	id := registry.RecordID(k.kind, registry.PlatformDstack, f.hash, scope)
 	v := recordVerdict{recordID: "0x" + hex.EncodeToString(id[:]), key: k}
 	got, ok := r.records.held(k, start)
 	switch {
@@ -239,6 +254,19 @@ func (r *Router) judgeRecord(address string, f recordFacts, start bool) recordVe
 		v.verdict, v.why = VerdictNoMatch, []string{got.Detail}
 	default:
 		v.verdict, v.why = VerdictUnavailable, []string{got.Detail}
+	}
+	return v
+}
+
+// awaitRecord is judgeRecord that waits, within ctx and enforceWait, for an answer not
+// held yet.
+func (r *Router) awaitRecord(ctx context.Context, address string, f recordFacts) recordVerdict {
+	v := r.judgeRecord(address, f, true)
+	if v.pending {
+		wctx, cancel := context.WithTimeout(ctx, r.enforceWait())
+		r.records.wait(wctx, v.key)
+		cancel()
+		v = r.judgeRecord(address, f, false)
 	}
 	return v
 }

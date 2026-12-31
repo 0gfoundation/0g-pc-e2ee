@@ -43,6 +43,7 @@ const (
 	KindProviderCompose       uint8 = 2
 	KindProviderOSImage       uint8 = 3
 	KindProviderTeeTLSCompose uint8 = 4
+	KindProviderToolCompose   uint8 = 5
 )
 
 // PlatformDstack is "dstack" as a left-aligned, zero-padded bytes32.
@@ -144,7 +145,7 @@ func Platform(name string) [32]byte {
 	return p
 }
 
-// Scopes (§8). Gateway, TeeTLS compose and OS image records have an empty scope.
+// Scopes (§8). Gateway, TeeTLS compose, tool compose and OS image records have an empty scope.
 //
 // ProviderScope is a provider record's scope: abi.encode(address provider), exactly
 // one provider.

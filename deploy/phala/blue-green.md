@@ -734,6 +734,7 @@ app_id and the release. A side that fails is left running for inspection.
    encrypts it to the app's env key before sending, so Phala Cloud receives
    ciphertext and the key names, and only the CVM decrypts. The key set is fixed —
    `DOMAIN`, `DELEGATION_ZONE=<side>.<DZ>`, `DNS_SETUP_MODE=print`,
+   `ZG_GATEWAY_TEETLS`, `ZG_GATEWAY_TEETOOL` (if the release forwards it),
    `CLOUDFLARE_API_TOKEN`, the four `ZG_PROM_*` — plus the `CVM_ENV_*` ones and
    `CVM_SECRET_ENV`'s lines, which may not override those or repeat each other. That set becomes the measured `allowed_envs`, so both
    sides of a deployment get the same list by construction. The rest of the file

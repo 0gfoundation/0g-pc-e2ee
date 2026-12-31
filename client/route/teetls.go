@@ -33,7 +33,11 @@ import (
 
 // TeeLines keeps the latest discovery per synthetic address. Each endpoint
 // gets an isolated quote cache. In-flight requests retain their own snapshot.
+//
+// The same type holds the tool lines (toolline.go), apart from the TeeTLS ones: tool
+// says which these are.
 type TeeLines struct {
+	tool                 bool
 	mu                   sync.Mutex
 	current              map[string]*teeLine
 	noVendor             map[string]bool
@@ -53,6 +57,7 @@ type teeHint struct {
 
 type teeLine struct {
 	Address, Endpoint string
+	tool              bool // a tool line (toolline.go), not a TeeTLS one
 	verifier          *Router
 
 	// Only the cleartext gate may use these facts during an outage.
@@ -86,7 +91,7 @@ func checkTeePeer(_, address string, _ syscall.RawConn) error {
 	}
 	ip := peer.Addr().Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || carrierNetwork.Contains(ip) {
-		return errors.New("non-public TeeTLS destination")
+		return errors.New("non-public supply line destination")
 	}
 	return nil
 }
@@ -212,7 +217,7 @@ func (d *TeeLines) publishCatalog(origins map[string]string, noVendor map[string
 			continue
 		}
 		v := New("", WithQuoteVerification(d.verifier, d.logger), WithHTTPClient(d.client))
-		next[addr] = &teeLine{Address: addr, Endpoint: origin, verifier: v}
+		next[addr] = &teeLine{Address: addr, Endpoint: origin, tool: d.tool, verifier: v}
 		v.linePolicy = next[addr]
 	}
 	for addr, hint := range d.pending {
@@ -227,10 +232,14 @@ func (d *TeeLines) publishCatalog(origins map[string]string, noVendor map[string
 }
 
 func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
+	return r.refreshCatalog(ctx, r.lines, scheduled)
+}
+
+func (r *Router) refreshCatalog(ctx context.Context, d *TeeLines, scheduled bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ch := r.startTeeRefresh(ctx, scheduled)
+	ch := r.startRefresh(ctx, d, scheduled)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -239,8 +248,7 @@ func (r *Router) refreshTeeCatalog(ctx context.Context, scheduled bool) error {
 	}
 }
 
-func (r *Router) startTeeRefresh(ctx context.Context, scheduled bool) <-chan singleflight.Result {
-	d := r.lines
+func (r *Router) startRefresh(ctx context.Context, d *TeeLines, scheduled bool) <-chan singleflight.Result {
 	// The fetch belongs to everyone sharing it, including the scheduled
 	// warmer. Each waiter can leave without cancelling someone else's work.
 	return d.refresh.DoChan("providers", func() (any, error) {
@@ -259,12 +267,24 @@ func (r *Router) startTeeRefresh(ctx context.Context, scheduled bool) <-chan sin
 		}()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.attemptTimeout())
 		defer cancel()
-		pl, err := r.fetchProviderList(ctx, r.providersURL, 8<<20)
+		u := r.providersURL
+		if d.tool {
+			u += "?service_type=" + toolServiceType // the unfiltered list leaves tools out
+		}
+		pl, err := r.fetchProviderList(ctx, u, 8<<20)
 		if err != nil {
 			return nil, err
 		}
 		if pl.Data == nil {
 			return nil, errors.New("missing provider list")
+		}
+		if d.tool {
+			origins, err := toolOrigins(pl)
+			if err != nil {
+				return nil, err
+			}
+			d.publishCatalog(origins, nil)
+			return nil, nil
 		}
 		seen := make(map[string]bool) // address -> at least one usable vendor
 		origins := make(map[string]string)
@@ -309,22 +329,37 @@ func validVendor(id *string) bool {
 	return id != nil && *id != "" && !strings.ContainsAny(*id, ": \t\r\n")
 }
 
+// lineEnforced reports whether every check a supply line of this kind needs can run.
+func (r *Router) lineEnforced(tool bool) bool {
+	if tool {
+		return r.toolEnforced()
+	}
+	return r.teeEnforced()
+}
+
 func (r *Router) teeEnforced() bool {
 	return r.lines != nil && r.providerEnforce && r.osRecords != nil && r.records != nil && r.releases != nil
 }
 
 // A preview endpoint is only a hint. Resolve the entire batch against
 // one public catalog, preserving rank and never dialing a preview URL.
-func (r *Router) previewTeeLines(ctx context.Context, ep endpoint.Endpoint, candidates, skipped []previewProvider) ([]previewProvider, []previewProvider) {
+// d is the kind of line ep is served by. Beside TeeTLS lines, candidates on chain are
+// kept; a tool request has tool lines only, so the others are skipped.
+func (r *Router) previewLines(ctx context.Context, d *TeeLines, ep endpoint.Endpoint, candidates, skipped []previewProvider) ([]previewProvider, []previewProvider) {
 	var catalog map[string]*teeLine
+	tool := d != nil && d.tool
+	isLine := isTeeLineAddress
 	canSeal := r.teeEnforced() && teeLineEndpoint(ep)
+	if tool {
+		isLine, canSeal = isToolLineAddress, r.toolEnforced() && ep.Tool != ""
+	}
 	match := func(p previewProvider) (*teeLine, bool) {
 		addr := strings.ToLower(p.Address)
-		if !canSeal || !validVendor(p.ProviderIdentity) || !isAddress(addr) {
+		if !canSeal || !tool && !validVendor(p.ProviderIdentity) || !isAddress(addr) {
 			return nil, false
 		}
 		if catalog == nil {
-			catalog = r.lines.snapshot()
+			catalog = d.snapshot()
 		}
 		line := catalog[addr]
 		if line == nil || (p.Endpoint != "" && p.Endpoint != line.Endpoint) {
@@ -334,8 +369,8 @@ func (r *Router) previewTeeLines(ctx context.Context, ep endpoint.Endpoint, cand
 	}
 	var missing, usable bool
 	for i, p := range candidates {
-		if !isTeeLineAddress(p.Address) {
-			usable = true
+		if !isLine(p.Address) {
+			usable = usable || !tool
 			continue
 		}
 		line, refresh := match(p)
@@ -345,15 +380,18 @@ func (r *Router) previewTeeLines(ctx context.Context, ep endpoint.Endpoint, cand
 	}
 	if missing && ctx.Err() == nil {
 		if usable {
-			r.startTeeRefresh(ctx, false)
+			r.startRefresh(ctx, d, false)
 		} else {
 			// Bound waiting once per batch. The shared fetch may finish
 			// later for the warmer and subsequent requests.
 			wait, cancel := context.WithTimeout(ctx, morePreviewTimeout)
 			defer cancel()
-			if r.refreshTeeCatalog(wait, false) == nil {
-				catalog = r.lines.snapshot()
+			if r.refreshCatalog(wait, d, false) == nil {
+				catalog = d.snapshot()
 				for i, p := range candidates {
+					if !isLine(p.Address) {
+						continue
+					}
 					candidates[i].line, _ = match(p)
 				}
 			}
@@ -361,7 +399,7 @@ func (r *Router) previewTeeLines(ctx context.Context, ep endpoint.Endpoint, cand
 	}
 	kept := candidates[:0]
 	for _, p := range candidates {
-		if isTeeLineAddress(p.Address) {
+		if tool || isLine(p.Address) {
 			if p.line == nil {
 				skipped = append(skipped, p)
 				continue
@@ -383,6 +421,9 @@ func (r *Router) materializeLine(ctx context.Context, l *teeLine, p previewProvi
 	}
 	// Keep the signer and encryption key from the same verified snapshot.
 	// Refreshing the cache must not change the signer for an in-flight request.
+	if l.tool {
+		return toolLineProvider(l, p, up, q), nil
+	}
 	vendor := *p.ProviderIdentity
 	return core.Provider{
 		TeeRoute: &core.TeeRoutePolicy{Vendor: vendor},
@@ -393,19 +434,22 @@ func (r *Router) materializeLine(ctx context.Context, l *teeLine, p previewProvi
 }
 
 // Always recheck PC Trust, including on a quote-cache hit. A preview
-// chooses a candidate but cannot approve its OS or TeeTLS compose.
+// chooses a candidate but cannot approve its OS or its compose.
 func (r *Router) approveLine(ctx context.Context, l *teeLine, facts quoteFacts) error {
-	if !r.teeEnforced() {
-		return upstream(0, refusal(errors.New("TeeTLS registry enforcement required")))
+	if !r.lineEnforced(l.tool) {
+		return upstream(0, refusal(fmt.Errorf("%s registry enforcement required", l.kindName())))
 	}
 	// Re-evaluate the current cache entry, never an in-flight request's
 	// older snapshot, when recording a pass or observing a revocation.
 	defer r.lineReady(l)
 	os := r.awaitOSRecord(ctx, facts.record.os)
 	if os.verdict != VerdictPass {
-		return upstream(0, refusal(fmt.Errorf("TeeTLS OS image not approved: %s", os.verdict)))
+		return upstream(0, refusal(fmt.Errorf("%s OS image not approved: %s", l.kindName(), os.verdict)))
 	}
-	facts.record.teeTLS = true
+	facts.record.kind = l.recordKind()
+	if l.tool {
+		return r.approveToolCompose(ctx, l, facts.record)
+	}
 	return r.refuseProvider(ctx, l.Address, facts)
 }
 
@@ -456,7 +500,7 @@ func (r *Router) lineStatus(l *teeLine, refresh bool) (bool, cleartextVerdict) {
 		return false, cleartextUnverified
 	}
 	u, err := deriveQuoteURL(l.Endpoint)
-	if err != nil || !r.teeEnforced() {
+	if err != nil || !r.lineEnforced(l.tool) {
 		return false, cleartextUnverified
 	}
 	l.mu.Lock()
@@ -466,7 +510,7 @@ func (r *Router) lineStatus(l *teeLine, refresh bool) (bool, cleartextVerdict) {
 	if fresh {
 		l.quoteUnavailable = false
 		record, runtime = q.facts.record, q.facts.runtime
-		record.teeTLS = true
+		record.kind = l.recordKind()
 		if record.observed != l.record.observed {
 			l.passedAt = time.Time{}
 		}
@@ -475,7 +519,10 @@ func (r *Router) lineStatus(l *teeLine, refresh bool) (bool, cleartextVerdict) {
 	}
 	os := r.judgeOSRecord(record.os, refresh).verdict
 	compose := r.judgeRecord(l.Address, record, refresh).verdict
-	rt := r.judgeRuntime(runtime, lookup{start: refresh}).verdict
+	rt := VerdictPass // a tool line has no component that changes its images as it runs
+	if !l.tool {
+		rt = r.judgeRuntime(runtime, lookup{start: refresh}).verdict
+	}
 	if fresh && os == VerdictPass && compose == VerdictPass && r.runtimePasses(rt) {
 		if refresh {
 			l.passedAt, l.record, l.runtime = time.Now(), record, runtime
@@ -515,7 +562,7 @@ func signedBy(text, signature, signer string) bool {
 
 func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.ComposeHashLen]byte, haveHash bool, rtmr3 [evidence.RTMRLen]byte) error {
 	if !haveHash || len(q.appCompose) == 0 || evidence.GateAppCompose(q.appCompose, composeHash) != nil {
-		return errors.New("TeeTLS launch manifest mismatch")
+		return fmt.Errorf("%s launch manifest mismatch", l.kindName())
 	}
 
 	// An approved compose may run in several CVMs. Do not accept a
@@ -525,15 +572,15 @@ func (l *teeLine) checkQuote(q quoteReply, signer string, composeHash [attest.Co
 		return err
 	}
 	if err != nil || !strings.HasPrefix(l.Endpoint, "https://"+appID+"-") {
-		return errors.New("TeeTLS endpoint does not match attested app-id")
+		return fmt.Errorf("%s endpoint does not match attested app-id", l.kindName())
 	}
 	h := sha3.NewLegacyKeccak256()
 	h.Write(q.body)
 	if !signedBy(string(h.Sum(nil)), q.signature, signer) {
-		return errors.New("TeeTLS quote response signature does not match attested signer")
+		return fmt.Errorf("%s quote response signature does not match attested signer", l.kindName())
 	}
 	if !quoteAdvertises(q.body, wire.FeatureResponseBind) {
-		return errors.New("missing TeeTLS response binding")
+		return fmt.Errorf("missing %s response binding", l.kindName())
 	}
 	return nil
 }
