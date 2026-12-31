@@ -66,7 +66,7 @@ name: Phala deploy
 # runs' worth of steps: a dry run (which yields the app-compose and the record's
 # pull request), the merged pull request (registry records publishes it), then the
 # real run. blue-green.md, "Publish the gateway record first". Where the registry is
-# not deployed yet (mainnet today), the checks warn and the deploy goes on.
+# not deployed yet, the checks warn and the deploy goes on.
 #
 # Config is the checked-in deploy/phala/env/<target>.env; the Environments hold
 # only secrets.
