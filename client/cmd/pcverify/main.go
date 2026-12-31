@@ -15,8 +15,7 @@
 // it. Where that environment has a 0G Private Computer registry deployed, the boot
 // chain's PROVIDER_OS_IMAGE record decides: no record, or one not in force, FAILS the
 // run, and a registry that cannot answer is a 3; the embedded allowlist is printed beside
-// it and decides nothing. Elsewhere (mainnet, the default -registry, until its registry
-// is deployed) it compares against the embedded allowlist the sealing path enforces
+// it and decides nothing. Elsewhere it compares against the embedded allowlist the sealing path enforces
 // (client/evidence/brokerimages.json). An image that is not listed FAILS the run. When
 // that file has no entries the comparison cannot run at all, and the report says so
 // and returns 3 rather than passing — so a run can never read as "audited" on the

@@ -504,9 +504,9 @@ Reading the verdicts:
 
 `measurement` is `pass` for a provider on an approved OS image and `no_match` for one that
 is not. What approves an image depends on which registry the gateway reads: where that
-environment has a 0G Private Computer registry deployed (staging), a `PROVIDER_OS_IMAGE`
-record in force for the image — see `provider_os_record` below; where it has none
-(mainnet, until its registry is deployed), the audited allowlist built into the gateway
+environment has a 0G Private Computer registry deployed (staging and mainnet), a `PROVIDER_OS_IMAGE`
+record in force for the image — see `provider_os_record` below; where it has none,
+the audited allowlist built into the gateway
 (`client/evidence/brokerimages.json`). On the deployed
 gateway, which runs `ZG_GATEWAY_ATTEST_ENFORCE`, you will not see `no_match` here: an
 unlisted image makes the candidate unusable, so nothing is sealed to it and no record is

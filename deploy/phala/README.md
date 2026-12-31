@@ -1128,7 +1128,7 @@ it can say:
 | Setting | Effect |
 |---|---|
 | `ZG_GATEWAY_ATTEST` | **required.** Without quote verification nothing is verified, so there is no verdict to report and the route is not mounted at all. |
-| `ZG_GATEWAY_ATTEST_ENFORCE` | on (as deployed), a provider on an OS image that is not approved fails the verification, so that provider gets no record and its address 404s — `verdicts.measurement` is `pass` in every record that exists. What approves an image: a `PROVIDER_OS_IMAGE` record in force in the registry `ZG_GATEWAY_PROVIDER_REGISTRY` resolves to, where that environment has one deployed (staging); the allowlist built into the gateway (`client/evidence/brokerimages.json`) where it has none (mainnet, until its registry is deployed). The startup line `provider OS image check` says which (`decided_by`). Off, the same provider is sealed to and reported as `no_match` — or `unavailable`, where the registry decides and could not be read. |
+| `ZG_GATEWAY_ATTEST_ENFORCE` | on (as deployed), a provider on an OS image that is not approved fails the verification, so that provider gets no record and its address 404s — `verdicts.measurement` is `pass` in every record that exists. What approves an image: a `PROVIDER_OS_IMAGE` record in force in the registry `ZG_GATEWAY_PROVIDER_REGISTRY` resolves to, where that environment has one deployed (staging and mainnet); the allowlist built into the gateway (`client/evidence/brokerimages.json`) where it has none. The startup line `provider OS image check` says which (`decided_by`). Off, the same provider is sealed to and reported as `no_match` — or `unavailable`, where the registry decides and could not be read. |
 | `ZG_GATEWAY_ONCHAIN` | when off, `verdicts.onchain_signer` is `not_checked` rather than a comparison result. When on but the chain could not be read, it is `unavailable` — a chain-RPC problem is never reported as a finding against the provider. |
 | `ZG_GATEWAY_ONCHAIN_ENFORCE` | on (as deployed), a provider the registry does not vouch for is skipped — but **unlike the boot-chain check above it still gets a record**, carrying the `no_match` that rejected it, because a stale earlier `pass` standing for the rest of its TTL while the gateway refuses that provider is the worse failure. So `verdicts.onchain_signer: "no_match"` stays readable under enforce, and a survey of hop 5 does not have to be taken from a warn-mode gateway the way a measurement survey does. |
 | `ZG_GATEWAY_RUNTIME_RELEASES` | on by default with `ZG_GATEWAY_ATTEST`: `verdicts.runtime_release` judges the broker build the provider's CVM runs now (below). Needs egress to `ghcr.io` and `tuf-repo-cdn.sigstore.dev`; set `false` for a CVM without it, which then reports `not_checked`. On its own it changes nothing about which provider is sealed to. A commented-out line in the compose. |
@@ -1228,7 +1228,7 @@ with two differences: the record has no provider address in it, since one approv
 is approved for every provider, so it is read once per image however many providers boot
 it; and an answer is held through failed reads for a day rather than an hour (below).
 
-- **Staging (a registry is deployed): the record decides.** `verdicts.measurement` is
+- **Where a registry is deployed (staging and mainnet): the record decides.** `verdicts.measurement` is
   this verdict — `pass` when the record is in force, `no_match` when it is not or when
   there is none (an image nobody approved, as an unlisted boot chain was), `unavailable`
   when the registry could not be read — and `ZG_GATEWAY_ATTEST_ENFORCE` refuses anything
@@ -1247,8 +1247,8 @@ it; and an answer is held through failed reads for a day rather than an hour (be
   provider, so its warmer reports none ready and `/readyz` holds a blue/green cutover
   back; a restart in place has no such guard. The built-in allowlist is still compared, in warn mode,
   and reported only: `os_image` names the entry it matched, as a label beside a `pass`.
-- **Mainnet (no registry yet): the allowlist decides**, as before, and this verdict is
-  observed only — `no_baseline` on every provider until mainnet's registry is deployed.
+- **Where none is: the allowlist decides**, and this verdict is observed only —
+  `no_baseline` on every provider.
 
 Either way it is counted in `zg_gateway_provider_os_record_checks_total{verdict,list}`,
 where `list` is what the allowlist said about the same quote (`pass`, `no_match`,
@@ -1271,8 +1271,8 @@ warmer pays it before any request does. Refusals are counted in
 provider that would be refused is not counted ready by the warmer either, so it holds
 back a blue/green cutover as an on-chain refusal does.
 
-**It is on in staging** (`env/staging.env`), and **off in mainnet**, whose registry is not
-deployed: enforcing there would refuse the whole fleet. Turn it on there once
+**It is on in staging** (`env/staging.env`), and **off in mainnet**, where it
+is observed first: a provider without a record would be refused. Turn it on there once
 `zg_gateway_provider_record_checks_total` shows `pass` for every provider being routed to
 and `zg_gateway_runtime_release_checks_total` shows `pass` or `not_checked`, read off a
 gateway with it off, the way on-chain enforce was decided, and the cleartext series below
@@ -1778,15 +1778,15 @@ and warmer liveness).
   The **boot-chain** check (hop 3) is **enforced** (`ZG_GATEWAY_ATTEST_ENFORCE`): a
   provider whose boot chain is not in the allowlist is refused rather than warned about,
   and the request falls back to the next candidate — with a single provider registered
-  there is none, so it fails. What approves an image depends on the environment. On
-  staging, which has a registry deployed, it is a `PROVIDER_OS_IMAGE` record in force
+  there is none, so it fails. What approves an image depends on the environment. Where
+  a registry is deployed (staging and mainnet), it is a `PROVIDER_OS_IMAGE` record in force
   (`verdicts.provider_os_record` above): approving a new image is publishing its record
-  in 0g-pc-trust (`registry/staging/provider-os-image/`), with no gateway build, and the
-  allowlist below is reported only. On mainnet, which has none yet, it is the allowlist
+  in 0g-pc-trust (`registry/<environment>/provider-os-image/`), with no gateway build, and the
+  allowlist below is reported only. Where none is, it is the allowlist
   `client/evidence/brokerimages.json`, embedded, one entry per audited OS image. Both
   compare MRTD + RTMR1 + RTMR2 rather than all five registers, so an approval pins one
   image rather than one CVM. Three things follow from enforcing the allowlist, and they
-  are the whole operational cost of this switch on mainnet (on staging the first is
+  are the whole operational cost of this switch there (where a registry decides, the first is
   replaced by the record, and the other two hold as written):
 
   - **The allowlist travels with the build, not with the compose.** The startup log line
