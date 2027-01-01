@@ -20,7 +20,7 @@ import (
 // can use (SM4): a non-nil err carries the cause when there is one, but a
 // round may end in another state with err nil (a stream that ended without
 // its usage chunk is SM7 so), and Run takes any State but SM4 as the round
-// failed, err or not (design v3 §9, PR3 待办, M12).
+// failed, err or not.
 //
 // final marks the round told to answer (design v3 F0): its answer ends the
 // loop whatever it holds.
@@ -44,7 +44,7 @@ type Loop struct {
 	Tool         ToolCall
 	// Progress, when set, is told of each tool call as it starts, by function
 	// name ("web_search"): what a streaming caller sees as a comment. Never the
-	// query.
+	// query or the link.
 	Progress func(function string)
 	// Observe, when set, counts one tool call by tool name, outcome and round:
 	// fixed labels only (design v3 L2).
@@ -68,6 +68,12 @@ const (
 	OutcomeToolError = "tool_error"
 	OutcomeBusy      = "busy"
 	OutcomeFailed    = "failed"
+	// OutcomeLinkRefused is a web_fetch call the gateway did not send for its
+	// link: one it may not fetch, or the caller's domain filters refuse.
+	OutcomeLinkRefused = "link_refused"
+	// OutcomePageUnread is a web_fetch call answered with a fetch_error: the
+	// tool works, but not this page, or no page at all.
+	OutcomePageUnread = "page_unread"
 )
 
 // Reasons a tool's 2xx was refused (design v3 L2).
@@ -169,8 +175,21 @@ type state struct {
 	cites []any
 	seen  map[string]bool // cited URLs, as given (design v3 F13)
 
-	searchLeft int
-	round      int
+	searchLeft, fetchLeft int
+	round                 int
+
+	// messages are the caller's own, as they came: where a link the model wants
+	// fetched is looked for (userLinks).
+	messages json.RawMessage
+	// allowed are links that may be fetched, normalized: this request's search
+	// results, and the user's that were asked for so far (design v3 K15).
+	allowed map[string]bool
+	// pages are the pages fetched, by normalized link: each once a request
+	// (design v3 S8).
+	pages map[string]result
+	// notUsers are links looked for in the user's text and not found, so that a
+	// model asking again does not have a large request read again.
+	notUsers map[string]bool
 }
 
 type seqCall struct {
@@ -213,7 +232,7 @@ func (st *state) callList() []Call {
 // *Refusal (before any round), a *RoundFailure, a *ToolFailure, a *Stopped
 // or an *Internal.
 func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err error) {
-	st := &state{l: l, seen: map[string]bool{}}
+	st := &state{l: l, seen: map[string]bool{}, allowed: map[string]bool{}, pages: map[string]result{}, notUsers: map[string]bool{}, messages: req["messages"]}
 	res = &Result{}
 	defer func() {
 		// A panic of a call made on this goroutine (Model, the framing it
@@ -244,6 +263,9 @@ func (l *Loop) Run(ctx context.Context, req wire.Request) (res *Result, err erro
 	st.conv = conv
 	if st.spec.search != nil {
 		st.searchLeft = st.spec.search.maxUses
+	}
+	if st.spec.fetch != nil {
+		st.fetchLeft = st.spec.fetch.maxUses
 	}
 	conv.addFunctionTools(l.Format, st.spec)
 
@@ -328,38 +350,119 @@ const (
 	resultToolError    = "Error: the search could not be run right now."
 	resultNotInTime    = "Error: the tool did not answer in time."
 	resultNoResults    = "No results."
+
+	resultNoURL          = "Error: no url given."
+	resultLinkNotAllowed = "Error: this link cannot be fetched. Only links the user gave in this conversation, or links in this request's web_search results, can be fetched, and a link must be written out with http:// or https://."
+	resultFetchLimit     = "Error: the fetch limit for this request is reached; answer with what you have."
+	resultFetchBusy      = "Error: the fetch tool is busy right now; answer with what you have."
+	resultFetchError     = "Error: the page could not be fetched right now."
+	resultPageUnread     = "Error: this page cannot be read."
+	resultPageAbove      = "This page was already fetched for this request; its text is in the first web_fetch result for this link, above."
 )
 
-// runCalls answers one round's calls, in call order. Budgets and the query
-// check are settled first, in order, so which calls go out does not depend on
-// timing (design v3 S7); those that do go out together, at most
+// job is one tool call to make, and the calls of the round it answers: two for
+// the same page are one job (design v3 S8).
+type job struct {
+	idx []int
+	run func(context.Context) (result, error)
+}
+
+// plan settles a round's calls in call order (design v3 S7): those the gateway
+// does not send are answered in results (ST1), and the rest are the jobs.
+func (st *state) plan(ctx context.Context, round int, calls []call, results []result) []job {
+	var jobs []job
+	refuse := func(i int, why string) { results[i] = result{text: why, isErr: true} }
+
+	// The user's links this round asks for, found in one read of the messages.
+	want := map[string]bool{}
+	for _, c := range calls {
+		if c.name != webFetchFunction {
+			continue
+		}
+		if st.spec.fetch.checkURL(c.arg) != "" {
+			continue // refused below, wherever it came from: neither looked for nor kept
+		}
+		if link := normalizeURL(c.arg); !st.allowed[link] && !st.notUsers[link] {
+			want[link] = true
+		}
+	}
+	found := userLinks(ctx, st.messages, want)
+	for link := range want {
+		if found[link] {
+			st.allowed[link] = true
+		} else if ctx.Err() == nil { // else not all was read
+			st.notUsers[link] = true
+		}
+	}
+
+	fetching := map[string]int{} // link → index into jobs
+	for i, c := range calls {
+		if c.name == webFetchFunction {
+			if c.arg == "" {
+				refuse(i, resultNoURL)
+				continue
+			}
+			if why := st.spec.fetch.checkURL(c.arg); why != "" {
+				st.observeRefusedLink(round)
+				refuse(i, "Error: "+why+".")
+				continue
+			}
+			link := normalizeURL(c.arg)
+			if !st.allowed[link] {
+				if ctx.Err() == nil { // else it may be the user's, not looked for to the end
+					st.observeRefusedLink(round)
+				}
+				refuse(i, resultLinkNotAllowed)
+				continue
+			}
+			if p, ok := st.pages[link]; ok {
+				results[i] = p.again()
+				continue
+			}
+			if j, ok := fetching[link]; ok {
+				jobs[j].idx = append(jobs[j].idx, i)
+				continue
+			}
+			if st.fetchLeft <= 0 {
+				refuse(i, resultFetchLimit)
+				continue
+			}
+			st.fetchLeft--
+			fetching[link] = len(jobs)
+			seq := st.next()
+			// The link as checked is what is sent: a fragment is not part of
+			// what was allowed, and could carry the conversation out.
+			jobs = append(jobs, job{idx: []int{i}, run: func(ctx context.Context) (result, error) { return st.fetch(ctx, round, seq, link) }})
+			continue
+		}
+		switch {
+		case c.arg == "":
+			refuse(i, resultNoQuery)
+		case utf8.RuneCountInString(c.arg) > maxQueryChars:
+			// Not sent: a query is the model's own text, and a long one can
+			// carry the conversation out (contract v2 §5.3, design v3 K14a).
+			refuse(i, resultQueryTooLong)
+		case st.searchLeft <= 0:
+			refuse(i, resultSearchLimit)
+		default:
+			st.searchLeft--
+			seq := st.next()
+			jobs = append(jobs, job{idx: []int{i}, run: func(ctx context.Context) (result, error) { return st.search(ctx, round, seq, c.arg) }})
+		}
+	}
+	return jobs
+}
+
+// runCalls answers one round's calls, in call order. Budgets, the query check
+// and the links are settled first, in order, so which calls go out does not
+// depend on timing (design v3 S7); those that do go out together, at most
 // maxConcurrentCalls at once. A call's failure is that call's result for the
 // model, except one that ends the request (ST6, ST7, ST9): then the round's
 // other calls still running are cancelled (S14), and the request ends with the
 // first such failure (E20).
 func (st *state) runCalls(ctx context.Context, round int, calls []call) ([]result, error) {
 	results := make([]result, len(calls))
-	type job struct {
-		idx   int
-		seq   int
-		query string
-	}
-	var jobs []job
-	for i, c := range calls {
-		switch {
-		case c.arg == "":
-			results[i] = result{text: resultNoQuery, isErr: true}
-		case utf8.RuneCountInString(c.arg) > maxQueryChars:
-			// Not sent: a query is the model's own text, and a long one can
-			// carry the conversation out (contract v2 §5.3, design v3 K14a).
-			results[i] = result{text: resultQueryTooLong, isErr: true}
-		case st.searchLeft <= 0:
-			results[i] = result{text: resultSearchLimit, isErr: true}
-		default:
-			st.searchLeft--
-			jobs = append(jobs, job{idx: i, seq: st.next(), query: c.arg})
-		}
-	}
+	jobs := st.plan(ctx, round, calls, results)
 	if len(jobs) == 0 {
 		return results, nil
 	}
@@ -401,12 +504,15 @@ func (st *state) runCalls(ctx context.Context, round int, calls []call) ([]resul
 					end(&Internal{Round: round, Err: fmt.Errorf("tool call panicked: %v", p), Stack: debug.Stack()})
 				}
 			}()
-			r, err := st.search(roundCtx, round, j.seq, j.query)
+			r, err := j.run(roundCtx)
 			if err != nil {
 				end(err)
 				return
 			}
-			results[j.idx] = r
+			results[j.idx[0]] = r // the first in call order: "above" the others
+			for _, i := range j.idx[1:] {
+				results[i] = r.again()
+			}
 		}()
 	}
 	wg.Wait()
@@ -414,7 +520,8 @@ func (st *state) runCalls(ctx context.Context, round int, calls []call) ([]resul
 		return nil, ended
 	}
 	// Cited in call order, not as the calls came back: the citations do not
-	// depend on timing (S7).
+	// depend on timing (S7). Their links may be fetched from the next round on:
+	// the model has not seen them before.
 	for _, r := range results {
 		st.cite(r.cites)
 	}
@@ -424,8 +531,77 @@ func (st *state) runCalls(ctx context.Context, round int, calls []call) ([]resul
 // search runs one web-search call and makes the model's result of it. Its
 // results' links become citations (design v3 F13).
 func (st *state) search(ctx context.Context, round, seq int, q string) (result, error) {
+	var parsed *searchOutput
+	c, err := st.tool(ctx, round, seq, ToolWebSearch, webSearchFunction, map[string]any{"query": q}, func(out json.RawMessage, c *Call) (State, string) {
+		p, state, why := parseSearchOutput(out)
+		if state == ST5 {
+			parsed = p
+		}
+		return state, why
+	})
+	if err != nil {
+		return result{}, err
+	}
+	if c.State != ST5 {
+		return failedCall(c, resultBusy, resultToolError), nil
+	}
+	return result{text: parsed.text(), cites: parsed.Results}, nil
+}
+
+// fetch runs one web-fetch call for link, as normalizeURL gives it, and makes
+// the model's result of it. A page answered for, a fetch_error included, is not
+// fetched again in this request, nor is a link the tool refused as
+// input (Call.InputRefused); a call that failed otherwise may be made again
+// (design v3 S8).
+func (st *state) fetch(ctx context.Context, round, seq int, link string) (result, error) {
+	var page result
+	c, err := st.tool(ctx, round, seq, ToolWebFetch, webFetchFunction, map[string]any{"url": link, "max_chars": st.spec.fetch.maxChars}, func(out json.RawMessage, c *Call) (State, string) {
+		p, why := parseFetchOutput(out, link)
+		if why != "" {
+			return ST7, why
+		}
+		page, c.PageUnread = p, p.isErr
+		return ST5, ""
+	})
+	if err != nil {
+		return result{}, err
+	}
+	switch {
+	case c.State == ST3 && c.InputRefused:
+		page = result{text: resultPageUnread, isErr: true}
+	case c.State != ST5:
+		return failedCall(c, resultFetchBusy, resultFetchError), nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pages[link] = page
+	return page, nil
+}
+
+// failedCall is the model's result of a call that failed and does not end the
+// request (design v3 K14): ST2, ST3, ST4, ST8, ST8a.
+func failedCall(c Call, busy, failed string) result {
+	text := failed
+	switch {
+	case c.State == ST2:
+		text = resultNoProvider
+	case c.State == ST3 && c.Status == 429:
+		text = busy
+	case c.State == ST8, c.State == ST8a:
+		text = resultNotInTime
+	}
+	return result{text: text, isErr: true}
+}
+
+// tool makes one call of a tool, announced as function, and records it. read
+// is given a usable answer's output (ST5), and says the state the call ends in:
+// ST5, or why the output is not the tool's (design v3 ST7, F13) and the state
+// that makes it. The error is a *ToolFailure when the call ends the request
+// (ST6, ST7, ST9, S14), else nil, whatever the Call's State.
+func (st *state) tool(ctx context.Context, round, seq int, tool, function string, input map[string]any,
+	read func(out json.RawMessage, c *Call) (State, string)) (Call, error) {
 	if st.l.Progress != nil {
-		st.l.Progress(webSearchFunction)
+		st.l.Progress(function)
 	}
 	callCtx, cancel := ctx, context.CancelFunc(func() {})
 	if st.l.CallContext != nil {
@@ -438,47 +614,33 @@ func (st *state) search(ctx context.Context, round, seq int, q string) (result, 
 			// Tool panicked (runCalls recovers it, E18): the call may have
 			// been sent, and is kept as one that may have been charged,
 			// not answered (S2, S4).
-			st.record(seq, Call{Kind: ToolWebSearch, Round: round, State: ST8})
+			st.record(seq, Call{Kind: tool, Round: round, State: ST8})
 		}
 	}()
-	out, c, err := st.l.Tool(callCtx, round, ToolWebSearch, map[string]any{"query": q})
-	c.Kind, c.Round = ToolWebSearch, round
-	var parsed *searchOutput
+	out, c, err := st.l.Tool(callCtx, round, tool, input)
+	c.Kind, c.Round = tool, round
 	if c.State == ST5 {
-		if p, state, why := parseSearchOutput(out); state != ST5 {
-			// Verified, charged, and not shaped as web-search's (design v3
-			// ST7, D4, E15) or past its bounds (F13: ST6, E14): the request
-			// ends. The charge is the state's (S2).
+		if state, why := read(out, &c); state != ST5 {
+			// Verified, charged, and not shaped as the tool's (design v3 ST7,
+			// D4, E15) or past its bounds (F13: ST6, E14): the request ends.
+			// The charge is the state's (S2).
 			c.State = state
-			err = fmt.Errorf("web-search output: %s", why)
-			st.refused(RefusalInvalidOutput)
-		} else {
-			parsed = p
+			err = fmt.Errorf("%s output: %s", tool, why)
+			st.refused(tool, RefusalInvalidOutput)
 		}
 	}
 	st.record(seq, c)
 	recorded = true
 	st.observe(round, c)
 	switch c.State {
-	case ST5:
-	case ST2:
-		return result{text: resultNoProvider, isErr: true}, nil
-	case ST3:
-		if c.Status == 429 {
-			return result{text: resultBusy, isErr: true}, nil
-		}
-		return result{text: resultToolError, isErr: true}, nil
-	case ST4:
-		return result{text: resultToolError, isErr: true}, nil
-	case ST8, ST8a:
-		return result{text: resultNotInTime, isErr: true}, nil
-	default: // ST6, ST7, ST9, S14
-		if err == nil {
-			err = fmt.Errorf("web-search call ended in %s", c.State)
-		}
-		return result{}, &ToolFailure{Round: round, Tool: ToolWebSearch, State: c.State, Err: err, Call: c}
+	case ST5, ST2, ST3, ST4, ST8, ST8a:
+		return c, nil
 	}
-	return result{text: parsed.text(), cites: parsed.Results}, nil
+	// ST6, ST7, ST9, S14
+	if err == nil {
+		err = fmt.Errorf("%s call ended in %s", tool, c.State)
+	}
+	return c, &ToolFailure{Round: round, Tool: tool, State: c.State, Err: err, Call: c}
 }
 
 func (st *state) observe(round int, c Call) {
@@ -489,6 +651,9 @@ func (st *state) observe(round int, c Call) {
 	switch c.State {
 	case ST5:
 		outcome = OutcomeSuccess
+		if c.PageUnread {
+			outcome = OutcomePageUnread
+		}
 	case ST3:
 		outcome = OutcomeToolError
 		if c.Status == 429 {
@@ -502,21 +667,32 @@ func (st *state) observe(round int, c Call) {
 	st.l.Observe(c.Kind, outcome, round)
 }
 
-func (st *state) refused(reason string) {
-	if st.l.Refused != nil {
-		st.l.Refused(ToolWebSearch, reason)
+// observeRefusedLink counts a web_fetch call not sent for its link.
+func (st *state) observeRefusedLink(round int) {
+	if st.l.Observe != nil {
+		st.l.Observe(ToolWebFetch, OutcomeLinkRefused, round)
 	}
 }
 
-// cite adds a search's results to the request's citations: by URL as given
-// (not normalized), each the first time it is seen, in that order (design v3
-// F13, as the router dedupes upstream of search.BuildAnnotations).
+func (st *state) refused(tool, reason string) {
+	if st.l.Refused != nil {
+		st.l.Refused(tool, reason)
+	}
+}
+
+// cite lets a search's results be fetched (design v3 K15), and adds them to the
+// request's citations: by URL as given (not normalized), each the first time it
+// is seen, in that order (design v3 F13, as the router dedupes upstream of
+// search.BuildAnnotations).
 func (st *state) cite(results []searchResult) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for _, r := range results {
 		if r.URL == "" || st.seen[r.URL] {
 			continue
+		}
+		if link := normalizeURL(r.URL); link != "" {
+			st.allowed[link] = true
 		}
 		st.seen[r.URL] = true
 		c := map[string]any{"url": r.URL, "title": r.Title}

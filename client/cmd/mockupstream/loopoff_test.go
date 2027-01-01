@@ -32,8 +32,8 @@ var volatileHex = regexp.MustCompile(`[0-9a-fA-F]{32,}`)
 
 // A sealed request that does not list a 0g tool is answered with the loop on
 // exactly as with the loop off (design v3 8.1), tested where the loop can
-// run: verifying clients, the tool row built. Each case is sent with the loop
-// off twice and on once: every field but those volatileField names must match
+// run: verifying clients, the tool rows built. Each case is sent with the loop
+// off twice and on once, with Web Search and with Web Fetch too: every field but those volatileField names must match
 // between the two runs off (else the list is wrong) and between off and on:
 // the status, every header, every field of the body and of each stream line,
 // what the provider received (the fixture's x_mock_received), and the calls
@@ -174,6 +174,7 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 	}
 	for _, tc := range cases {
 		check(tc.name, tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{})
+		check(tc.name+"/both tools", tc.path, tc.body, tc.hdr, tc.rewrite, loopOpts{on: webTools()})
 	}
 
 	// A caller that sent preferred is not refused for a tool that is not on,
@@ -187,6 +188,9 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 		return status, body
 	}
 	filePartWithFetch := filePart + `,"tools":[{"type":"0g:web_fetch"}]}`
+	// A tool_addition lists the tool that is not on; the request's own is on.
+	additionOfFetch := `{"model":"mock-model","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"hi"},` +
+		`{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"0g:web_fetch","name":"web_fetch_x"}}}]}]` + searchTool + `}`
 	for _, tc := range []struct {
 		name, tools, unavailable string
 	}{
@@ -205,8 +209,9 @@ func TestToolLoopOnLeavesOtherRequestsAsOff(t *testing.T) {
 					{"chat", endpoint.Chat.Path, chatBody("hello", tc.tools+stream)},
 					{"messages", endpoint.Anthropic.Path, anthropicBody("hello", tc.tools+stream)},
 					{"chat file part", endpoint.Chat.Path, filePartWithFetch},
+					{"messages tool_addition", endpoint.Anthropic.Path, additionOfFetch},
 				} {
-					if rq.name == "chat file part" && (tc.name != "web_fetch not on" || stream != "") {
+					if (rq.name == "chat file part" || rq.name == "messages tool_addition") && (tc.name != "web_fetch not on" || stream != "") {
 						continue
 					}
 					var cleared atomic.Int32

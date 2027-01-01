@@ -200,14 +200,15 @@ type expectation struct {
 }
 
 // The names scripts/compare-gateways.sh gives the build under test: with two
-// models sealed, with every model sealed, and with tool:web_search on. An
-// expectation names the gateways it is about, never the baseline: all of them
-// for a change seen whatever is sealed or on, else those it is seen on, since
-// it must be there wherever it is named.
+// models sealed, with every model sealed, with tool:web_search on, and with every
+// tool on. An expectation names the gateways it is about, never the baseline:
+// all of them for a change seen whatever is sealed or on, else those it is seen
+// on, since it must be there wherever it is named.
 const (
-	newGateway     = "new"
-	newStarGateway = "new-star"
-	newToolGateway = "new-tool"
+	newGateway      = "new"
+	newStarGateway  = "new-star"
+	newToolGateway  = "new-tool"
+	newToolsGateway = "new-tools"
 )
 
 // expected are the changes on purpose of the change under test. One already on

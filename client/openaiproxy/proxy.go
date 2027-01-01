@@ -480,11 +480,15 @@ func Register(mux *http.ServeMux, ep endpoint.Endpoint, c *core.Client, opts ...
 				return
 			}
 		}
-		// What PreSeal added (a messages tool_addition folded into tools) may
-		// conflict with the loop's own tool: refused as the caller's own
-		// conflict is, before a slot is taken (E8a).
-		if inLoop && o.loop.refuseTools(w, r, loopFmt, req, stream) {
-			return
+		// What PreSeal added (a messages tool_addition folded into tools) may list
+		// a tool that is not on, or conflict with the loop's own: refused as in
+		// the caller's own tools, before a slot is taken (K6, E8a), or, for a
+		// tool not on and a caller's preferred, left out of the loop.
+		if inLoop {
+			var handled bool
+			if inLoop, handled = o.loop.admitAdded(w, r, loopFmt, req, stream); handled {
+				return
+			}
 		}
 		// Forward the caller's 0G key (an OpenAI SDK sends it as Authorization, an
 		// Anthropic SDK as x-api-key) so the provider can authenticate and bill, plus

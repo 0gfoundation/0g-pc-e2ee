@@ -42,8 +42,8 @@ func withImplementedTools(t *testing.T, rows ...string) {
 
 var allToolRows = []string{endpoint.WebSearch.Tool, endpoint.WebFetch.Tool, endpoint.FileParse.Tool}
 
-// This build runs Web Search only: `tool:web_search` turns it on beside a
-// model or `chatbot:*`, and every other `tool:` entry fails startup, `tool:*`
+// This build runs Web Search and Web Fetch: their entries turn them on beside a
+// model or `chatbot:*`, and `tool:file_parse` fails startup, `tool:*`
 // included, whatever stands beside it (design v3 K1a); a name no tool has is
 // refused as unknown rather than taken for a model (K1).
 func TestSealModelsToolEntriesThisBuild(t *testing.T) {
@@ -53,9 +53,10 @@ func TestSealModelsToolEntriesThisBuild(t *testing.T) {
 			t.Errorf("parseSealModels(%q) = %v, %v, want Web Search on", csv, s.toolNames(), err)
 		}
 	}
-	for _, csv := range []string{
-		"glm-5,tool:web_fetch", "glm-5, TOOL:File_Parse", "tool:*", "*,tool:*", "*,tool:web_search,tool:web_fetch",
-	} {
+	if s, err := parseSealModels("*,tool:web_search,tool:web_fetch"); err != nil || !slices.Equal(s.toolNames(), []string{endpoint.WebFetch.Tool, endpoint.WebSearch.Tool}) {
+		t.Errorf("both web tools = %v, %v", s.toolNames(), err)
+	}
+	for _, csv := range []string{"glm-5, TOOL:File_Parse", "tool:*", "*,tool:*", "*,tool:web_search,tool:file_parse"} {
 		_, err := parseSealModels(csv)
 		if err == nil || !strings.Contains(err.Error(), "cannot run") {
 			t.Errorf("parseSealModels(%q) = %v, want refused as a tool this build cannot run", csv, err)

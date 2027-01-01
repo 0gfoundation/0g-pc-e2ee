@@ -124,7 +124,7 @@ func TestCheckLoop(t *testing.T) {
 // answer changed on purpose (scripts/compare-gateways.sh), and they must not.
 func init() {
 	expected = []expectation{{
-		gateway: regexp.MustCompile(`^(` + newGateway + `|` + newStarGateway + `|` + newToolGateway + `)$`),
+		gateway: regexp.MustCompile(`^(` + newGateway + `|` + newStarGateway + `|` + newToolGateway + `|` + newToolsGateway + `)$`),
 		cas:     regexp.MustCompile(`^tools/(run|web-search|catalog-slash|catalog-post|catalog-delete|encoded)$`),
 		answers: notFound,
 		answer:  "404 not_found",

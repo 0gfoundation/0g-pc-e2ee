@@ -39,7 +39,7 @@ func TestSearchResultLinks(t *testing.T) {
 			t.Errorf("%q taken as a web link", u)
 		}
 	}
-	for _, u := range []string{"https://f.example/wiki/100%?a b", "http://[::1]:80/", "https://例え.example/é"} {
+	for _, u := range []string{"https://f.example/wiki/100%?a b", "http://[::1]:80/", "HTTP://x.example/", "Https://x.example#f", `https://x.example\p`, "https://x.example?q", "https://例え.example/é"} {
 		if !isWebURL(u) {
 			t.Errorf("%q not taken as a web link", u)
 		}

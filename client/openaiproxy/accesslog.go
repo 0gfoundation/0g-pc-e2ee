@@ -306,11 +306,14 @@ type requestLog struct {
 	// loopFailure is how a tool-loop request ended, its design v3 E code
 	// (noteLoopFailure): "" when it completed.
 	loopFailure string
+	// roundTooLarge: it ended on a model round past the loop's bounds
+	// (noteRoundTooLarge).
+	roundTooLarge bool
 	// panics are the panics the tool loop recovered (notePanic).
 	panics []loggedPanic
 	// toolFailures are the tool calls of a tool-loop request that did not
-	// give a usable answer, whatever the request ended in (noteToolFailures):
-	// a call whose failure went to the model as its result is in no other
+	// give a usable answer, or a page (page_unread), whatever the request ended
+	// in (noteToolFailures): a call whose failure went to the model as its result is in no other
 	// field, and may have been charged (ST4, ST8).
 	toolFailures []map[string]any
 	// toolRequestIDs are the router request ids of every call of a tool-loop
@@ -502,7 +505,15 @@ func printableASCII(v string) bool {
 //     many attempts it made, kept on failure too;
 //   - upstream_status, router_request_id: the router's status and X-Request-ID;
 //   - code, error_source: error.code and _0g.source of an error body;
-//   - auto_retry: what the gateway's "0g/auto" retry did, "<reason>:<result>".
+//   - auto_retry: what the gateway's "0g/auto" retry did, "<reason>:<result>";
+//   - tool_loop_failure: the row of the tool loop's failure table (E9a, …) a
+//     request it served ended on, and round_too_large=true when that was a model
+//     round with more tool calls or content than the loop takes; tool_request_ids:
+//     the router's request ids of its calls, once one may have been charged,
+//     whether the request completed or failed; tool_call_failures: its tool calls
+//     that failed, and its web fetches whose page could not be read, whether the
+//     failure went to the model or ended the request, but not calls the
+//     gateway refused itself (a link, a limit) or cancelled for another's failure.
 //
 // No field is the request's or the response's content: see requestLog.
 func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Header) []slog.Attr {
@@ -527,6 +538,9 @@ func (l *requestLog) appendAttrs(attrs []slog.Attr, r *http.Request, h http.Head
 	str("error_source", logSafe(l.source, maxLoggedCodeLen))
 	str("auto_retry", logSafe(l.autoRetry, maxLoggedCodeLen))
 	str("tool_loop_failure", logSafe(l.loopFailure, maxLoggedCodeLen))
+	if l.roundTooLarge {
+		attrs = append(attrs, slog.Bool("round_too_large", true))
+	}
 	if len(l.toolRequestIDs) > 0 {
 		attrs = append(attrs, slog.Any("tool_request_ids", l.toolRequestIDs))
 	}
@@ -553,7 +567,8 @@ func noteClientGone(ctx context.Context) {
 
 // noteToolFailures records every tool call of a tool-loop request that did
 // not give a usable answer (design v3 L4 for a call that failed, the request
-// completed or not): its tool, round, state, the status it was answered with
+// completed or not), or was a web fetch answered that the page could not be read
+// (page_unread): its tool, round, state, the status it was answered with
 // (0: none) and its router request id, the answer's X-Request-ID when the
 // router's trace named none. A call a sibling's failure cancelled (S14) is not
 // one of its own. Ids only, as L4 logs them.
@@ -563,12 +578,15 @@ func noteToolFailures(ctx context.Context, calls []toolloop.Call) {
 		return
 	}
 	for _, c := range calls {
-		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 || c.State == toolloop.STSibling {
+		if c.Kind == toolloop.KindModel || c.State == toolloop.ST5 && !c.PageUnread || c.State == toolloop.STSibling {
 			continue
 		}
 		f := map[string]any{"tool": logSafe(c.Kind, maxLoggedCodeLen), "round": c.Round, "state": string(c.State), "status": c.Status}
 		if id := logSafe(cmpOr(c.RequestID, c.AnswerID), maxLoggedIDLen); id != "" {
 			f["request_id"] = id
+		}
+		if c.PageUnread { // its state, ST5, is a usable answer's
+			f["page_unread"] = true
 		}
 		l.toolFailures = append(l.toolFailures, f)
 	}
@@ -586,6 +604,14 @@ type loggedPanic struct {
 func notePanic(ctx context.Context, value string, stack []byte) {
 	if l := logFrom(ctx); l != nil {
 		l.panics = append(l.panics, loggedPanic{value: value, stack: stack})
+	}
+}
+
+// noteRoundTooLarge records that a tool-loop request ended on a model round past
+// the loop's bounds (loopFailure.tooLarge).
+func noteRoundTooLarge(ctx context.Context) {
+	if l := logFrom(ctx); l != nil {
+		l.roundTooLarge = true
 	}
 }
 

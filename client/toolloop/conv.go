@@ -166,7 +166,9 @@ func (l *rawList) encode() (json.RawMessage, error) {
 	if len(l.tail) == 0 && len(l.head) > 0 {
 		return l.head, nil
 	}
-	tail, err := json.Marshal(l.tail)
+	// Not json.Marshal: it writes each <, > and & of a page as six bytes, in the
+	// copy the loop holds. (Sealing encodes the request again, and writes them so.)
+	tail, err := encodePlain(l.tail)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +179,17 @@ func (l *rawList) encode() (json.RawMessage, error) {
 	out = append(out, l.head[:len(l.head)-1]...)
 	out = append(out, ',')
 	return append(out, tail[1:]...), nil
+}
+
+// encodePlain encodes v without escaping <, > and &.
+func encodePlain(v any) (json.RawMessage, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
 // newConversation is req as a conversation; req itself is not changed.
@@ -218,6 +231,9 @@ func functionToolDef(f Format, name, description string, params json.RawMessage)
 // They are the whole of tools' tail, which is how the final round tells them
 // from the caller's own (prepareFinal), never read for it again.
 func (c *conversation) addFunctionTools(f Format, s spec) {
+	if s.fetch != nil {
+		c.tools.tail = append(c.tools.tail, functionToolDef(f, webFetchFunction, webFetchDescription, webFetchParameters))
+	}
 	if s.search != nil {
 		c.tools.tail = append(c.tools.tail, functionToolDef(f, webSearchFunction, webSearchDescription, webSearchParameters))
 	}
@@ -226,7 +242,7 @@ func (c *conversation) addFunctionTools(f Format, s spec) {
 // isLoopTool reports whether name is one of the function tools this request's
 // loop declared.
 func (s spec) isLoopTool(name string) bool {
-	return name == webSearchFunction && s.search != nil
+	return name == webSearchFunction && s.search != nil || name == webFetchFunction && s.fetch != nil
 }
 
 // round is the conversation as one model round's request: streamed or not as
@@ -255,7 +271,7 @@ func (c *conversation) round(stream bool) (wire.Request, error) {
 // call is one call of a loop tool in a model round.
 type call struct {
 	id, name string
-	arg      string // the query; "" when missing or malformed
+	arg      string // the query or the url; "" when missing or malformed
 }
 
 // parseRound returns the calls of the loop's tools in a model answer, and the
@@ -277,7 +293,7 @@ func parseRound(f Format, s spec, resp map[string]any) ([]call, map[string]any) 
 				}
 				id, _ := bm["id"].(string)
 				in, _ := bm["input"].(map[string]any)
-				calls = append(calls, call{id: id, name: name, arg: callArg(in)})
+				calls = append(calls, call{id: id, name: name, arg: callArg(name, in)})
 			}
 			kept = append(kept, b)
 		}
@@ -303,7 +319,7 @@ func parseRound(f Format, s spec, resp map[string]any) ([]call, map[string]any) 
 		if a, ok := fn["arguments"].(string); ok {
 			_ = json.Unmarshal([]byte(a), &in)
 		}
-		calls = append(calls, call{id: id, name: name, arg: callArg(in)})
+		calls = append(calls, call{id: id, name: name, arg: callArg(name, in)})
 		kept = append(kept, tc)
 	}
 	// The fields a request message may carry, the reasoning ones included
@@ -319,10 +335,14 @@ func parseRound(f Format, s spec, resp map[string]any) ([]call, map[string]any) 
 	return calls, assistant
 }
 
-// callArg is a web_search call's query, trimmed (design v3 K14a counts it
-// trimmed).
-func callArg(in map[string]any) string {
-	s, _ := in["query"].(string)
+// callArg is a web_search call's query or a web_fetch call's url, trimmed
+// (design v3 K14a counts a query trimmed).
+func callArg(name string, in map[string]any) string {
+	key := "query"
+	if name == webFetchFunction {
+		key = "url"
+	}
+	s, _ := in[key].(string)
 	return strings.TrimSpace(s)
 }
 
@@ -333,6 +353,18 @@ type result struct {
 	// cites are a search's results, cited once the round's calls are all in,
 	// in call order (design v3 F13, S7).
 	cites []searchResult
+	// page: text is a page, up to maxResultBytes of it.
+	page bool
+}
+
+// again is r for a later call for the same page. The page itself is given to
+// the model once: a round may ask for one link many times, at no charge, and
+// each copy would stay in the conversation (design v3 S8).
+func (r result) again() result {
+	if r.page {
+		return result{text: resultPageAbove}
+	}
+	return r
 }
 
 // appendRound adds the assistant turn and one result per call, in the

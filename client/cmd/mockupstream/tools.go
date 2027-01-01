@@ -18,12 +18,13 @@ const serviceTypeTool = "tool"
 
 // handleTools is the sealed tools path, POST /v1/tools/run (SPEC §7.8): it
 // opens under the TOOL profile and answers with `output` sealed, and `tool`
-// and `usage.units` cleartext and bound (contract v2 §3), as the web-search
-// tool would. It also plays the router's last step, adding `x_0g_trace`
+// and `usage.units` cleartext and bound (contract v2 §3), as the web-search and
+// web-fetch tools would. It also plays the router's last step, adding `x_0g_trace`
 // beside the sealed frame after it is signed, a bill in it only when there was
 // something to charge.
 //
-// Markers in the query script what the tool does (toolMarkers).
+// Markers in the query, or in the link to fetch, script what the tool does
+// (toolMarkers).
 func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes))
 	if err != nil {
@@ -46,18 +47,23 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tool string
-	if _, ok := opened["model"]; ok || json.Unmarshal(opened["tool"], &tool) != nil || tool != "web-search" {
+	if _, ok := opened["model"]; ok || json.Unmarshal(opened["tool"], &tool) != nil || (tool != "web-search" && tool != "web-fetch") {
 		writeToolError(w, http.StatusBadRequest, "invalid_tool_input")
 		return
 	}
 	var in struct {
-		Query string `json:"query"`
+		Query    string `json:"query"`
+		URL      string `json:"url"`
+		MaxChars int    `json:"max_chars"`
 	}
-	if json.Unmarshal(opened["input"], &in) != nil {
+	if json.Unmarshal(opened["input"], &in) != nil || (tool == "web-fetch" && (in.URL == "" || in.MaxChars < 1)) {
 		writeToolError(w, http.StatusBadRequest, "invalid_tool_input")
 		return
 	}
 	q := in.Query
+	if tool == "web-fetch" {
+		q = in.URL
+	}
 	if status, code, ok := mockToolFailure(q); ok {
 		if code == "uncoded" {
 			writeJSON(w, status, map[string]any{"message": "no router code"})
@@ -100,6 +106,15 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(q, "mock-bad-output") {
 		output["results"] = map[string]any{}
 	}
+	if tool == "web-fetch" {
+		output = map[string]any{"url": q, "title": "mock page", "text": fmt.Sprintf("mock page of %s, at most %d characters", q, in.MaxChars), "truncated": false}
+		switch {
+		case strings.Contains(q, "mock-unavailable"):
+			units, output["text"], output["fetch_error"] = 0, "", "page_unavailable"
+		case strings.Contains(q, "mock-bad-output"):
+			output["text"] = 7
+		}
+	}
 	ephPub, err := b64.DecodeString(meta.ClientEphPub)
 	if err != nil || len(ephPub) != 32 {
 		writeError(w, http.StatusBadRequest, "bad _e2ee.client_eph_pub")
@@ -128,7 +143,11 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	}
 	trace := map[string]any{"request_id": "mock-" + chatKey}
 	if units > 0 && !strings.Contains(q, "mock-no-billing") {
-		trace["billing"] = map[string]string{"currency": "usd", "total_cost": strconv.Itoa(mockSearchFee * units)}
+		fee := mockSearchFee
+		if tool == "web-fetch" {
+			fee = mockFetchFee
+		}
+		trace["billing"] = map[string]string{"currency": "usd", "total_cost": strconv.Itoa(fee * units)}
 	}
 	if err := marshalInto(&traceRaw, trace); err != nil {
 		writeError(w, http.StatusInternalServerError, "encode trace")
@@ -164,7 +183,7 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sealed)
 }
 
-// toolMarkers, in a web-search query, script the tool:
+// toolMarkers, in a web-search query or a link to fetch, script the tool:
 //
 //   - mock-tool-error-<status>-<code>: the router relays the tool's error,
 //     {"error": {message, type, code}}; the code "uncoded" answers a body
@@ -172,7 +191,9 @@ func (s *server) handleTools(w http.ResponseWriter, r *http.Request) {
 //   - mock-slow: no answer until the caller gives up;
 //   - mock-units-<n>: the signed answer reports n units;
 //   - mock-wrong-tool: the signed answer names another tool;
-//   - mock-bad-output: the output's results are not a list;
+//   - mock-bad-output: the output's results are not a list, or a page's text
+//     no string;
+//   - mock-unavailable: the page to fetch cannot be read (fetch_error);
 //   - mock-results-<n>: the output has n results;
 //   - mock-title-<n>, mock-content-<n>, mock-url-<n>: the first result's
 //     title, content or url is n code points long, of three bytes each but

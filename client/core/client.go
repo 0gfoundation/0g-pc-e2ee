@@ -171,6 +171,10 @@ var ErrNoToolProvider = errors.New("the route preview offered no provider of thi
 // Unusable set: the router answered, and charges a tool row before its 200.
 var ErrToolResponseMembers = errors.New("the tool response has too many top-level members")
 
+// ErrResponseTooLarge: a model row's 200 past the size its caller bounds it to
+// (WithResponseLimit). It comes as an Error with Unusable set.
+var ErrResponseTooLarge = errors.New("provider response is larger than the caller takes")
+
 func stageErr(stage string, err error) error { return &Error{Stage: stage, Err: err} }
 
 // unusableErr is a StageUpstream failure of a 200, with Error.Unusable set. On
@@ -1168,7 +1172,7 @@ func (c *Client) completeOnce(parent context.Context, provider Provider, req wir
 			// Not tried again, with or without WithoutRetryAfterAnswer: the
 			// router may have charged for this 200, and another provider's
 			// would be charged too.
-			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("provider response is larger than %d bytes", limit))
+			return nil, false, c.unusableErr(resp.Header, fmt.Errorf("%w: more than %d bytes", ErrResponseTooLarge, limit))
 		}
 	} else {
 		respBody, err = io.ReadAll(resp.Body)

@@ -250,7 +250,7 @@ func main() {
 	// loop's own (-max-inflight still bounds every sealed request); for the
 	// cache's TTL or size, 0 turns it off. A negative cap fails startup.
 	toolLoopMaxInFlight := flag.Int("tool-loop-max-inflight", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT", defaultToolLoopMaxInFlight),
-		"configures the tool loop (0G server tools; this build runs Web Search): "+
+		"configures the tool loop (0G server tools; this build runs Web Search and Web Fetch): "+
 			"max concurrent sealed requests it serves; excess is refused with 503 + Retry-After. "+
 			"0: no cap beyond -max-inflight (env ZG_GATEWAY_TOOL_LOOP_MAX_INFLIGHT)")
 	toolLoopMaxPerCaller := flag.Int("tool-loop-max-per-caller", proxycli.EnvIntOr("ZG_GATEWAY_TOOL_LOOP_MAX_PER_CALLER", defaultToolLoopMaxPerCaller),
